@@ -95,10 +95,28 @@ export const CASE_OF_REF_SQL: Readonly<Record<Exclude<CaseRefKind, 'case'>, stri
   upload: `SELECT "nCaseid" AS "nCaseid" FROM "UploadMaster" WHERE "nUPid" = $1::uuid LIMIT 1`,
 });
 
-/** $1 = nUserid, $2 = nCaseid. One row { bMember, bEnded }: a TeamRelation row in the case, and the limit has passed. */
-export const CASE_ACCESS_STATE_SQL =
-  `SELECT EXISTS (SELECT 1 FROM "TeamRelation" tr WHERE tr."nUserid" = $1::uuid AND tr."nCaseid" = $2::uuid) AS "bMember", ` +
-  `public.et_case_access_ended($1::uuid, $2::uuid) AS "bEnded"`;
+/**
+ * $1 = uuid[] of ids of one kind. One row per element of $1, in its order (WITH ORDINALITY): { nRefid, nCaseid }, where
+ * nCaseid is what that kind's CASE_OF_REF_SQL answers for the element, run unchanged as a LATERAL subquery (same joins,
+ * same LIMIT 1), and null when it has no row. One query per kind instead of one per id.
+ */
+export const CASE_OF_REFS_SQL: Readonly<Record<Exclude<CaseRefKind, 'case'>, string>> = Object.freeze(
+  Object.fromEntries(Object.entries(CASE_OF_REF_SQL).map(([kind, one]) => [kind,
+    'SELECT ids.id::text AS "nRefid", hit."nCaseid" AS "nCaseid" FROM unnest($1::uuid[]) WITH ORDINALITY AS ids(id, ord) ' +
+    `LEFT JOIN LATERAL (${one.replace('$1::uuid', 'ids.id')}) hit ON true ORDER BY ids.ord`,
+  ])) as Record<Exclude<CaseRefKind, 'case'>, string>,
+);
+
+/**
+ * $1 = nUserid, $2 = uuid[] of case ids. One row per element of $2, in its order (WITH ORDINALITY):
+ * { nCaseid, bMember, bEnded }: bMember = the person has a TeamRelation row in the case, bEnded = their limit there has
+ * passed (et_case_access_ended). One query for every case a request names.
+ */
+export const CASE_ACCESS_STATE_BATCH_SQL =
+  'SELECT ids.id::text AS "nCaseid", ' +
+  'EXISTS (SELECT 1 FROM "TeamRelation" tr WHERE tr."nUserid" = $1::uuid AND tr."nCaseid" = ids.id) AS "bMember", ' +
+  'public.et_case_access_ended($1::uuid, ids.id) AS "bEnded" ' +
+  'FROM unnest($2::uuid[]) WITH ORDINALITY AS ids(id, ord) ORDER BY ids.ord';
 
 export const CASE_ACCESS_ENDED_CODE = 'case_access_ended';
 export const CASE_ACCESS_ENDED_MESSAGE = 'Your access to this case has ended.';

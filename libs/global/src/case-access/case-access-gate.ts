@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import {
-  CASE_ACCESS_STATE_SQL,
-  CASE_OF_REF_SQL,
+  CASE_ACCESS_STATE_BATCH_SQL,
+  CASE_OF_REFS_SQL,
   scanCaseRefs,
   CaseRef,
 } from '@app/permissions';
@@ -28,6 +28,57 @@ export const CASE_ACCESS_CACHE_MAX = 10_000;
 export const CASE_ACCESS_MAX_REFS = 200;
 
 interface Entry<T> { value: T; atMs: number }
+interface CaseState { bMember: boolean; bEnded: boolean }
+type ChildKind = Exclude<CaseRef['kind'], 'case'>;
+type Row = Readonly<Record<string, unknown>>;
+
+function hasOwn(row: Row, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(row, key);
+}
+
+/** The id a row echoes back is the id asked for at that position (ids are lower case; the database answers lower case). */
+function sameId(echo: unknown, id: string): boolean {
+  return typeof echo === 'string' && echo.toLowerCase() === id;
+}
+
+/**
+ * Row i answers ids[i]: its case in lower case, or null when it has no row. The whole batch is null (every ref in it
+ * unavailable) when the query failed or any row is odd: a row count other than the id count, a row that is not an
+ * object, an echoed nRefid for another id, or an nCaseid that is neither null nor non-empty text.
+ */
+function readChildRows(rows: readonly Row[] | null, ids: readonly string[]): (string | null)[] | null {
+  if (!Array.isArray(rows) || rows.length !== ids.length) return null;
+  const out: (string | null)[] = [];
+  for (let i = 0; i < ids.length; i++) {
+    const row = rows[i];
+    if (row === null || typeof row !== 'object' || !hasOwn(row, 'nCaseid')) return null;
+    if (hasOwn(row, 'nRefid') && !sameId(row.nRefid, ids[i])) return null;
+    const nCaseid = row.nCaseid;
+    if (nCaseid === null) out.push(null);
+    else if (typeof nCaseid === 'string' && nCaseid) out.push(nCaseid.toLowerCase());
+    else return null;
+  }
+  return out;
+}
+
+/**
+ * Row i answers ids[i]. The whole batch is null (every case in it unavailable, nothing cached) when the query failed or
+ * any row is odd: a row count other than the id count, a row that is not an object, an echoed nCaseid for another case,
+ * or a bMember / bEnded that is not a boolean.
+ */
+function readStateRows(rows: readonly Row[] | null, ids: readonly string[]): CaseState[] | null {
+  if (!Array.isArray(rows) || rows.length !== ids.length) return null;
+  const out: CaseState[] = [];
+  for (let i = 0; i < ids.length; i++) {
+    const row = rows[i];
+    if (row === null || typeof row !== 'object') return null;
+    if (hasOwn(row, 'nCaseid') && !sameId(row.nCaseid, ids[i])) return null;
+    const { bMember, bEnded } = row;
+    if (typeof bMember !== 'boolean' || typeof bEnded !== 'boolean') return null;
+    out.push({ bMember, bEnded });
+  }
+  return out;
+}
 
 /** Younger than ttl; a negative age (clock stepped backwards) is not fresh. */
 function fresh(now: number, atMs: number, ttl: number): boolean {
@@ -57,7 +108,7 @@ function remember<T>(map: Map<string, Entry<T>>, key: string, value: T, now: num
 }
 
 export class CaseAccessGate {
-  private readonly stateCache = new Map<string, Entry<{ bMember: boolean; bEnded: boolean }>>();
+  private readonly stateCache = new Map<string, Entry<CaseState>>();
   private readonly childCache = new Map<string, Entry<string>>();
 
   constructor(private readonly deps: CaseAccessGateDeps) {}
@@ -84,15 +135,27 @@ export class CaseAccessGate {
     if (refs.length === 0) return { kind: 'pass' };
     if (refs.length > CASE_ACCESS_MAX_REFS) return { kind: 'unavailable' };
 
+    // Each ref's case: its own id, a child's case (null: no row), or undefined when the look-up failed.
+    const children = await this.casesOf(refs);
+    const caseOfRef = refs.map(ref => (ref.kind === 'case' ? ref.id : children.get(`${ref.kind}:${ref.id}`)));
+
+    // The distinct cases the walk below can reach (in ref order, up to the first failed look-up), asked in one query.
+    const reachable = new Set<string>(); // insertion order = ref order
+    for (const nCaseid of caseOfRef) {
+      if (nCaseid === undefined) break;
+      if (nCaseid !== null) reachable.add(nCaseid);
+    }
+    const states = await this.statesOf(userId, [...reachable]);
+
+    // The refs in their original order: the first failed look-up or ended case decides.
     const checkedCases = new Set<string>();
-    for (const ref of refs) {
-      const nCaseid = ref.kind === 'case' ? ref.id : await this.caseOf(ref);
+    for (const nCaseid of caseOfRef) {
       if (nCaseid === undefined) return { kind: 'unavailable' };
       if (nCaseid === null || checkedCases.has(nCaseid)) continue;
       checkedCases.add(nCaseid);
 
-      const state = await this.stateOf(userId, nCaseid);
-      if (state === null) return { kind: 'unavailable' };
+      const state = states.get(nCaseid);
+      if (state === undefined) return { kind: 'unavailable' };
       if (state.bMember && state.bEnded) return { kind: 'ended', nCaseid };
     }
     return { kind: 'pass' };
@@ -108,37 +171,63 @@ export class CaseAccessGate {
     this.stateCache.delete(`${String(nUserid).toLowerCase()}:${String(nCaseid).toLowerCase()}`);
   }
 
-  /** The case a child id belongs to; null when it has no row; undefined when the look-up failed. */
-  private async caseOf(ref: CaseRef): Promise<string | null | undefined> {
-    const key = `${ref.kind}:${ref.id}`;
+  /**
+   * The case of each child ref, keyed `${kind}:${id}`: its case, or null when it has no row. One query per kind, with
+   * that kind's uncached ids as one bound array. A ref whose batch failed or answered oddly has no entry (unavailable),
+   * and nothing from that batch is cached.
+   */
+  private async casesOf(refs: readonly CaseRef[]): Promise<Map<string, string | null>> {
+    const out = new Map<string, string | null>();
     const now = this.deps.now();
-    const hit = this.childCache.get(key);
-    if (hit && fresh(now, hit.atMs, CASE_ACCESS_CHILD_CACHE_MS)) return hit.value;
-    const sql = CASE_OF_REF_SQL[ref.kind as Exclude<CaseRef['kind'], 'case'>];
-    const rows = await this.deps.query(sql, [ref.id]);
-    if (rows === null) return undefined;
-    const found = rows[0]?.nCaseid;
-    if (typeof found !== 'string' || !found) return null;
-    const nCaseid = found.toLowerCase();
-    remember(this.childCache, key, nCaseid, now, CASE_ACCESS_CHILD_CACHE_MS);
-    return nCaseid;
+    const missing = new Map<ChildKind, string[]>(); // kinds in ref order; refs are already distinct per kind
+    for (const ref of refs) {
+      if (ref.kind === 'case') continue;
+      const key = `${ref.kind}:${ref.id}`;
+      const hit = this.childCache.get(key);
+      if (hit && fresh(now, hit.atMs, CASE_ACCESS_CHILD_CACHE_MS)) {
+        out.set(key, hit.value);
+        continue;
+      }
+      const ids = missing.get(ref.kind) ?? [];
+      ids.push(ref.id);
+      missing.set(ref.kind, ids);
+    }
+    for (const [kind, ids] of missing) {
+      const found = readChildRows(await this.deps.query(CASE_OF_REFS_SQL[kind], [ids]), ids);
+      if (found === null) continue;
+      ids.forEach((id, i) => {
+        const key = `${kind}:${id}`;
+        const nCaseid = found[i];
+        out.set(key, nCaseid);
+        if (nCaseid !== null) remember(this.childCache, key, nCaseid, now, CASE_ACCESS_CHILD_CACHE_MS);
+      });
+    }
+    return out;
   }
 
   /**
-   * The person's state in the case; null when the look-up failed (nothing is cached then). Only a member's answer
-   * (pass or ended) is cached: a not-a-member answer is asked again next time, so case ids anyone can make up never
-   * push real answers out of the cache.
+   * The person's state in each case, keyed by case id. The uncached cases are asked in one query, as one bound array.
+   * A case whose batch failed or answered oddly has no entry (unavailable), and nothing from that batch is cached.
+   * Only a member's answer (pass or ended) is cached: a not-a-member answer is asked again next time, so case ids
+   * anyone can make up never push real answers out of the cache.
    */
-  private async stateOf(userId: string, nCaseid: string): Promise<{ bMember: boolean; bEnded: boolean } | null> {
-    const key = `${userId}:${nCaseid}`;
+  private async statesOf(userId: string, cases: readonly string[]): Promise<Map<string, CaseState>> {
+    const out = new Map<string, CaseState>();
     const now = this.deps.now();
-    const hit = this.stateCache.get(key);
-    if (hit && fresh(now, hit.atMs, CASE_ACCESS_STATE_CACHE_MS)) return hit.value;
-    const rows = await this.deps.query(CASE_ACCESS_STATE_SQL, [userId, nCaseid]);
-    if (rows === null || rows.length !== 1) return null;
-    const state = { bMember: rows[0].bMember === true, bEnded: rows[0].bEnded === true };
-    if (state.bMember) remember(this.stateCache, key, state, now, CASE_ACCESS_STATE_CACHE_MS);
-    return state;
+    const missing: string[] = [];
+    for (const nCaseid of cases) {
+      const hit = this.stateCache.get(`${userId}:${nCaseid}`);
+      if (hit && fresh(now, hit.atMs, CASE_ACCESS_STATE_CACHE_MS)) out.set(nCaseid, hit.value);
+      else missing.push(nCaseid);
+    }
+    if (missing.length === 0) return out;
+    const found = readStateRows(await this.deps.query(CASE_ACCESS_STATE_BATCH_SQL, [userId, missing]), missing);
+    if (found === null) return out;
+    missing.forEach((nCaseid, i) => {
+      out.set(nCaseid, found[i]);
+      if (found[i].bMember) remember(this.stateCache, `${userId}:${nCaseid}`, found[i], now, CASE_ACCESS_STATE_CACHE_MS);
+    });
+    return out;
   }
 }
 

@@ -2,8 +2,9 @@ import {
   CASE_ACCESS_CHECK_UNAVAILABLE_CODE,
   CASE_ACCESS_ENDED_CODE,
   CASE_ACCESS_ENDED_MESSAGE,
-  CASE_ACCESS_STATE_SQL,
+  CASE_ACCESS_STATE_BATCH_SQL,
   CASE_OF_REF_SQL,
+  CASE_OF_REFS_SQL,
   CASE_REF_KEYS,
   collectCaseRefs,
   scanCaseRefs,
@@ -84,18 +85,50 @@ describe('CASE_REF_KEYS and SQL constants', () => {
   });
 
   it('every SQL constant is one read-only SELECT', () => {
-    for (const sql of [...Object.values(CASE_OF_REF_SQL), CASE_ACCESS_STATE_SQL]) {
+    for (const sql of [...Object.values(CASE_OF_REF_SQL), ...Object.values(CASE_OF_REFS_SQL), CASE_ACCESS_STATE_BATCH_SQL]) {
       expect(sql.trimStart().startsWith('SELECT')).toBe(true);
       expect(sql).not.toMatch(/;|\bINSERT\b|\bUPDATE\b|\bDELETE\b/i);
     }
   });
 
   it('the state query takes the user and the case and returns bMember and bEnded', () => {
-    expect(CASE_ACCESS_STATE_SQL).toContain('$1');
-    expect(CASE_ACCESS_STATE_SQL).toContain('$2');
-    expect(CASE_ACCESS_STATE_SQL).toContain('"bMember"');
-    expect(CASE_ACCESS_STATE_SQL).toContain('"bEnded"');
-    expect(CASE_ACCESS_STATE_SQL).toContain('public.et_case_access_ended');
+    expect(CASE_ACCESS_STATE_BATCH_SQL).toContain('$1');
+    expect(CASE_ACCESS_STATE_BATCH_SQL).toContain('$2');
+    expect(CASE_ACCESS_STATE_BATCH_SQL).toContain('"bMember"');
+    expect(CASE_ACCESS_STATE_BATCH_SQL).toContain('"bEnded"');
+    expect(CASE_ACCESS_STATE_BATCH_SQL).toContain('public.et_case_access_ended');
+  });
+
+  describe('batched look-ups (security review S3 item 1)', () => {
+    const params = (sql: string) => [...new Set([...sql.matchAll(/\$(\d+)/g)].map(m => m[1]))].sort();
+
+    it('the state batch: $1 the user, $2 one uuid[] of cases; one row per element in its order with the case, bMember and bEnded', () => {
+      const sql = CASE_ACCESS_STATE_BATCH_SQL;
+      expect(sql.trimStart().startsWith('SELECT')).toBe(true);
+      expect(sql).not.toMatch(/;|\bINSERT\b|\bUPDATE\b|\bDELETE\b|\$\{/i);
+      expect(params(sql)).toEqual(['1', '2']);
+      expect(sql).toContain('FROM unnest($2::uuid[]) WITH ORDINALITY AS ids(id, ord)');
+      expect(sql).toMatch(/ORDER BY ids\.ord$/);
+      expect(sql).toContain('ids.id::text AS "nCaseid"');
+      // The same member / ended rule as the one-case query had, per element.
+      expect(sql).toContain('EXISTS (SELECT 1 FROM "TeamRelation" tr WHERE tr."nUserid" = $1::uuid AND tr."nCaseid" = ids.id) AS "bMember"');
+      expect(sql).toContain('public.et_case_access_ended($1::uuid, ids.id) AS "bEnded"');
+    });
+
+    it('a child batch per kind runs that kind\'s CASE_OF_REF_SQL unchanged for each element of $1 (LATERAL), one row per element in its order', () => {
+      expect(Object.keys(CASE_OF_REFS_SQL).sort()).toEqual(Object.keys(CASE_OF_REF_SQL).sort());
+      expect(Object.isFrozen(CASE_OF_REFS_SQL)).toBe(true);
+      for (const [kind, one] of Object.entries(CASE_OF_REF_SQL)) {
+        expect([kind, one.split('$1::uuid').length]).toEqual([kind, 2]); // exactly one id slot to fill
+        expect([kind, /\b(ids|hit)\b/.test(one)]).toEqual([kind, false]); // the wrapper's names cannot clash
+        const many = CASE_OF_REFS_SQL[kind as keyof typeof CASE_OF_REFS_SQL];
+        expect(many).toBe(
+          'SELECT ids.id::text AS "nRefid", hit."nCaseid" AS "nCaseid" FROM unnest($1::uuid[]) WITH ORDINALITY AS ids(id, ord) ' +
+          `LEFT JOIN LATERAL (${one.replace('$1::uuid', 'ids.id')}) hit ON true ORDER BY ids.ord`,
+        );
+        expect(params(many)).toEqual(['1']);
+      }
+    });
   });
 
   it('exports the response codes', () => {

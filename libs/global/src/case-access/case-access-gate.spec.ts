@@ -1,4 +1,4 @@
-import { CASE_ACCESS_STATE_SQL, CASE_OF_REF_SQL } from '@app/permissions';
+import { CASE_ACCESS_STATE_BATCH_SQL, CASE_OF_REFS_SQL } from '@app/permissions';
 import { CaseAccessGate, CASE_ACCESS_CACHE_MAX } from './case-access-gate';
 
 const U = '10000000-0000-4000-8000-000000000001';
@@ -12,22 +12,35 @@ function make(state: Record<string, { bMember: boolean; bEnded: boolean } | null
   let t = 1_000_000;
   const gate = new CaseAccessGate({
     now: () => t,
+    // Answers the batch queries as PostgreSQL does: one row per element of the id array, in its order (a child with no
+    // row: nCaseid null, the LEFT JOIN LATERAL). A null entry for any element = the whole query failed.
     query: async (sql, params) => {
       calls.push({ sql, params });
-      if (sql === CASE_ACCESS_STATE_SQL) {
-        const k = String(params[1]);
-        const s = k in state ? state[k] : { bMember: true, bEnded: false };
-        return s === null ? null : [s];
+      if (sql === CASE_ACCESS_STATE_BATCH_SQL) {
+        const rows: Record<string, unknown>[] = [];
+        for (const id of params[1] as string[]) {
+          const s = id in state ? state[id] : { bMember: true, bEnded: false };
+          if (s === null) return null;
+          rows.push({ nCaseid: id, ...s });
+        }
+        return rows;
       }
-      const c = children[String(params[0])];
-      if (c === undefined) return [];
-      return c === null ? null : [{ nCaseid: c }];
+      if ((Object.values(CASE_OF_REFS_SQL) as string[]).includes(sql)) {
+        const rows: Record<string, unknown>[] = [];
+        for (const id of params[0] as string[]) {
+          const c = children[id];
+          if (c === null) return null;
+          rows.push({ nRefid: id, nCaseid: c === undefined ? null : c });
+        }
+        return rows;
+      }
+      return null;
     },
   });
   return { gate, calls, advance: (ms: number) => { t += ms; }, state, children };
 }
 const user = { userId: U, isAdmin: false };
-const stateCalls = (calls: { sql: string }[]) => calls.filter(c => c.sql === CASE_ACCESS_STATE_SQL).length;
+const stateCalls = (calls: { sql: string }[]) => calls.filter(c => c.sql === CASE_ACCESS_STATE_BATCH_SQL).length;
 
 describe('CaseAccessGate', () => {
   it('passes admin, no user and no refs without a query', async () => {
@@ -49,7 +62,7 @@ describe('CaseAccessGate', () => {
   it('resolves a child ref to its case; ignores a child with no row', async () => {
     const m = make({ [C1]: { bMember: true, bEnded: true } }, { [SESSION]: C1 });
     expect(await m.gate.check(user, [{ nSesid: SESSION }])).toEqual({ kind: 'ended', nCaseid: C1 });
-    expect(m.calls[0].sql).toBe(CASE_OF_REF_SQL.session);
+    expect(m.calls[0].sql).toBe(CASE_OF_REFS_SQL.session);
     const none = make();
     expect(await none.gate.check(user, [{ nSesid: SESSION }])).toEqual({ kind: 'pass' });
     expect(stateCalls(none.calls)).toBe(0);
@@ -106,7 +119,7 @@ describe('CaseAccessGate', () => {
 
   it('caches the child look-up 600 000 ms', async () => {
     const m = make({}, { [SESSION]: C1 });
-    const childCalls = () => m.calls.filter(c => c.sql === CASE_OF_REF_SQL.session).length;
+    const childCalls = () => m.calls.filter(c => c.sql === CASE_OF_REFS_SQL.session).length;
     await m.gate.check(user, [{ nSesid: SESSION }]);
     m.advance(599_999);
     await m.gate.check(user, [{ nSesid: SESSION }]);
@@ -170,7 +183,7 @@ describe('CaseAccessGate', () => {
     expect(await m.gate.check(user, [{ jCaseids: many }])).toEqual({ kind: 'unavailable' });
     expect(m.calls).toHaveLength(0);
     expect(await m.gate.check(user, [{ jCaseids: many.slice(0, 200) }])).toEqual({ kind: 'pass' });
-    expect(stateCalls(m.calls)).toBe(200);
+    expect(stateCalls(m.calls)).toBe(1);
   });
 
   describe('cache churn (security review S3)', () => {
@@ -183,7 +196,7 @@ describe('CaseAccessGate', () => {
         expect(await m.gate.check(user, [{ nCaseid: C1 }])).toEqual({ kind: 'ended', nCaseid: C1 });
         expect(await m.gate.check(user, [{ nCaseid: LIVE }])).toEqual({ kind: 'pass' });
       }
-      const asked = (id: string) => m.calls.filter(c => c.sql === CASE_ACCESS_STATE_SQL && c.params[1] === id).length;
+      const asked = (id: string) => m.calls.filter(c => c.sql === CASE_ACCESS_STATE_BATCH_SQL && (c.params[1] as string[]).includes(id)).length;
       expect([asked(C2), asked(uuid(7)), asked(C1), asked(LIVE)]).toEqual([2, 2, 1, 1]);
       expect(m.gate.size.state).toBe(2);
     });
@@ -220,6 +233,112 @@ describe('CaseAccessGate', () => {
       expect(stateCalls(m.calls)).toBe(before + 1); // the oldest inserted is the one that went
       await m.gate.check(user, [{ nCaseid: uuid(5_000) }]);
       expect(stateCalls(m.calls)).toBe(before + 2); // expired: asked again, never served
+    });
+  });
+
+  describe('one query per request (security review S3 item 1)', () => {
+    const SESSION2 = '30000000-0000-4000-8000-000000000002';
+    const FACT = '50000000-0000-4000-8000-000000000001';
+    const DETAIL = '60000000-0000-4000-8000-000000000001';
+    /** A gate whose every query answers `answer(sql, params)`, with the calls recorded. */
+    function scripted(answer: (sql: string, params: readonly unknown[]) => readonly Record<string, unknown>[] | null) {
+      const calls: { sql: string; params: readonly unknown[] }[] = [];
+      const gate = new CaseAccessGate({ now: () => 1_000_000, query: async (sql, params) => { calls.push({ sql, params }); return answer(sql, params); } });
+      return { gate, calls };
+    }
+    const row = (nCaseid: string, bMember: unknown = true, bEnded: unknown = false) => ({ nCaseid, bMember, bEnded });
+
+    it('200 distinct uncached case ids: exactly one query, the ids as one bound array', async () => {
+      const m = make();
+      const many = Array.from({ length: 200 }, (_, i) => uuid(i));
+      expect(await m.gate.check(user, [{ jCaseids: many }])).toEqual({ kind: 'pass' });
+      expect(m.calls).toEqual([{ sql: CASE_ACCESS_STATE_BATCH_SQL, params: [U, many] }]);
+    });
+
+    it('cached and uncached together: one query naming only the uncached ids', async () => {
+      const m = make();
+      await m.gate.check(user, [{ nCaseid: C1 }]);
+      const before = m.calls.length;
+      expect(await m.gate.check(user, [{ jCaseids: [C1, C2, uuid(1)] }])).toEqual({ kind: 'pass' });
+      expect(m.calls.slice(before)).toEqual([{ sql: CASE_ACCESS_STATE_BATCH_SQL, params: [U, [C2, uuid(1)]] }]);
+    });
+
+    it('a failed batch: every ref in it is unavailable, nothing is cached, the next request asks again', async () => {
+      const m = make({ [C1]: { bMember: true, bEnded: true }, [C2]: null });
+      expect(await m.gate.check(user, [{ jCaseids: [C1, C2] }])).toEqual({ kind: 'unavailable' });
+      expect(m.gate.size.state).toBe(0);
+      expect(await m.gate.check(user, [{ nCaseid: C1 }])).toEqual({ kind: 'ended', nCaseid: C1 });
+      expect(stateCalls(m.calls)).toBe(2);
+    });
+
+    it.each([
+      ['fewer rows than ids', [row(C1)]],
+      ['more rows than ids', [row(C1), row(C2), row(uuid(1))]],
+      ['rows in another order than the ids', [row(C2), row(C1)]],
+      ['a non-boolean bMember', [row(C1), row(C2, 'true')]],
+      ['a non-boolean bEnded', [row(C1), row(C2, true, null)]],
+      ['a missing flag', [row(C1), { nCaseid: C2, bMember: true }]],
+    ])('%s: every ref of the batch is unavailable and nothing is cached (the whole batch: the stricter choice)', async (_name, rows) => {
+      const s = scripted(() => rows);
+      expect(await s.gate.check(user, [{ jCaseids: [C1, C2] }])).toEqual({ kind: 'unavailable' });
+      expect(s.gate.size.state).toBe(0);
+      expect(s.calls).toHaveLength(1);
+    });
+
+    it('a row without nCaseid is read by its position', async () => {
+      const s = scripted(() => [{ bMember: true, bEnded: true }]);
+      expect(await s.gate.check(user, [{ nCaseid: C1 }])).toEqual({ kind: 'ended', nCaseid: C1 });
+    });
+
+    it('a case named several times in one request is asked once and answered for each ref', async () => {
+      const m = make({ [C2]: { bMember: true, bEnded: true } }, { [SESSION]: C2 });
+      expect(await m.gate.check(user, [{ jCaseids: [C1, C2], nSesid: SESSION }, { nCaseid: C1 }, { nCaseid: C2 }])).toEqual({ kind: 'ended', nCaseid: C2 });
+      expect(m.calls.filter(c => c.sql === CASE_ACCESS_STATE_BATCH_SQL).map(c => c.params)).toEqual([[U, [C1, C2]]]);
+    });
+
+    it('ids that differ only in letter case are one case, as before', async () => {
+      const m = make({ [C1]: { bMember: true, bEnded: true } }, { [FACT]: C1.toUpperCase() });
+      expect(await m.gate.check(user, [{ jCaseids: [C1.toUpperCase()], nFSid: FACT }, { nCaseid: `{${C1.toUpperCase()}}` }])).toEqual({ kind: 'ended', nCaseid: C1 });
+      expect(m.calls.filter(c => c.sql === CASE_ACCESS_STATE_BATCH_SQL).map(c => c.params)).toEqual([[U, [C1]]]);
+      expect(await m.gate.check(user, [{ nCaseid: C1 }])).toEqual({ kind: 'ended', nCaseid: C1 });
+      expect(stateCalls(m.calls)).toBe(1); // the lower-case id is served from the same cache entry
+    });
+
+    it('one user\'s cached answer is never served to another user', async () => {
+      const OTHER = '10000000-0000-4000-8000-000000000002';
+      const m = make();
+      await m.gate.check(user, [{ nCaseid: C1 }]);
+      await m.gate.check({ userId: OTHER, isAdmin: false }, [{ nCaseid: C1 }]);
+      expect(m.calls.map(c => c.params)).toEqual([[U, [C1]], [OTHER, [C1]]]);
+    });
+
+    it('child refs: one query per kind with the ids as one array, then one state query', async () => {
+      const m = make({}, { [SESSION]: C1, [SESSION2]: C2, [FACT]: C1 });
+      expect(await m.gate.check(user, [{ nSesid: [SESSION, SESSION2], nFSid: FACT }])).toEqual({ kind: 'pass' });
+      expect(m.calls).toEqual([
+        { sql: CASE_OF_REFS_SQL.session, params: [[SESSION, SESSION2]] },
+        { sql: CASE_OF_REFS_SQL.fact, params: [[FACT]] },
+        { sql: CASE_ACCESS_STATE_BATCH_SQL, params: [U, [C1, C2]] },
+      ]);
+    });
+
+    it.each([
+      ['fewer rows than ids', [{ nRefid: SESSION, nCaseid: C1 }]],
+      ['a row for another id', [{ nRefid: SESSION2, nCaseid: C1 }, { nRefid: SESSION, nCaseid: C2 }]],
+      ['a case that is not text', [{ nRefid: SESSION, nCaseid: 7 }, { nRefid: SESSION2, nCaseid: C2 }]],
+    ])('a child batch with %s: its refs are unavailable and nothing is cached', async (_name, rows) => {
+      const s = scripted(sql => (sql === CASE_OF_REFS_SQL.session ? rows : []));
+      expect(await s.gate.check(user, [{ nSesid: [SESSION, SESSION2] }])).toEqual({ kind: 'unavailable' });
+      expect(s.gate.size.child).toBe(0);
+    });
+
+    it('ref order still decides: an earlier ended case beats a later failed look-up, an earlier failed look-up beats a later ended case', async () => {
+      const a = make({ [C1]: { bMember: true, bEnded: true } }, { [SESSION]: C1, [FACT]: null });
+      expect(await a.gate.check(user, [{ nSesid: SESSION, nFSid: FACT }])).toEqual({ kind: 'ended', nCaseid: C1 });
+      const b = make({ [C1]: { bMember: true, bEnded: true } }, { [DETAIL]: null, [SESSION]: C1 });
+      expect(await b.gate.check(user, [{ nBundledetailid: DETAIL, nSesid: SESSION }])).toEqual({ kind: 'unavailable' });
+      const c = make({ [C1]: { bMember: true, bEnded: true } }, { [SESSION]: null });
+      expect(await c.gate.check(user, [{ nCaseid: C1, nSesid: SESSION }])).toEqual({ kind: 'ended', nCaseid: C1 });
     });
   });
 });
