@@ -19,7 +19,12 @@
 --   * Consequence (behaviour): no switch exists any more, so nothing can be enforced (the state at release). Applying
 --     the up script again starts with every switch off.
 --
--- Safety: one transaction; the same database guard as the up script.
+-- Safety: one transaction; the same database guard as the up script. Drift guard: before changing anything the script
+-- hashes the live body of et_pm_get_user_permission(json, refcursor) as md5(btrim(regexp_replace(prosrc, '\s+', ' ',
+-- 'g'))) and runs only when it is the up script's own body, 53290ca4596b2c8c435d502399a41826 (see the up script's
+-- header). Any other body (a later migration's version, a hand edit) or a missing function stops with "Drift" and
+-- nothing is changed, so the rollback never puts the sp-audit body over a version it did not write. Then the data guard
+-- above ("PermissionEnforce" rows) applies as before.
 -- Run (only after reading it, with the owner's approval of this exact operation):
 --   psql ... -d etabella_tech_uuid -v ON_ERROR_STOP=1 -c "SELECT set_config('etabella.drop_permission_enforce', 'yes', false)" -f 2026-12-04c_permission_enforce.down.sql
 
@@ -28,6 +33,14 @@ SET LOCAL lock_timeout = '5s';
 DO $$ BEGIN
   IF current_database() <> COALESCE(NULLIF(current_setting('etabella.expected_database', true), ''), 'etabella_tech_uuid') THEN
     RAISE EXCEPTION 'Wrong database for the permission switch rollback';
+  END IF;
+  -- Drift guard (see the header): only over the up script's own body of et_pm_get_user_permission.
+  IF (SELECT md5(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) FROM pg_proc p
+       WHERE p.oid = to_regprocedure('public.et_pm_get_user_permission(json, refcursor)'))
+     IS DISTINCT FROM '53290ca4596b2c8c435d502399a41826' THEN
+    RAISE EXCEPTION 'Drift: the live body of et_pm_get_user_permission (md5 %) is not the one 2026-12-04c_permission_enforce.up.sql wrote; nothing was changed',
+      COALESCE((SELECT md5(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) FROM pg_proc p
+                 WHERE p.oid = to_regprocedure('public.et_pm_get_user_permission(json, refcursor)')), 'none: the function is missing');
   END IF;
   IF to_regclass('public."PermissionEnforce"') IS NOT NULL THEN
     IF EXISTS (SELECT 1 FROM public."PermissionEnforce") AND COALESCE(current_setting('etabella.drop_permission_enforce', true), '') <> 'yes' THEN

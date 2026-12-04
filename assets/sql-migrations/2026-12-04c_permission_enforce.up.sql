@@ -16,8 +16,9 @@
 --   * public.et_pm_enforcement_list(json, refcursor): in nMasterid. A super admin gets one row per PermissionModule row,
 --     in nSerial order: { nPMid int, cModule, cType, bEnforce boolean, nBlocked int }. nBlocked = the number of
 --     distinct PEOPLE (users, not memberships: one person denied the module in four cases counts once) who have a
---     UserPermission row for the module in a case where they also have an active TeamRelation row (cStatus 'A'), and
---     whose UserMaster row has isAdmin not true. Anyone else, and a missing, NULL or malformed nMasterid: one row
+--     UserPermission row for the module in a case that exists in CaseMaster (the rule of et_pm_get_user_permission,
+--     which starts from CaseMaster) and where they also have an active TeamRelation row (cStatus 'A'), and whose
+--     UserMaster row has isAdmin not true. Anyone else, and a missing, NULL or malformed nMasterid: one row
 --     { msg -1, value 'Not allowed' }.
 --   * public.et_pm_enforcement_set(json, refcursor): in nMasterid, nPMid, bEnforce (a JSON boolean or the text 'true' /
 --     'false'). One row back: { msg, value }. Checked in this order, and a refusal writes nothing: not a super admin
@@ -40,11 +41,25 @@
 -- ------
 --   * One transaction; the same database guard as the other 2026-11/12 migrations: etabella_tech_uuid only, unless the
 --     session setting etabella.expected_database names another database (the scratch test sets it).
---   * Release order: 2026-12-04_case_roles.up.sql and 2026-12-04b_role_team_independent.up.sql first; this script
---     refuses to run when they are missing.
+--   * Release order: 2026-12-04_case_roles.up.sql (A), 2026-12-04b_role_team_independent.up.sql (B), then this script.
+--     This script refuses to run when A's objects are missing (table "CaseRole", function et_role_denials). It does not
+--     use anything of B, so B is not checked.
+--   * Drift guard: see below. The guards run before anything is created; a refusal leaves the database as it was.
 --   * Test: 2026-12-04c_permission_enforce.test.sql (new, empty etabella_scratch_roles_* database only).
 --   * Rollback: 2026-12-04c_permission_enforce.down.sql (restores the previous body of et_pm_get_user_permission, drops
 --     the two new functions and the "PermissionEnforce" table: the switch settings are lost, see that file).
+--
+-- Drift guard
+-- -----------
+-- Before creating anything the script hashes the live body of et_pm_get_user_permission(json, refcursor) as
+-- md5(btrim(regexp_replace(prosrc, '\s+', ' ', 'g'))) (as 2026-11-14_private_issue_claim_multi.up.sql does) and runs
+-- only when it is one of:
+--   567a23d78dd8c8a46c7c0172895814de  the previous body, sp-audit/sp/public/et_pm_get_user_permission.sql (first run)
+--   53290ca4596b2c8c435d502399a41826  this script's own body below (a second run changes nothing)
+-- Anything else (a hand edit, a later migration's version) stops with "Drift", and a missing function stops too, so the
+-- script never puts its body over a version it was not written for. The hashes were computed from the file text (the
+-- text between the $function$ quotes; every run of space, tab, CR, LF, VT or FF becomes one space; leading / trailing
+-- spaces trimmed; md5 of the UTF-8 bytes) and checked against a scratch database after loading each body.
 -- Run (after reading it, with the owner's approval of this exact operation):
 --   psql ... -d etabella_tech_uuid -v ON_ERROR_STOP=1 -f 2026-12-04c_permission_enforce.up.sql
 
@@ -54,10 +69,20 @@ DO $$ BEGIN
   IF current_database() <> COALESCE(NULLIF(current_setting('etabella.expected_database', true), ''), 'etabella_tech_uuid') THEN
     RAISE EXCEPTION 'Wrong database for the permission switch migration';
   END IF;
-  IF to_regclass('public."CaseRole"') IS NULL OR to_regprocedure('public.et_role_denials(uuid, uuid)') IS NULL
-     OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public.et_user_team_management(json, refcursor)')
-                     AND p.prosrc LIKE '%et_role_valid_for_case%') THEN
-    RAISE EXCEPTION 'Apply 2026-12-04_case_roles.up.sql and 2026-12-04b_role_team_independent.up.sql first';
+  IF to_regclass('public."CaseRole"') IS NULL OR to_regprocedure('public.et_role_denials(uuid, uuid)') IS NULL THEN
+    RAISE EXCEPTION 'Apply 2026-12-04_case_roles.up.sql first';
+  END IF;
+END $$;
+
+-- Drift guard (see the header).
+DO $$
+DECLARE live text := (SELECT md5(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) FROM pg_proc p
+                       WHERE p.oid = to_regprocedure('public.et_pm_get_user_permission(json, refcursor)'));
+BEGIN
+  IF live IS NULL THEN
+    RAISE EXCEPTION 'et_pm_get_user_permission(json, refcursor) does not exist; nothing was changed';
+  ELSIF live NOT IN ('567a23d78dd8c8a46c7c0172895814de', '53290ca4596b2c8c435d502399a41826') THEN
+    RAISE EXCEPTION 'Drift: the live body of et_pm_get_user_permission (md5 %) is neither the sp-audit body nor this script''s own; nothing was changed', live;
   END IF;
 END $$;
 
@@ -67,7 +92,8 @@ CREATE TABLE IF NOT EXISTS public."PermissionEnforce" (
   "nModifyid" uuid, "dModifyDt" timestamp);
 
 -- Super admin: every module in nSerial order, with its switch and the number of people it would limit (see the
--- header). Anyone else: one row { msg -1, value 'Not allowed' }.
+-- header; denials in a case missing from CaseMaster are not counted). Anyone else: one row
+-- { msg -1, value 'Not allowed' }.
 CREATE OR REPLACE FUNCTION public.et_pm_enforcement_list(parameter json, ref refcursor)
 RETURNS refcursor LANGUAGE plpgsql AS $fn$
 DECLARE v_actor uuid;
@@ -87,6 +113,7 @@ BEGIN
       LEFT JOIN public."PermissionEnforce" e ON e."nPMid" = m."nPMid"
       LEFT JOIN (SELECT up."nPMid", count(DISTINCT up."nUserid") AS n
                    FROM public."UserPermission" up
+                   JOIN public."CaseMaster" c ON c."nCaseid" = up."nCaseid"
                    JOIN public."UserMaster" u ON u."nUserid" = up."nUserid"
                   WHERE u."isAdmin" IS NOT TRUE
                     AND EXISTS (SELECT 1 FROM public."TeamRelation" tr

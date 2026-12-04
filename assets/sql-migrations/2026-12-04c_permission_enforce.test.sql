@@ -11,9 +11,12 @@
 --     cases and their members. It loads 2026-12-04_case_roles.up.sql and 2026-12-04b_role_team_independent.up.sql
 --     (applied before this migration), then the CURRENT body of et_pm_get_user_permission from sp-audit, and records
 --     what that body returns for twelve callers, so the "before" behaviour exists and the rollback can be compared
---     with it. Then it loads the up script, runs E01-E08 (and the extra checks marked with a letter), loads the up
---     script a second time (U1), runs the rollback twice: first without etabella.drop_permission_enforce (D1, must be
---     refused, ERROR lines expected), then with it (D2), and loads the up script once more (D3).
+--     with it. G1 and G2 load the up script over a changed and over a missing et_pm_get_user_permission (both must be
+--     refused and create nothing, ERROR lines expected). Then it loads the up script, runs E01-E08 (and the extra
+--     checks marked with a letter), loads the up script a second time (U1), runs the rollback three times: without
+--     etabella.drop_permission_enforce (D1, must be refused, ERROR lines expected), with it but over a changed
+--     et_pm_get_user_permission (G3, must be refused, ERROR lines expected), then with it (D2), and loads the up script
+--     once more (D3).
 --   * Nothing is rolled back: leave the scratch database behind or throw it away.
 -- Needs psql (\set, \ir, \echo) and PostgreSQL 13 or later.
 -- Run:
@@ -81,9 +84,11 @@ INSERT INTO public."UserMaster" ("nUserid", "cFname", "cLname", "isAdmin") VALUE
   (pg_temp.u(7), 'u7', 'c1: one active and one inactive row', false),
   (pg_temp.u(8), 'u8', 'member c1, rows in c2', false),
   (pg_temp.u(9), 'u9', 'member c1, no denial', false),
-  (pg_temp.u(10), 'u10', 'no case', false);
+  (pg_temp.u(10), 'u10', 'no case', false),
+  (pg_temp.u(11), 'u11', 'member of c3, a case missing from CaseMaster', false);
+-- c3 has members and denials but no CaseMaster row (a case id left behind).
 INSERT INTO public."CaseMaster" ("nCaseid", "cCasename") VALUES (pg_temp.c(1), 'c1'), (pg_temp.c(2), 'c2');
--- Memberships (cStatus 'A' = active, 'I' = inactive). Teams: 3...11 and 3...12 in c1, 3...21 in c2.
+-- Memberships (cStatus 'A' = active, 'I' = inactive). Teams: 3...11 and 3...12 in c1, 3...21 in c2, 3...31 in c3.
 INSERT INTO public."TeamRelation" ("nCaseid", "nTeamid", "nUserid", "cStatus") VALUES
   (pg_temp.c(1), '30000000-0000-4000-8000-000000000011', pg_temp.u(1), 'A'),
   (pg_temp.c(1), '30000000-0000-4000-8000-000000000011', pg_temp.u(2), 'A'),
@@ -94,13 +99,14 @@ INSERT INTO public."TeamRelation" ("nCaseid", "nTeamid", "nUserid", "cStatus") V
   (pg_temp.c(1), '30000000-0000-4000-8000-000000000011', pg_temp.u(7), 'A'),
   (pg_temp.c(1), '30000000-0000-4000-8000-000000000012', pg_temp.u(7), 'I'),
   (pg_temp.c(1), '30000000-0000-4000-8000-000000000011', pg_temp.u(8), 'A'),
-  (pg_temp.c(1), '30000000-0000-4000-8000-000000000011', pg_temp.u(9), 'A');
--- Denials (UserPermission). nBlocked counts people, not memberships. RT (15): 10 rows, 9 distinct (case, user) pairs,
--- 8 distinct users, of whom 4 would be limited:
+  (pg_temp.c(1), '30000000-0000-4000-8000-000000000011', pg_temp.u(9), 'A'),
+  (pg_temp.c(3), '30000000-0000-4000-8000-000000000031', pg_temp.u(11), 'A');
+-- Denials (UserPermission). nBlocked counts people, not memberships, in cases that exist. RT (15): 11 rows, 10 distinct
+-- (case, user) pairs, 9 distinct users, of whom 4 would be limited:
 --   counted   u1 (c1), u2 (c1 AND c2: denied in two cases, an active member of both, counted once), u6 (c2, isAdmin
 --             NULL), u7 (c1: two RT rows, one active and one inactive membership row)
 --   left out  u3 (c1, inactive membership only), u4 (c1, super admin), u5 (c1, no membership), u8 (c2, a member of c1
---             only)
+--             only), u11 (c3: an active member, but c3 is not in CaseMaster)
 -- PT (5): u1 (c1), u2 (c2), u7 (c1) counted, u3 and u4 left out: 3. CT (2): u8 (c1): 1. UM (8): u1 (c1): 1. Others: 0.
 -- u1's rows are stored out of nPMid order, so jPermission's order is not the trivial one.
 INSERT INTO public."UserPermission" ("nPMid", "cType", "nCaseid", "nUserid", "dCreateDt") VALUES
@@ -111,7 +117,8 @@ INSERT INTO public."UserPermission" ("nPMid", "cType", "nCaseid", "nUserid", "dC
   (15, 'U', pg_temp.c(1), pg_temp.u(5), now()),
   (15, 'R', pg_temp.c(2), pg_temp.u(6), now()),
   (15, 'R', pg_temp.c(1), pg_temp.u(7), now()), (15, 'U', pg_temp.c(1), pg_temp.u(7), now()), (5, 'R', pg_temp.c(1), pg_temp.u(7), now()),
-  (2, 'U', pg_temp.c(1), pg_temp.u(8), now()), (15, 'R', pg_temp.c(2), pg_temp.u(8), now());
+  (2, 'U', pg_temp.c(1), pg_temp.u(8), now()), (15, 'R', pg_temp.c(2), pg_temp.u(8), now()),
+  (15, 'R', pg_temp.c(3), pg_temp.u(11), now());
 
 SELECT set_config('etabella.expected_database',
   CASE WHEN left(current_database(), 23) = 'etabella_scratch_roles_' THEN current_database() ELSE 'not-a-scratch-database' END, false) AS expected_database;
@@ -169,6 +176,66 @@ DO $$ BEGIN
      OR (SELECT was FROM t_before WHERE k = 3) IS DISTINCT FROM '[{"msg": 1, "jPermission": null}]'::jsonb
      OR (SELECT was FROM t_before WHERE k = 8) IS DISTINCT FROM '[{"msg": 1, "jPermission": null}]'::jsonb THEN
     RAISE EXCEPTION 'setup: the previous body did not answer as expected: %', (SELECT jsonb_object_agg(k, was) FROM t_before);
+  END IF;
+END $$;
+
+-- The live body of et_pm_get_user_permission(json, refcursor) (NULL when there is none), and a way to give it any body
+-- (to simulate a hand edit or a later migration).
+CREATE FUNCTION pg_temp.gup_src() RETURNS text LANGUAGE sql AS $$
+  SELECT p.prosrc FROM pg_proc p WHERE p.oid = to_regprocedure('public.et_pm_get_user_permission(json, refcursor)') $$;
+CREATE FUNCTION pg_temp.set_gup_body(src text) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+  EXECUTE format('CREATE OR REPLACE FUNCTION public.et_pm_get_user_permission(parameter json, ref refcursor) RETURNS refcursor LANGUAGE plpgsql AS %L', src);
+END $$;
+-- Nothing of the up script exists: no "PermissionEnforce", no et_pm_enforcement_list / _set.
+CREATE FUNCTION pg_temp.c_objects() RETURNS text LANGUAGE sql AS $$
+  SELECT concat_ws(', ', CASE WHEN to_regclass('public."PermissionEnforce"') IS NOT NULL THEN 'table PermissionEnforce' END,
+                         CASE WHEN to_regprocedure('public.et_pm_enforcement_list(json, refcursor)') IS NOT NULL THEN 'et_pm_enforcement_list' END,
+                         CASE WHEN to_regprocedure('public.et_pm_enforcement_set(json, refcursor)') IS NOT NULL THEN 'et_pm_enforcement_set' END) $$;
+
+-- G1 (review finding F1) the live et_pm_get_user_permission is neither the sp-audit body nor this script's own (here:
+--    the sp-audit body with a comment added, as a hand edit or another migration would leave it). The up script must
+--    refuse before it creates anything: no "PermissionEnforce", no new function, the changed body kept.
+SELECT pg_temp.set_gup_body(E'\n-- changed by hand (test G1)' || (SELECT src FROM t_old_bodies));
+CREATE TEMP TABLE t_g1 AS SELECT pg_temp.gup_src() AS src;
+\echo 'G1: loading the up script over a changed et_pm_get_user_permission. It must be refused: the ERROR lines below are expected.'
+\set ON_ERROR_STOP off
+\ir 2026-12-04c_permission_enforce.up.sql
+\set ON_ERROR_STOP on
+\echo 'G1: end of the expected ERROR lines.'
+DO $$ BEGIN
+  IF pg_temp.c_objects() <> '' THEN
+    RAISE EXCEPTION 'FAIL G1 the up script ran over a changed et_pm_get_user_permission and created: %', pg_temp.c_objects();
+  END IF;
+  IF pg_temp.gup_src() IS DISTINCT FROM (SELECT src FROM t_g1)
+     OR (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname = 'et_pm_get_user_permission') <> 1 THEN
+    RAISE EXCEPTION 'FAIL G1 the up script replaced the changed et_pm_get_user_permission';
+  END IF;
+  RAISE NOTICE 'PASS G1 up over a changed et_pm_get_user_permission: refused, no PermissionEnforce, no new function, the changed body kept';
+END $$;
+
+-- G2 (F1) et_pm_get_user_permission(json, refcursor) does not exist (here: renamed aside for the check, then renamed
+--    back; nothing is dropped). The up script must refuse and create nothing, also not the function.
+ALTER FUNCTION public.et_pm_get_user_permission(json, refcursor) RENAME TO et_pm_get_user_permission_g2;
+\echo 'G2: loading the up script with no et_pm_get_user_permission. It must be refused: the ERROR lines below are expected.'
+\set ON_ERROR_STOP off
+\ir 2026-12-04c_permission_enforce.up.sql
+\set ON_ERROR_STOP on
+\echo 'G2: end of the expected ERROR lines.'
+DO $$ BEGIN
+  IF pg_temp.c_objects() <> '' OR pg_temp.gup_src() IS NOT NULL THEN
+    RAISE EXCEPTION 'FAIL G2 the up script ran with no et_pm_get_user_permission and created: %',
+      concat_ws(', ', NULLIF(pg_temp.c_objects(), ''), CASE WHEN pg_temp.gup_src() IS NOT NULL THEN 'et_pm_get_user_permission' END);
+  END IF;
+  RAISE NOTICE 'PASS G2 up with no et_pm_get_user_permission: refused, nothing created';
+END $$;
+ALTER FUNCTION public.et_pm_get_user_permission_g2(json, refcursor) RENAME TO et_pm_get_user_permission;
+
+-- The sp-audit body back in place for the real run.
+\ir ../../sp-audit/sp/public/et_pm_get_user_permission.sql
+DO $$ BEGIN
+  IF replace(pg_temp.gup_src(), E'\r', '') IS DISTINCT FROM (SELECT src FROM t_old_bodies) THEN
+    RAISE EXCEPTION 'setup: the sp-audit body of et_pm_get_user_permission is not back after G1 / G2';
   END IF;
 END $$;
 
@@ -295,24 +362,30 @@ BEGIN
   RAISE NOTICE 'PASS E01 list as a super admin: 16 rows in nSerial order, { nPMid int, cModule, cType, bEnforce boolean, nBlocked int }, every switch off, no PermissionEnforce row';
 
   -- E02 nBlocked = the number of distinct USERS (people, not memberships) who have a UserPermission row for the module
-  --     in a case where they also have an active membership, and who are not super admins. RT: 4 of 10 rows / 9 pairs /
-  --     8 users. u2 is denied RT in two cases, an active member of both, and counts once (counting (case, user) pairs
-  --     would give 5). An inactive membership (u3), a super admin (u4), a user with no membership (u5) and a member of
-  --     another case only (u8) are left out; two rows of one member (u7) count once. PT 3, CT 1, UM 1, every other
-  --     module 0.
-  IF (SELECT count(*) FROM public."UserPermission" WHERE "nPMid" = 15) <> 10
-     OR (SELECT count(DISTINCT ("nCaseid", "nUserid")) FROM public."UserPermission" WHERE "nPMid" = 15) <> 9
-     OR (SELECT count(DISTINCT "nUserid") FROM public."UserPermission" WHERE "nPMid" = 15) <> 8
+  --     in a case that exists in CaseMaster and where they also have an active membership, and who are not super
+  --     admins. RT: 4 of 11 rows / 10 pairs / 9 users. u2 is denied RT in two cases, an active member of both, and
+  --     counts once (counting (case, user) pairs would give 5). An inactive membership (u3), a super admin (u4), a user
+  --     with no membership (u5), a member of another case only (u8) and an active member of a case missing from
+  --     CaseMaster (u11, review finding F2: would give 5) are left out; two rows of one member (u7) count once. PT 3,
+  --     CT 1, UM 1, every other module 0.
+  IF (SELECT count(*) FROM public."UserPermission" WHERE "nPMid" = 15) <> 11
+     OR (SELECT count(DISTINCT ("nCaseid", "nUserid")) FROM public."UserPermission" WHERE "nPMid" = 15) <> 10
+     OR (SELECT count(DISTINCT "nUserid") FROM public."UserPermission" WHERE "nPMid" = 15) <> 9
      OR (SELECT count(DISTINCT up."nCaseid") FROM public."UserPermission" up
            JOIN public."TeamRelation" tr ON tr."nCaseid" = up."nCaseid" AND tr."nUserid" = up."nUserid" AND tr."cStatus" = 'A'
-          WHERE up."nPMid" = 15 AND up."nUserid" = pg_temp.u(2)) <> 2 THEN
-    RAISE EXCEPTION 'FAIL E02 setup: the fixture''s RT rows are not 10 rows / 9 pairs / 8 users, or u2 is not denied RT in two cases where u2 is an active member';
+          WHERE up."nPMid" = 15 AND up."nUserid" = pg_temp.u(2)) <> 2
+     OR NOT EXISTS (SELECT 1 FROM public."UserPermission" up
+                      JOIN public."TeamRelation" tr ON tr."nCaseid" = up."nCaseid" AND tr."nUserid" = up."nUserid" AND tr."cStatus" = 'A'
+                      JOIN public."UserMaster" u ON u."nUserid" = up."nUserid" AND u."isAdmin" IS NOT TRUE
+                     WHERE up."nPMid" = 15 AND up."nUserid" = pg_temp.u(11) AND up."nCaseid" = pg_temp.c(3))
+     OR EXISTS (SELECT 1 FROM public."CaseMaster" WHERE "nCaseid" = pg_temp.c(3)) THEN
+    RAISE EXCEPTION 'FAIL E02 setup: the fixture''s RT rows are not 11 rows / 10 pairs / 9 users, or u2 is not denied RT in two cases where u2 is an active member, or u11 is not an active, non-admin member denied RT in c3, or c3 is in CaseMaster';
   END IF;
   SELECT jsonb_object_agg(m."cType", COALESCE(w.n, 0)) INTO want
     FROM public."PermissionModule" m LEFT JOIN (VALUES ('RT', 4), ('PT', 3), ('CT', 1), ('UM', 1)) w(t, n) ON w.t = m."cType";
   blocked0 := pg_temp.blocked(rows);
-  IF blocked0 IS DISTINCT FROM want THEN RAISE EXCEPTION 'FAIL E02 nBlocked %, expected % (people, not (case, user) pairs)', blocked0, want; END IF;
-  RAISE NOTICE 'PASS E02 nBlocked counts people: RT 4 (u2, denied in two cases, counts once; inactive membership, super admin, no membership and another case only left out; two rows of one member count once), PT 3, CT 1, UM 1, others 0';
+  IF blocked0 IS DISTINCT FROM want THEN RAISE EXCEPTION 'FAIL E02 nBlocked %, expected % (people, not (case, user) pairs; only cases in CaseMaster)', blocked0, want; END IF;
+  RAISE NOTICE 'PASS E02 nBlocked counts people in existing cases: RT 4 (u2, denied in two cases, counts once; inactive membership, super admin, no membership, another case only and a case missing from CaseMaster left out; two rows of one member count once), PT 3, CT 1, UM 1, others 0';
 
   -- E03 anyone but a super admin is refused by the list and by the set with one row { msg -1, value 'Not allowed' },
   --     no error and nothing written: members (u1, u9), an inactive member (u3), isAdmin NULL (u6), a non-member (u10),
@@ -484,7 +557,8 @@ BEGIN
   RAISE NOTICE 'PASS E08 bEnforce missing, null, "yes", 1, 0, "TRUE", "True", "t", "1", "", " true", [], {}, [true]: Invalid value, no error, nothing written (RT with a row, CT without)';
 END $test$;
 
--- U1 the up script loaded a second time changes no row and no body, and keeps working
+-- U1 the up script loaded a second time (its drift guard accepts its own body of et_pm_get_user_permission; a refusal
+--    stops this file here) changes no row and no body, and keeps working
 CREATE TEMP TABLE t_mid AS SELECT pg_temp.pe_rows() AS pe, pg_temp.snap_other() AS s;
 CREATE TEMP TABLE t_new_bodies AS
   SELECT p.proname::text AS fn, p.prosrc AS src FROM pg_proc p
@@ -503,7 +577,7 @@ DO $$ BEGIN
      OR pg_temp.gup_vs_before('["RT"]'::jsonb) IS NOT NULL THEN
     RAISE EXCEPTION 'FAIL U1 the functions after a second load';
   END IF;
-  RAISE NOTICE 'PASS U1 the up script loaded twice: no row and no body changed; RT still on';
+  RAISE NOTICE 'PASS U1 the up script loaded twice (accepted over its own body): no row and no body changed; RT still on';
 END $$;
 
 -- D1 the rollback refuses to drop "PermissionEnforce" while it holds rows, unless etabella.drop_permission_enforce = 'yes'
@@ -527,7 +601,45 @@ DO $$ BEGIN
   RAISE NOTICE 'PASS D1 rollback refused without etabella.drop_permission_enforce: PermissionEnforce, its rows and the three functions kept';
 END $$;
 
--- D2 the rollback with the confirmation: the previous body is back (exact text, carriage returns aside, one function),
+-- G3 (F1) et_pm_get_user_permission was changed after this migration (here: this script's body with a comment added, as
+--    a later migration would leave it). The rollback must refuse and change nothing, also WITH
+--    etabella.drop_permission_enforce = 'yes' (so the data guard lets it through and the refusal is the body check): it
+--    must never put the sp-audit body over a later version.
+SELECT set_config('etabella.drop_permission_enforce', 'yes', false) AS drop_permission_enforce;
+SELECT pg_temp.set_gup_body(E'\n-- changed by a later migration (test G3)' || (SELECT src FROM t_new_bodies WHERE fn = 'et_pm_get_user_permission'));
+CREATE TEMP TABLE t_g3 AS SELECT pg_temp.gup_src() AS src;
+\echo 'G3: loading the rollback (with etabella.drop_permission_enforce = yes) over a changed et_pm_get_user_permission. It must be refused: the ERROR lines below are expected.'
+\set ON_ERROR_STOP off
+\ir 2026-12-04c_permission_enforce.down.sql
+\set ON_ERROR_STOP on
+\echo 'G3: end of the expected ERROR lines.'
+DO $$ BEGIN
+  IF to_regclass('public."PermissionEnforce"') IS NULL THEN
+    RAISE EXCEPTION 'FAIL G3 the rollback ran over a changed et_pm_get_user_permission: PermissionEnforce was dropped';
+  END IF;
+  IF pg_temp.pe_rows() <> (SELECT pe FROM t_mid) OR pg_temp.snap_other() <> (SELECT s FROM t_mid) THEN
+    RAISE EXCEPTION 'FAIL G3 the refused rollback changed a row';
+  END IF;
+  IF pg_temp.gup_src() IS DISTINCT FROM (SELECT src FROM t_g3) THEN
+    RAISE EXCEPTION 'FAIL G3 the rollback replaced the changed et_pm_get_user_permission';
+  END IF;
+  IF to_regprocedure('public.et_pm_enforcement_list(json, refcursor)') IS NULL OR to_regprocedure('public.et_pm_enforcement_set(json, refcursor)') IS NULL
+     OR EXISTS (SELECT 1 FROM t_new_bodies n WHERE n.fn <> 'et_pm_get_user_permission' AND n.src IS DISTINCT FROM
+                 (SELECT p.prosrc FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname = n.fn)) THEN
+    RAISE EXCEPTION 'FAIL G3 the refused rollback changed et_pm_enforcement_list or et_pm_enforcement_set';
+  END IF;
+  RAISE NOTICE 'PASS G3 rollback over a changed et_pm_get_user_permission (confirmation set): refused, the changed body, PermissionEnforce, its rows and the two functions kept';
+END $$;
+-- This script's body back in place for D2.
+SELECT pg_temp.set_gup_body((SELECT src FROM t_new_bodies WHERE fn = 'et_pm_get_user_permission'));
+DO $$ BEGIN
+  IF pg_temp.gup_src() IS DISTINCT FROM (SELECT src FROM t_new_bodies WHERE fn = 'et_pm_get_user_permission') THEN
+    RAISE EXCEPTION 'setup: this script''s body of et_pm_get_user_permission is not back after G3';
+  END IF;
+END $$;
+
+-- D2 the rollback with the confirmation over this script's own body (its drift guard lets it through): the previous
+--    body is back (exact text, carriage returns aside, one function),
 --    the two new functions and "PermissionEnforce" are gone, no other row is touched, and every caller gets exactly what
 --    the previous body answered before
 SELECT set_config('etabella.drop_permission_enforce', 'yes', false) AS drop_permission_enforce;
