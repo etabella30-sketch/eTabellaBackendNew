@@ -33,13 +33,17 @@
 --        et_pm_reset_permission(json, refcursor)            1def440d74df0aa277761bcff9c7fe1b
 --      Any other body (a later migration's version, a hand edit) or a missing function stops with "Drift" and nothing
 --      is changed, so the rollback never puts an sp-audit body over a version it did not write.
---   2. Release order: 2026-12-04b_role_team_independent (and anything else built on this migration) must be rolled back
---      first. The script refuses while any function outside this migration (any schema except pg_* and
---      information_schema) still names et_role_valid_for_case, et_role_base, et_role_denials,
---      et_case_seed_default_roles, et_case_rolebuilder or "CaseRole" in its body: dropping them would break it. (The
---      drift hashes of the three functions above cannot show this: 2026-12-04b replaces none of them.) The search is
---      on body text, so a false positive (for example a name in a comment) can only make this rollback refuse, never
---      let it run. Test: AB2.
+--   2. Release order: roll back 2026-12-04b_role_team_independent first. Exactly what is checked: the script refuses
+--      while the body text (pg_proc.prosrc) of any function other than this migration's eight, in any schema except
+--      pg_* and information_schema, contains et_role_valid_for_case, et_role_base, et_role_denials,
+--      et_case_seed_default_roles or et_case_rolebuilder as a whole word, or "CaseRole" with its double quotes, in any
+--      letter case (PostgreSQL folds an unquoted PUBLIC.ET_ROLE_BASE to et_role_base). Dropping those functions or the
+--      table would break such a function. (The drift hashes of the three functions above cannot show this: 2026-12-04b
+--      replaces none of them.) Not checked here: a name built at run time (dynamic SQL), and callers outside the
+--      database (coreapi, see the first line). Views and foreign keys that use these objects are PostgreSQL
+--      dependencies: the DROPs below have no CASCADE, so they fail and nothing is changed. The search is on body text,
+--      so a false positive (for example a name in a comment) can only make this rollback refuse, never let it run.
+--      Tests: AB2, AB2u.
 --   3. The "CaseRole" data guard above (etabella.drop_case_roles), as before.
 -- Run (only after reading it, with the owner's approval of this exact operation):
 --   psql ... -d etabella_tech_uuid -v ON_ERROR_STOP=1 -c "SELECT set_config('etabella.drop_case_roles', 'yes', false)" -f 2026-12-04_case_roles.down.sql
@@ -72,7 +76,7 @@ BEGIN
     INTO bad
     FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
    WHERE n.nspname NOT LIKE 'pg\_%' AND n.nspname <> 'information_schema'
-     AND p.prosrc ~ '\m(et_role_valid_for_case|et_role_base|et_role_denials|et_case_seed_default_roles|et_case_rolebuilder)\M|"CaseRole"'
+     AND p.prosrc ~* '\m(et_role_valid_for_case|et_role_base|et_role_denials|et_case_seed_default_roles|et_case_rolebuilder)\M|"CaseRole"'
      AND p.oid NOT IN (SELECT r.oid FROM (SELECT to_regprocedure(s) AS oid FROM unnest(ARRAY[
            'public.et_rolelist(json, refcursor)', 'public.et_pm_rolepermission(json, refcursor, refcursor)',
            'public.et_pm_reset_permission(json, refcursor)', 'public.et_role_valid_for_case(uuid, uuid)', 'public.et_role_base(uuid)',

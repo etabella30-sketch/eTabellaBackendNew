@@ -16,7 +16,8 @@
 --     case is seeded for all default roles at once, under the per-case advisory lock),
 --     loads the up script a second time (U1), applies 2026-12-04b on top (its seven sp-audit bodies, then its up
 --     script), loads the up script again with B applied (AB1, accepted, nothing changes), runs the rollback with B
---     applied (AB2, must be refused, ERROR lines expected), rolls B back, and runs the rollback: without
+--     applied (AB2, must be refused, ERROR lines expected), rolls B back, runs the rollback while a scratch function
+--     calls PUBLIC.ET_ROLE_BASE in upper case (AB2u, must be refused, ERROR lines expected), and runs the rollback: without
 --     etabella.drop_case_roles (D1, must be refused, ERROR lines expected), with it over a changed body of each of the
 --     three (G3a-G3c) and over a missing one (G4) (all must be refused, ERROR lines expected), then with it (D2).
 --   * Nothing is rolled back: leave the scratch database behind or throw it away.
@@ -953,6 +954,35 @@ DO $$ BEGIN
     RAISE EXCEPTION 'setup: 2026-12-04b_role_team_independent.down.sql did not restore its seven sp-audit bodies';
   END IF;
 END $$;
+
+-- AB2u (Task 3c fix round 1) the release-order check ignores letter case. PostgreSQL folds unquoted names to lower case,
+--     so a body that calls PUBLIC.ET_ROLE_BASE(...) calls et_role_base and breaks once the rollback drops it. With B
+--     rolled back (this scratch caller is the only one left) and etabella.drop_case_roles = 'yes' (the "CaseRole" data
+--     guard cannot be what refuses) the rollback must refuse and change nothing. The caller lives in public (pg_temp is
+--     outside the check). Afterwards its body is replaced by one that calls nothing (it is not dropped), so the checks
+--     below see no caller.
+CREATE FUNCTION public.t_ab2u_caller(p_role uuid) RETURNS uuid LANGUAGE plpgsql AS $body$
+BEGIN
+  RETURN PUBLIC.ET_ROLE_BASE(p_role);
+END $body$;
+DO $$ BEGIN
+  IF public.t_ab2u_caller('8632ee5c-e854-411c-b83d-c21656ad39ac') IS DISTINCT FROM '8632ee5c-e854-411c-b83d-c21656ad39ac'::uuid THEN
+    RAISE EXCEPTION 'setup AB2u: the upper-case call did not reach et_role_base';
+  END IF;
+END $$;
+SELECT set_config('etabella.drop_case_roles', 'yes', false) AS drop_case_roles;
+CALL pg_temp.mark('AB2u');
+\echo 'AB2u: loading the rollback while a function calls PUBLIC.ET_ROLE_BASE in upper case. It must be refused: the ERROR lines below are expected.'
+\set ON_ERROR_STOP off
+\ir 2026-12-04_case_roles.down.sql
+\set ON_ERROR_STOP on
+\echo 'AB2u: end of the expected ERROR lines.'
+CALL pg_temp.same('AB2u', 'rollback while public.t_ab2u_caller calls PUBLIC.ET_ROLE_BASE (upper case): refused (also with etabella.drop_case_roles = yes), nothing changed');
+CREATE OR REPLACE FUNCTION public.t_ab2u_caller(p_role uuid) RETURNS uuid LANGUAGE plpgsql AS $body$
+BEGIN
+  RETURN p_role;  -- neutralised after AB2u: calls nothing of this migration
+END $body$;
+SELECT set_config('etabella.drop_case_roles', '', false) AS drop_case_roles;
 
 -- D1 the rollback refuses to drop "CaseRole" while it holds rows, unless etabella.drop_case_roles = 'yes'
 \echo 'D1: loading the rollback WITHOUT etabella.drop_case_roles. It must be refused: the ERROR lines below are expected.'

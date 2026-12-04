@@ -90,9 +90,12 @@
 -- file text (the text between the $function$ quotes; every run of space, tab, CR, LF, VT or FF becomes one space;
 -- leading / trailing spaces trimmed; md5 of the UTF-8 bytes) and checked against a scratch database after loading each
 -- body.
--- Read-only check before applying (each row must show ok = true):
+-- Read-only check before applying (each row must show state = matches; missing = no such function, differs = another
+-- body; the script refuses on either, except a differs row whose live hash is this script's own, above: already run):
 --   SELECT v.fn, md5(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) AS live, v.prev,
---          md5(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) = v.prev AS ok
+--          CASE WHEN p.oid IS NULL THEN 'missing'
+--               WHEN md5(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) = v.prev THEN 'matches'
+--               ELSE 'differs' END AS state
 --     FROM (VALUES ('et_admin_case_teamsetup(json, refcursor)', 'cdeea9bfb5f6de435ae61c9a02088747'),
 --                  ('et_user_team_management(json, refcursor)', '96d97be517593c4213a0eb96708de842'),
 --                  ('et_pm_get_case_permission(json, refcursor)', '9fc59f05f63f15ffebad69dbbb720b51'),

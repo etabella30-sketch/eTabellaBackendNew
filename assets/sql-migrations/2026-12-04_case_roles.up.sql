@@ -89,15 +89,18 @@
 --     their hashes still match. Test: AB1.
 --   * The rollback (2026-12-04_case_roles.down.sql) has a release-order check: it refuses while any function outside
 --     this migration still calls one of the five new functions or reads "CaseRole", so B must be rolled back first.
---     The check searches function bodies as text; a false positive can only make the rollback refuse, never let it
---     run. Test: AB2.
+--     The check searches function bodies as text, in any letter case (see that file's header for exactly what it
+--     checks); a false positive can only make the rollback refuse, never let it run. Tests: AB2, AB2u.
 -- The five functions this script creates are new (no sp-audit body) and have no previous hash. The hashes were computed
 -- from the file text (the text between the $function$ quotes; every run of space, tab, CR, LF, VT or FF becomes one
 -- space; leading / trailing spaces trimmed; md5 of the UTF-8 bytes) and checked against a scratch database after loading
 -- each body.
--- Read-only check before applying (each row must show ok = true):
+-- Read-only check before applying (each row must show state = matches; missing = no such function, differs = another
+-- body; the script refuses on either, except a differs row whose live hash is this script's own, above: already run):
 --   SELECT v.fn, md5(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) AS live, v.prev,
---          md5(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) = v.prev AS ok
+--          CASE WHEN p.oid IS NULL THEN 'missing'
+--               WHEN md5(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) = v.prev THEN 'matches'
+--               ELSE 'differs' END AS state
 --     FROM (VALUES ('et_rolelist(json, refcursor)', '52729eddfdfc00f4857f90793b6610a4'),
 --                  ('et_pm_rolepermission(json, refcursor, refcursor)', '7879a04de20b774e0254baa905e85963'),
 --                  ('et_pm_reset_permission(json, refcursor)', '27ba7e4efa4c64c2fc128b415b806b7e')) v(fn, prev)
