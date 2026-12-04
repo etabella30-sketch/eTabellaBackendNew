@@ -223,6 +223,30 @@ describe('EventsGateway — ingest events', () => {
     expect(feed.refreshReceive).toHaveBeenCalledTimes(1);
     expect(emitted.map(e => e.event)).toEqual(['message', 'feed-refresh-data', 'annot-refresh-transfer']);
   });
+
+  describe('a sender-supplied session id reaches the one canonical room (task 14 H2)', () => {
+    const UPPER = SES_X.toUpperCase();
+    type Send = (g: EventsGateway, s: any) => Promise<unknown>;
+    it.each<[string, Send, string]>([
+      ['TCP-DATA', (g, s) => g.handleTcpData({ date: UPPER, p: 1, l: 25, d: [[0, [65], 0]] }, s), 'message'],
+      ['annot-refresh-transfer', (g, s) => g.handleAnnotTransferData({ nSesid: UPPER }, s), 'annot-refresh-transfer'],
+      ['feed-refresh-data', (g, s) => g.feedRefreshData({ nSesid: SES_X_MIXED }, s), 'feed-refresh-data'],
+      ['lost-data', (g, s) => g.fetchLostData({ nSesid: UPPER, page: 2, data: [1] }, s), 'previous-data'],
+    ])('%s with an upper- or mixed-case id emits to S + the lower-case id', async (_name, send, event) => {
+      const { gateway, emitted } = makeGateway();
+      await send(gateway, fakeSocket('service'));
+      expect(emitted.map(e => [e.room, e.event])).toEqual([[`S${SES_X}`, event]]);
+    });
+
+    it('an in-process ingest with an id that is not a UUID keeps today\'s room and does not throw', async () => {
+      const { gateway, emitted } = makeGateway();
+      await gateway.ingestTcpData({ date: 'x1', d: [] });
+      await gateway.ingestAnnotRefresh({ nSesid: 'x2' });
+      await gateway.ingestFeedRefresh({ nSesid: 'X3' });
+      await gateway.ingestLostData({ nSesid: 'x4', page: 1, data: [] });
+      expect(emitted.map(e => e.room)).toEqual(['Sx1', 'Sx2', 'SX3', 'Sx4']);
+    });
+  });
 });
 
 describe('EventsGateway — join-room', () => {

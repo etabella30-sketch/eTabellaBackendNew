@@ -350,7 +350,8 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
     // this.savedataService.saveLiveFeedData(msg, this.sessions, 'data');
 
     // console.log('Sending data to room:', `S${msg.date}`);
-    this.server.to(`S${msg.date}`).emit('message', msg);
+    // The sender's spelling of the id: sockets join the canonical (lower-case) room, so emit there.
+    this.server.to(canonicalRoomName(`S${msg.date}`)).emit('message', msg);
   }
 
   /** `msg` with each line's codes scrubbed, without touching `msg` or its lines; `msg` itself when the scrub fails. */
@@ -372,7 +373,7 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
   /** In-process entry point (Eclipse TCP ingest) and the body of the annot-refresh-transfer handler. */
   async ingestAnnotRefresh(msg: any) {
     this.logger.log(`TCP Data for session ${msg.date} : ${msg.p}`);
-    this.server.to(`S${msg.nSesid}`).emit('annot-refresh-transfer', msg);
+    this.server.to(canonicalRoomName(`S${msg.nSesid}`)).emit('annot-refresh-transfer', msg);
   }
 
   /** In-process entry point (Eclipse TCP ingest) and the body of the feed-refresh-data handler. */
@@ -383,7 +384,7 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
     this.feedData.refreshReceive(msg);
 
     // console.log('Sending data to room:', `S${msg.nSesid}`);
-    this.server.to(`S${msg.nSesid}`).emit('feed-refresh-data', msg);
+    this.server.to(canonicalRoomName(`S${msg.nSesid}`)).emit('feed-refresh-data', msg);
   }
 
   /** Body of the lost-data handler (venue app replaying pages it could not deliver). */
@@ -394,7 +395,7 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
       let newData = { ...msg };
       newData.data = JSON.stringify(newData.data);
       console.log('Sending lost data to room:', `S${msg.nSesid}`);
-      this.server.to(`S${msg.nSesid}`).emit('previous-data', newData);
+      this.server.to(canonicalRoomName(`S${msg.nSesid}`)).emit('previous-data', newData);
 
 
     } catch (error) {
