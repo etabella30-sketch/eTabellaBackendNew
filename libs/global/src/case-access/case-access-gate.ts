@@ -1,0 +1,136 @@
+import { Injectable, Logger } from '@nestjs/common';
+import {
+  CASE_ACCESS_STATE_SQL,
+  CASE_OF_REF_SQL,
+  collectCaseRefs,
+  CaseRef,
+} from '@app/permissions';
+import { DbService } from '../db/pg/db.service';
+
+export type CaseAccessVerdict =
+  | { kind: 'pass' }
+  | { kind: 'ended'; nCaseid: string }
+  | { kind: 'unavailable' };
+
+export interface CaseAccessGateDeps {
+  /** Rows on success, null when the query failed. */
+  query(sql: string, params: readonly unknown[]): Promise<readonly Record<string, unknown>[] | null>;
+  now(): number;
+}
+
+/** How long one person+case answer is trusted. */
+export const CASE_ACCESS_STATE_CACHE_MS = 60_000;
+/** How long a child id -> case answer is trusted. */
+export const CASE_ACCESS_CHILD_CACHE_MS = 600_000;
+export const CASE_ACCESS_CACHE_MAX = 10_000;
+/** Distinct case references one request may carry; more is refused as unavailable, with no query. */
+export const CASE_ACCESS_MAX_REFS = 200;
+
+interface Entry<T> { value: T; atMs: number }
+
+function remember<T>(map: Map<string, Entry<T>>, key: string, value: T, now: number, ttl: number): void {
+  if (map.size >= CASE_ACCESS_CACHE_MAX && !map.has(key)) {
+    for (const [k, v] of map) if (now - v.atMs >= ttl) map.delete(k);
+    if (map.size >= CASE_ACCESS_CACHE_MAX) {
+      const oldest = map.keys().next();
+      if (!oldest.done) map.delete(oldest.value);
+    }
+  }
+  map.delete(key); // re-insert so insertion order follows age
+  map.set(key, { value, atMs: now });
+}
+
+export class CaseAccessGate {
+  private readonly stateCache = new Map<string, Entry<{ bMember: boolean; bEnded: boolean }>>();
+  private readonly childCache = new Map<string, Entry<string>>();
+
+  constructor(private readonly deps: CaseAccessGateDeps) {}
+
+  async check(
+    caller: { userId: string | null; isAdmin: boolean },
+    sources: readonly unknown[],
+  ): Promise<CaseAccessVerdict> {
+    if (!caller || caller.isAdmin || !caller.userId) return { kind: 'pass' };
+    const userId = String(caller.userId).toLowerCase();
+
+    const refs: CaseRef[] = [];
+    const seenRef = new Set<string>();
+    for (const source of sources) {
+      for (const ref of collectCaseRefs(source)) {
+        const key = `${ref.kind}:${ref.id}`;
+        if (seenRef.has(key)) continue;
+        seenRef.add(key);
+        refs.push(ref);
+      }
+    }
+    if (refs.length === 0) return { kind: 'pass' };
+    if (refs.length > CASE_ACCESS_MAX_REFS) return { kind: 'unavailable' };
+
+    const checkedCases = new Set<string>();
+    for (const ref of refs) {
+      const nCaseid = ref.kind === 'case' ? ref.id : await this.caseOf(ref);
+      if (nCaseid === undefined) return { kind: 'unavailable' };
+      if (nCaseid === null || checkedCases.has(nCaseid)) continue;
+      checkedCases.add(nCaseid);
+
+      const state = await this.stateOf(userId, nCaseid);
+      if (state === null) return { kind: 'unavailable' };
+      if (state.bMember && state.bEnded) return { kind: 'ended', nCaseid };
+    }
+    return { kind: 'pass' };
+  }
+
+  /** Forget the cached answer for one person and case. */
+  forget(nUserid: string, nCaseid: string): void {
+    this.stateCache.delete(`${String(nUserid).toLowerCase()}:${String(nCaseid).toLowerCase()}`);
+  }
+
+  /** The case a child id belongs to; null when it has no row; undefined when the look-up failed. */
+  private async caseOf(ref: CaseRef): Promise<string | null | undefined> {
+    const key = `${ref.kind}:${ref.id}`;
+    const now = this.deps.now();
+    const hit = this.childCache.get(key);
+    if (hit && now - hit.atMs < CASE_ACCESS_CHILD_CACHE_MS) return hit.value;
+    const sql = CASE_OF_REF_SQL[ref.kind as Exclude<CaseRef['kind'], 'case'>];
+    const rows = await this.deps.query(sql, [ref.id]);
+    if (rows === null) return undefined;
+    const found = rows[0]?.nCaseid;
+    if (typeof found !== 'string' || !found) return null;
+    const nCaseid = found.toLowerCase();
+    remember(this.childCache, key, nCaseid, now, CASE_ACCESS_CHILD_CACHE_MS);
+    return nCaseid;
+  }
+
+  /** The person's state in the case; null when the look-up failed (nothing is cached then). */
+  private async stateOf(userId: string, nCaseid: string): Promise<{ bMember: boolean; bEnded: boolean } | null> {
+    const key = `${userId}:${nCaseid}`;
+    const now = this.deps.now();
+    const hit = this.stateCache.get(key);
+    if (hit && now - hit.atMs < CASE_ACCESS_STATE_CACHE_MS) return hit.value;
+    const rows = await this.deps.query(CASE_ACCESS_STATE_SQL, [userId, nCaseid]);
+    if (rows === null || rows.length !== 1) return null;
+    const state = { bMember: rows[0].bMember === true, bEnded: rows[0].bEnded === true };
+    remember(this.stateCache, key, state, now, CASE_ACCESS_STATE_CACHE_MS);
+    return state;
+  }
+}
+
+@Injectable()
+export class CaseAccessGateService extends CaseAccessGate {
+  private static readonly logger = new Logger('CaseAccessGate');
+
+  constructor(db: DbService) {
+    super({
+      now: () => Date.now(),
+      query: async (sql, params) => {
+        try {
+          const res: any = await db.rowQuery(sql, [...params]);
+          return res?.success && Array.isArray(res.data) ? res.data : null;
+        } catch (error) {
+          CaseAccessGateService.logger.warn(`case access look-up failed: ${(error as Error)?.message ?? 'error'}`);
+          return null;
+        }
+      },
+    });
+  }
+}
