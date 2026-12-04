@@ -62,9 +62,45 @@
 -- ------
 --   * One transaction; the same database guard as the other 2026-11/12 migrations: etabella_tech_uuid only, unless the
 --     session setting etabella.expected_database names another database (the scratch test sets it).
+--   * Drift guard: see below. The guards run before anything is replaced; a refusal leaves the database as it was.
 --   * Test: 2026-12-04b_role_team_independent.test.sql (new, empty etabella_scratch_roles_* database only).
 --   * Rollback: 2026-12-04b_role_team_independent.down.sql (restores the seven previous bodies; no row is touched).
---     Roll this migration back BEFORE 2026-12-04_case_roles: these bodies call its et_role_* functions.
+--     Roll this migration back BEFORE 2026-12-04_case_roles: these bodies call its et_role_* functions (that rollback
+--     refuses while they do).
+--
+-- Drift guard
+-- -----------
+-- Before replacing anything the script hashes the live body of each of the seven functions as
+-- md5(btrim(regexp_replace(prosrc, '\s+', ' ', 'g'))) (as 2026-11-14_private_issue_claim_multi.up.sql and
+-- 2026-12-04c_permission_enforce.up.sql do), looked up by exact signature, and runs only when every one is either its
+-- previous body or this script's own body below (a second run changes nothing). The previous body of each is its
+-- sp-audit body (sp-audit/sp/public/<name>.sql): 2026-12-04_case_roles, which runs before this script, replaces none of
+-- the seven.
+--   function                                     previous (sp-audit)               this script's own
+--   et_admin_case_teamsetup(json, refcursor)     cdeea9bfb5f6de435ae61c9a02088747  b0535075594745ab010d538a5f24b5a6
+--   et_user_team_management(json, refcursor)     96d97be517593c4213a0eb96708de842  94200b626528f40ce5cf909b7a69a92a
+--   et_pm_get_case_permission(json, refcursor)   9fc59f05f63f15ffebad69dbbb720b51  0cdcf5373567b60c125415a1a77b92a0
+--   et_admin_case_assignedusers(json, refcursor) 784987190140ed5a445b92857f79f4c2  5415b5930b7a3ade04496738937ec893
+--   et_admin_insertupdate_case(json, refcursor)  4d953de2a8f1c984a44dacf3c7a7046a  dfe3dbb34a59fef49b69fbbc46bade3f
+--   et_pm_role_modules(json, refcursor)          f77e40c342f93299e231ad1851986dd1  f97c638e361d3ee5fe5f6eb9ba2b0e7d
+--   et_pm_update_modules(json, refcursor)        eb04571fd1ad81ba6cbf52651ddd0a64  ed9935ac3879be9443d47089d26f9420
+-- Anything else (a hand edit, a later migration's version) stops with "Drift", and a missing function stops too, so the
+-- script never puts its body over a version it was not written for; once a later migration has replaced one of the
+-- seven, running this script again is refused, because it would undo that migration. The hashes were computed from the
+-- file text (the text between the $function$ quotes; every run of space, tab, CR, LF, VT or FF becomes one space;
+-- leading / trailing spaces trimmed; md5 of the UTF-8 bytes) and checked against a scratch database after loading each
+-- body.
+-- Read-only check before applying (each row must show ok = true):
+--   SELECT v.fn, md5(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) AS live, v.prev,
+--          md5(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) = v.prev AS ok
+--     FROM (VALUES ('et_admin_case_teamsetup(json, refcursor)', 'cdeea9bfb5f6de435ae61c9a02088747'),
+--                  ('et_user_team_management(json, refcursor)', '96d97be517593c4213a0eb96708de842'),
+--                  ('et_pm_get_case_permission(json, refcursor)', '9fc59f05f63f15ffebad69dbbb720b51'),
+--                  ('et_admin_case_assignedusers(json, refcursor)', '784987190140ed5a445b92857f79f4c2'),
+--                  ('et_admin_insertupdate_case(json, refcursor)', '4d953de2a8f1c984a44dacf3c7a7046a'),
+--                  ('et_pm_role_modules(json, refcursor)', 'f77e40c342f93299e231ad1851986dd1'),
+--                  ('et_pm_update_modules(json, refcursor)', 'eb04571fd1ad81ba6cbf52651ddd0a64')) v(fn, prev)
+--     LEFT JOIN pg_proc p ON p.oid = to_regprocedure('public.' || v.fn);
 -- Run (after reading it, with the owner's approval of this exact operation):
 --   psql ... -d etabella_tech_uuid -v ON_ERROR_STOP=1 -f 2026-12-04b_role_team_independent.up.sql
 
@@ -77,6 +113,30 @@ DO $$ BEGIN
   IF to_regprocedure('public.et_role_valid_for_case(uuid, uuid)') IS NULL OR to_regprocedure('public.et_role_base(uuid)') IS NULL
      OR to_regprocedure('public.et_role_denials(uuid, uuid)') IS NULL OR to_regprocedure('public.et_case_seed_default_roles(uuid)') IS NULL THEN
     RAISE EXCEPTION 'Apply 2026-12-04_case_roles.up.sql first: et_role_valid_for_case, et_role_base, et_role_denials or et_case_seed_default_roles is missing';
+  END IF;
+END $$;
+
+-- Drift guard (see the header): every function this script replaces must be its sp-audit body or this script's own.
+DO $$
+DECLARE bad text;
+BEGIN
+  SELECT string_agg(v.fn || CASE WHEN v.live IS NULL THEN ' does not exist' ELSE ' has md5 ' || v.live END, '; ' ORDER BY v.n)
+    INTO bad
+    FROM (SELECT t.n, t.fn, t.prev, t.own,
+                 (SELECT md5(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) FROM pg_proc p
+                   WHERE p.oid = to_regprocedure('public.' || t.fn)) AS live
+            FROM (VALUES
+              (1, 'et_admin_case_teamsetup(json, refcursor)',     'cdeea9bfb5f6de435ae61c9a02088747', 'b0535075594745ab010d538a5f24b5a6'),
+              (2, 'et_user_team_management(json, refcursor)',     '96d97be517593c4213a0eb96708de842', '94200b626528f40ce5cf909b7a69a92a'),
+              (3, 'et_pm_get_case_permission(json, refcursor)',   '9fc59f05f63f15ffebad69dbbb720b51', '0cdcf5373567b60c125415a1a77b92a0'),
+              (4, 'et_admin_case_assignedusers(json, refcursor)', '784987190140ed5a445b92857f79f4c2', '5415b5930b7a3ade04496738937ec893'),
+              (5, 'et_admin_insertupdate_case(json, refcursor)',  '4d953de2a8f1c984a44dacf3c7a7046a', 'dfe3dbb34a59fef49b69fbbc46bade3f'),
+              (6, 'et_pm_role_modules(json, refcursor)',          'f77e40c342f93299e231ad1851986dd1', 'f97c638e361d3ee5fe5f6eb9ba2b0e7d'),
+              (7, 'et_pm_update_modules(json, refcursor)',        'eb04571fd1ad81ba6cbf52651ddd0a64', 'ed9935ac3879be9443d47089d26f9420')
+            ) t(n, fn, prev, own)) v
+   WHERE v.live IS NULL OR v.live NOT IN (v.prev, v.own);
+  IF bad IS NOT NULL THEN
+    RAISE EXCEPTION 'Drift: % (each must be the sp-audit body or this script''s own, see the header); nothing was changed', bad;
   END IF;
 END $$;
 

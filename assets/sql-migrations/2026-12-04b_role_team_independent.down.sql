@@ -16,15 +16,47 @@
 --     lose nRoleid, nBaseRoleid and b; rolemodules and updatemodule accept a role of another case again; a new case is
 --     again seeded for any RoleMaster row that has PermissionDefault rows.
 --
--- Safety: one transaction; the same database guard as the up script.
+-- Safety: one transaction; the same database guard as the up script. Drift guard: before changing anything the script
+-- hashes the live body of each of the seven functions as md5(btrim(regexp_replace(prosrc, '\s+', ' ', 'g'))), by exact
+-- signature, and runs only when every one is the body the up script wrote (see its header):
+--   et_admin_case_teamsetup(json, refcursor)     b0535075594745ab010d538a5f24b5a6
+--   et_user_team_management(json, refcursor)     94200b626528f40ce5cf909b7a69a92a
+--   et_pm_get_case_permission(json, refcursor)   0cdcf5373567b60c125415a1a77b92a0
+--   et_admin_case_assignedusers(json, refcursor) 5415b5930b7a3ade04496738937ec893
+--   et_admin_insertupdate_case(json, refcursor)  dfe3dbb34a59fef49b69fbbc46bade3f
+--   et_pm_role_modules(json, refcursor)          f97c638e361d3ee5fe5f6eb9ba2b0e7d
+--   et_pm_update_modules(json, refcursor)        ed9935ac3879be9443d47089d26f9420
+-- Any other body (a later migration's version, a hand edit) or a missing function stops with "Drift" and nothing is
+-- changed, so the rollback never puts an sp-audit body over a version it did not write.
 -- Run (only after reading it, with the owner's approval of this exact operation):
 --   psql ... -d etabella_tech_uuid -v ON_ERROR_STOP=1 -f 2026-12-04b_role_team_independent.down.sql
 
 BEGIN;
 SET LOCAL lock_timeout = '5s';
-DO $$ BEGIN
+DO $$
+DECLARE bad text;
+BEGIN
   IF current_database() <> COALESCE(NULLIF(current_setting('etabella.expected_database', true), ''), 'etabella_tech_uuid') THEN
     RAISE EXCEPTION 'Wrong database for the role / team rollback';
+  END IF;
+  -- Drift guard (see the header): only over the up script's own bodies of the seven functions.
+  SELECT string_agg(v.fn || CASE WHEN v.live IS NULL THEN ' does not exist' ELSE ' has md5 ' || v.live END, '; ' ORDER BY v.n)
+    INTO bad
+    FROM (SELECT t.n, t.fn, t.own,
+                 (SELECT md5(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) FROM pg_proc p
+                   WHERE p.oid = to_regprocedure('public.' || t.fn)) AS live
+            FROM (VALUES
+              (1, 'et_admin_case_teamsetup(json, refcursor)',     'b0535075594745ab010d538a5f24b5a6'),
+              (2, 'et_user_team_management(json, refcursor)',     '94200b626528f40ce5cf909b7a69a92a'),
+              (3, 'et_pm_get_case_permission(json, refcursor)',   '0cdcf5373567b60c125415a1a77b92a0'),
+              (4, 'et_admin_case_assignedusers(json, refcursor)', '5415b5930b7a3ade04496738937ec893'),
+              (5, 'et_admin_insertupdate_case(json, refcursor)',  'dfe3dbb34a59fef49b69fbbc46bade3f'),
+              (6, 'et_pm_role_modules(json, refcursor)',          'f97c638e361d3ee5fe5f6eb9ba2b0e7d'),
+              (7, 'et_pm_update_modules(json, refcursor)',        'ed9935ac3879be9443d47089d26f9420')
+            ) t(n, fn, own)) v
+   WHERE v.live IS DISTINCT FROM v.own;
+  IF bad IS NOT NULL THEN
+    RAISE EXCEPTION 'Drift: % (each must be the body 2026-12-04b_role_team_independent.up.sql wrote, see the header); nothing was changed', bad;
   END IF;
 END $$;
 

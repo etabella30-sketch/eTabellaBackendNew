@@ -24,15 +24,62 @@
 --     with those rows before rolling back; changing them is a data change that needs its own approval.
 --
 -- Safety: one transaction; the same database guard as the up script (etabella_tech_uuid only, unless the session
--- setting etabella.expected_database names another database).
+-- setting etabella.expected_database names another database). Then, before changing anything, in this order:
+--   1. Drift guard: the live body of each of the three functions is hashed as
+--      md5(btrim(regexp_replace(prosrc, '\s+', ' ', 'g'))), by exact signature, and the script runs only when every one
+--      is the body the up script wrote (see its header):
+--        et_rolelist(json, refcursor)                       66849f46880d2c3c65f795786dcdc3b6
+--        et_pm_rolepermission(json, refcursor, refcursor)   d8d26cb886c01ada6e2e20e6953dac20
+--        et_pm_reset_permission(json, refcursor)            1def440d74df0aa277761bcff9c7fe1b
+--      Any other body (a later migration's version, a hand edit) or a missing function stops with "Drift" and nothing
+--      is changed, so the rollback never puts an sp-audit body over a version it did not write.
+--   2. Release order: 2026-12-04b_role_team_independent (and anything else built on this migration) must be rolled back
+--      first. The script refuses while any function outside this migration (any schema except pg_* and
+--      information_schema) still names et_role_valid_for_case, et_role_base, et_role_denials,
+--      et_case_seed_default_roles, et_case_rolebuilder or "CaseRole" in its body: dropping them would break it. (The
+--      drift hashes of the three functions above cannot show this: 2026-12-04b replaces none of them.) The search is
+--      on body text, so a false positive (for example a name in a comment) can only make this rollback refuse, never
+--      let it run. Test: AB2.
+--   3. The "CaseRole" data guard above (etabella.drop_case_roles), as before.
 -- Run (only after reading it, with the owner's approval of this exact operation):
 --   psql ... -d etabella_tech_uuid -v ON_ERROR_STOP=1 -c "SELECT set_config('etabella.drop_case_roles', 'yes', false)" -f 2026-12-04_case_roles.down.sql
 
 BEGIN;
 SET LOCAL lock_timeout = '5s';
-DO $$ BEGIN
+DO $$
+DECLARE bad text;
+BEGIN
   IF current_database() <> COALESCE(NULLIF(current_setting('etabella.expected_database', true), ''), 'etabella_tech_uuid') THEN
     RAISE EXCEPTION 'Wrong database for the case roles rollback';
+  END IF;
+  -- Drift guard (see the header): only over the up script's own bodies of the three functions.
+  SELECT string_agg(v.fn || CASE WHEN v.live IS NULL THEN ' does not exist' ELSE ' has md5 ' || v.live END, '; ' ORDER BY v.n)
+    INTO bad
+    FROM (SELECT t.n, t.fn, t.own,
+                 (SELECT md5(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) FROM pg_proc p
+                   WHERE p.oid = to_regprocedure('public.' || t.fn)) AS live
+            FROM (VALUES
+              (1, 'et_rolelist(json, refcursor)',                     '66849f46880d2c3c65f795786dcdc3b6'),
+              (2, 'et_pm_rolepermission(json, refcursor, refcursor)', 'd8d26cb886c01ada6e2e20e6953dac20'),
+              (3, 'et_pm_reset_permission(json, refcursor)',          '1def440d74df0aa277761bcff9c7fe1b')
+            ) t(n, fn, own)) v
+   WHERE v.live IS DISTINCT FROM v.own;
+  IF bad IS NOT NULL THEN
+    RAISE EXCEPTION 'Drift: % (each must be the body 2026-12-04_case_roles.up.sql wrote, see the header); nothing was changed', bad;
+  END IF;
+  -- Release order (see the header): nothing outside this migration may still call what this rollback drops.
+  SELECT string_agg(p.oid::regprocedure::text, ', ' ORDER BY p.oid::regprocedure::text)
+    INTO bad
+    FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+   WHERE n.nspname NOT LIKE 'pg\_%' AND n.nspname <> 'information_schema'
+     AND p.prosrc ~ '\m(et_role_valid_for_case|et_role_base|et_role_denials|et_case_seed_default_roles|et_case_rolebuilder)\M|"CaseRole"'
+     AND p.oid NOT IN (SELECT r.oid FROM (SELECT to_regprocedure(s) AS oid FROM unnest(ARRAY[
+           'public.et_rolelist(json, refcursor)', 'public.et_pm_rolepermission(json, refcursor, refcursor)',
+           'public.et_pm_reset_permission(json, refcursor)', 'public.et_role_valid_for_case(uuid, uuid)', 'public.et_role_base(uuid)',
+           'public.et_role_denials(uuid, uuid)', 'public.et_case_seed_default_roles(uuid)', 'public.et_case_rolebuilder(json, refcursor)']) s) r
+                      WHERE r.oid IS NOT NULL);
+  IF bad IS NOT NULL THEN
+    RAISE EXCEPTION 'Roll back 2026-12-04b_role_team_independent.down.sql (and anything else built on this migration) first: % still call et_role_valid_for_case, et_role_base, et_role_denials, et_case_seed_default_roles or et_case_rolebuilder, or read "CaseRole"; nothing was changed', bad;
   END IF;
   IF to_regclass('public."CaseRole"') IS NOT NULL THEN
     IF EXISTS (SELECT 1 FROM public."CaseRole") AND COALESCE(current_setting('etabella.drop_case_roles', true), '') <> 'yes' THEN

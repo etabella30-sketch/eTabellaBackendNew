@@ -8,12 +8,16 @@
 --     127.0.0.1:25433). It refuses any other database, and a database that already has a "UserMaster" table.
 --   * It creates the small tables the functions read and write (column names and types as in the production schema
 --     dump; only the columns the functions touch, plus the keys), the five default roles, the 16 modules and their
---     default denials, two cases with teams and members. It loads 2026-12-04_case_roles.up.sql (which this migration
---     needs), then the CURRENT bodies of the seven functions this migration replaces, from sp-audit, so the "before"
---     behaviour exists and the rollback can be compared with it. It creates three custom roles with
---     et_case_rolebuilder, loads the up script, runs R12-R23 (and the extra checks marked with a letter) and the fix
---     round 1 checks R24-R26 (a team move that re-sends the current role, all-or-nothing seeding, test gaps), loads the
---     up script a second time (U1), runs the rollback (D1, D2) and loads the up script once more (D3).
+--     default denials, two cases with teams and members. It loads the sp-audit bodies of the three functions
+--     2026-12-04_case_roles.up.sql replaces (its guard requires them), that script (which this migration needs), then
+--     the CURRENT bodies of the seven functions this migration replaces, from sp-audit, so the "before" behaviour exists
+--     and the rollback can be compared with it. It creates three custom roles with et_case_rolebuilder. G1a-G1g load
+--     the up script over a changed body of each of the seven, G2 with one of them missing (all must be refused and
+--     change nothing, ERROR lines expected). Then it loads the up script, runs R12-R23 (and the extra checks marked
+--     with a letter) and the fix round 1 checks R24-R26 (a team move that re-sends the current role, all-or-nothing
+--     seeding, test gaps), loads the up script a second time (U1), runs the rollback over a changed body of each of the
+--     seven (G3a-G3g, all must be refused, ERROR lines expected), runs the rollback (D1, D2) and loads the up script
+--     once more (D3).
 --   * Nothing is rolled back: leave the scratch database behind or throw it away.
 -- Needs psql (\set, \ir, \echo) and PostgreSQL 13 or later.
 -- Run:
@@ -139,7 +143,11 @@ INSERT INTO public."Codemaster" ("nCategoryid", "cCodename", "jOther", "nSerialn
 
 SELECT set_config('etabella.expected_database',
   CASE WHEN left(current_database(), 23) = 'etabella_scratch_roles_' THEN current_database() ELSE 'not-a-scratch-database' END, false) AS expected_database;
--- Migration A (custom roles), which this migration needs.
+-- Migration A (custom roles), which this migration needs, over the sp-audit bodies of the three functions it replaces
+-- (A's drift guard refuses to run when one of them is missing).
+\ir ../../sp-audit/sp/public/et_rolelist.sql
+\ir ../../sp-audit/sp/public/et_pm_rolepermission.sql
+\ir ../../sp-audit/sp/public/et_pm_reset_permission.sql
 \ir 2026-12-04_case_roles.up.sql
 
 -- The current bodies of the seven functions the up script replaces (sp-audit = production as dumped).
@@ -311,6 +319,125 @@ BEGIN
   UNION ALL
   SELECT 16, 'U', tr."nCaseid", tr."nUserid", now() FROM public."TeamRelation" tr;
 END $setup$;
+
+-- Guard helpers (Task 3c: the up and down scripts check the live bodies before they change anything). The functions
+-- whose text they watch: B = the seven this migration replaces, A = the eight of 2026-12-04_case_roles (the three it
+-- replaced and the five it created), which this migration must never touch.
+CREATE TEMP TABLE t_sigs (k text NOT NULL, n int NOT NULL, sig text NOT NULL);
+INSERT INTO t_sigs VALUES
+  ('B', 1, 'public.et_admin_case_teamsetup(json, refcursor)'), ('B', 2, 'public.et_user_team_management(json, refcursor)'),
+  ('B', 3, 'public.et_pm_get_case_permission(json, refcursor)'), ('B', 4, 'public.et_admin_case_assignedusers(json, refcursor)'),
+  ('B', 5, 'public.et_admin_insertupdate_case(json, refcursor)'), ('B', 6, 'public.et_pm_role_modules(json, refcursor)'),
+  ('B', 7, 'public.et_pm_update_modules(json, refcursor)'),
+  ('A', 1, 'public.et_rolelist(json, refcursor)'), ('A', 2, 'public.et_pm_rolepermission(json, refcursor, refcursor)'),
+  ('A', 3, 'public.et_pm_reset_permission(json, refcursor)'), ('A', 4, 'public.et_role_valid_for_case(uuid, uuid)'),
+  ('A', 5, 'public.et_role_base(uuid)'), ('A', 6, 'public.et_role_denials(uuid, uuid)'),
+  ('A', 7, 'public.et_case_seed_default_roles(uuid)'), ('A', 8, 'public.et_case_rolebuilder(json, refcursor)');
+-- The live text of a function (NULL when it does not exist), and a way to give it any text (same name, parameters,
+-- result and language: what a hand edit or a later migration would leave).
+CREATE FUNCTION pg_temp.src(p_sig text) RETURNS text LANGUAGE sql AS $$
+  SELECT p.prosrc FROM pg_proc p WHERE p.oid = to_regprocedure(p_sig) $$;
+CREATE FUNCTION pg_temp.set_body(p_sig text, p_src text) RETURNS void LANGUAGE plpgsql AS $$
+DECLARE r record;
+BEGIN
+  SELECT n.nspname, p.proname, pg_get_function_arguments(p.oid) AS args, pg_get_function_result(p.oid) AS res, l.lanname
+    INTO STRICT r
+    FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace JOIN pg_language l ON l.oid = p.prolang
+   WHERE p.oid = to_regprocedure(p_sig);
+  EXECUTE format('CREATE OR REPLACE FUNCTION %I.%I(%s) RETURNS %s LANGUAGE %I AS %L', r.nspname, r.proname, r.args, r.res, r.lanname, p_src);
+END $$;
+-- Everything the two scripts could change: the exact text of every function above (null = missing) and every row the
+-- functions may write (snap).
+CREATE FUNCTION pg_temp.state() RETURNS jsonb LANGUAGE sql AS $$
+  SELECT jsonb_build_object('bodies', (SELECT jsonb_object_agg(s.sig, pg_temp.src(s.sig)) FROM t_sigs s), 'rows', pg_temp.snap()) $$;
+-- mark(label[, sig]): give sig a changed body (its text with a comment line added at the top), then record the state.
+-- same(label, pass): after a script load that must have been refused, the state must be exactly the recorded one; then
+-- sig's own text is put back.
+CREATE TEMP TABLE t_state (n serial PRIMARY KEY, label text NOT NULL, sig text, was text, st jsonb NOT NULL);
+CREATE PROCEDURE pg_temp.mark(p_label text, p_sig text DEFAULT NULL) LANGUAGE plpgsql AS $$
+DECLARE was text;
+BEGIN
+  IF p_sig IS NOT NULL THEN
+    was := pg_temp.src(p_sig);
+    IF was IS NULL THEN RAISE EXCEPTION 'setup %: % does not exist', p_label, p_sig; END IF;
+    PERFORM pg_temp.set_body(p_sig, E'\n-- changed by hand (test ' || p_label || ')' || was);
+  END IF;
+  INSERT INTO t_state (label, sig, was, st) VALUES (p_label, p_sig, was, pg_temp.state());
+END $$;
+CREATE PROCEDURE pg_temp.same(p_label text, p_pass text) LANGUAGE plpgsql AS $$
+DECLARE s record; st jsonb := pg_temp.state(); bad text;
+BEGIN
+  SELECT * INTO STRICT s FROM t_state t WHERE t.label = p_label ORDER BY t.n DESC LIMIT 1;
+  IF st IS DISTINCT FROM s.st THEN
+    SELECT string_agg(x.k, ', ') INTO bad FROM (
+      SELECT e.key AS k FROM jsonb_each(s.st->'bodies') e WHERE e.value IS DISTINCT FROM st->'bodies'->e.key
+      UNION ALL SELECT 'rows' WHERE s.st->'rows' IS DISTINCT FROM st->'rows') x;
+    RAISE EXCEPTION 'FAIL % the script was not refused, or changed something: %', p_label, bad;
+  END IF;
+  IF s.sig IS NOT NULL THEN PERFORM pg_temp.set_body(s.sig, s.was); END IF;
+  RAISE NOTICE 'PASS % %', p_label, p_pass;
+END $$;
+
+-- G1 (Task 3c) one of the seven functions the up script replaces is neither its sp-audit body nor this script's own
+--    (here: its text with a comment line added, as a hand edit or a later migration would leave it). The up script must
+--    refuse before it replaces anything: every body as it was (the changed one too, and migration A's), no row changed.
+--    Once for each of the seven; each changed body is put back afterwards.
+\echo 'G1: loading the up script seven times, each time over one changed function. Each load must be refused: the ERROR lines below are expected.'
+CALL pg_temp.mark('G1a', 'public.et_admin_case_teamsetup(json, refcursor)');
+\set ON_ERROR_STOP off
+\ir 2026-12-04b_role_team_independent.up.sql
+\set ON_ERROR_STOP on
+CALL pg_temp.same('G1a', 'up over a changed et_admin_case_teamsetup: refused, every body kept (the changed one too), no row changed');
+CALL pg_temp.mark('G1b', 'public.et_user_team_management(json, refcursor)');
+\set ON_ERROR_STOP off
+\ir 2026-12-04b_role_team_independent.up.sql
+\set ON_ERROR_STOP on
+CALL pg_temp.same('G1b', 'up over a changed et_user_team_management: refused, nothing changed');
+CALL pg_temp.mark('G1c', 'public.et_pm_get_case_permission(json, refcursor)');
+\set ON_ERROR_STOP off
+\ir 2026-12-04b_role_team_independent.up.sql
+\set ON_ERROR_STOP on
+CALL pg_temp.same('G1c', 'up over a changed et_pm_get_case_permission: refused, nothing changed');
+CALL pg_temp.mark('G1d', 'public.et_admin_case_assignedusers(json, refcursor)');
+\set ON_ERROR_STOP off
+\ir 2026-12-04b_role_team_independent.up.sql
+\set ON_ERROR_STOP on
+CALL pg_temp.same('G1d', 'up over a changed et_admin_case_assignedusers: refused, nothing changed');
+CALL pg_temp.mark('G1e', 'public.et_admin_insertupdate_case(json, refcursor)');
+\set ON_ERROR_STOP off
+\ir 2026-12-04b_role_team_independent.up.sql
+\set ON_ERROR_STOP on
+CALL pg_temp.same('G1e', 'up over a changed et_admin_insertupdate_case: refused, nothing changed');
+CALL pg_temp.mark('G1f', 'public.et_pm_role_modules(json, refcursor)');
+\set ON_ERROR_STOP off
+\ir 2026-12-04b_role_team_independent.up.sql
+\set ON_ERROR_STOP on
+CALL pg_temp.same('G1f', 'up over a changed et_pm_role_modules: refused, nothing changed');
+CALL pg_temp.mark('G1g', 'public.et_pm_update_modules(json, refcursor)');
+\set ON_ERROR_STOP off
+\ir 2026-12-04b_role_team_independent.up.sql
+\set ON_ERROR_STOP on
+CALL pg_temp.same('G1g', 'up over a changed et_pm_update_modules: refused, nothing changed');
+\echo 'G1: end of the expected ERROR lines.'
+
+-- G2 (Task 3c) a function the up script replaces does not exist (here: et_pm_role_modules renamed aside for the check,
+--    then renamed back; nothing is dropped). The up script must refuse and change nothing, also not create it.
+ALTER FUNCTION public.et_pm_role_modules(json, refcursor) RENAME TO et_pm_role_modules_g2;
+CALL pg_temp.mark('G2');
+\echo 'G2: loading the up script with no et_pm_role_modules(json, refcursor). It must be refused: the ERROR lines below are expected.'
+\set ON_ERROR_STOP off
+\ir 2026-12-04b_role_team_independent.up.sql
+\set ON_ERROR_STOP on
+\echo 'G2: end of the expected ERROR lines.'
+CALL pg_temp.same('G2', 'up with no et_pm_role_modules(json, refcursor): refused, nothing changed (et_pm_role_modules not created)');
+ALTER FUNCTION public.et_pm_role_modules_g2(json, refcursor) RENAME TO et_pm_role_modules;
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM t_old_bodies o
+              WHERE o.src IS DISTINCT FROM (SELECT replace(p.prosrc, E'\r', '') FROM pg_proc p
+                                             WHERE p.pronamespace = 'public'::regnamespace AND p.proname = o.fn)) THEN
+    RAISE EXCEPTION 'setup: after G1 / G2 the seven sp-audit bodies are not back';
+  END IF;
+END $$;
 
 \ir 2026-12-04b_role_team_independent.up.sql
 
@@ -895,6 +1022,47 @@ DO $$ BEGIN
   END IF;
   RAISE NOTICE 'PASS U1 the up script loaded twice: no row and no body changed';
 END $$;
+
+-- G3 (Task 3c) the rollback over a body the up script did not write (one of the seven changed after the migration, as a
+--    hand edit or a later migration would leave it). It must refuse and change nothing: every body kept (the changed
+--    one too, and migration A's), no row changed. Once for each of the seven; each is put back afterwards.
+\echo 'G3: loading the rollback seven times, each time over one changed function. Each load must be refused: the ERROR lines below are expected.'
+CALL pg_temp.mark('G3a', 'public.et_admin_case_teamsetup(json, refcursor)');
+\set ON_ERROR_STOP off
+\ir 2026-12-04b_role_team_independent.down.sql
+\set ON_ERROR_STOP on
+CALL pg_temp.same('G3a', 'rollback over a changed et_admin_case_teamsetup: refused, every body kept (the changed one too), no row changed');
+CALL pg_temp.mark('G3b', 'public.et_user_team_management(json, refcursor)');
+\set ON_ERROR_STOP off
+\ir 2026-12-04b_role_team_independent.down.sql
+\set ON_ERROR_STOP on
+CALL pg_temp.same('G3b', 'rollback over a changed et_user_team_management: refused, nothing changed');
+CALL pg_temp.mark('G3c', 'public.et_pm_get_case_permission(json, refcursor)');
+\set ON_ERROR_STOP off
+\ir 2026-12-04b_role_team_independent.down.sql
+\set ON_ERROR_STOP on
+CALL pg_temp.same('G3c', 'rollback over a changed et_pm_get_case_permission: refused, nothing changed');
+CALL pg_temp.mark('G3d', 'public.et_admin_case_assignedusers(json, refcursor)');
+\set ON_ERROR_STOP off
+\ir 2026-12-04b_role_team_independent.down.sql
+\set ON_ERROR_STOP on
+CALL pg_temp.same('G3d', 'rollback over a changed et_admin_case_assignedusers: refused, nothing changed');
+CALL pg_temp.mark('G3e', 'public.et_admin_insertupdate_case(json, refcursor)');
+\set ON_ERROR_STOP off
+\ir 2026-12-04b_role_team_independent.down.sql
+\set ON_ERROR_STOP on
+CALL pg_temp.same('G3e', 'rollback over a changed et_admin_insertupdate_case: refused, nothing changed');
+CALL pg_temp.mark('G3f', 'public.et_pm_role_modules(json, refcursor)');
+\set ON_ERROR_STOP off
+\ir 2026-12-04b_role_team_independent.down.sql
+\set ON_ERROR_STOP on
+CALL pg_temp.same('G3f', 'rollback over a changed et_pm_role_modules: refused, nothing changed');
+CALL pg_temp.mark('G3g', 'public.et_pm_update_modules(json, refcursor)');
+\set ON_ERROR_STOP off
+\ir 2026-12-04b_role_team_independent.down.sql
+\set ON_ERROR_STOP on
+CALL pg_temp.same('G3g', 'rollback over a changed et_pm_update_modules: refused, nothing changed');
+\echo 'G3: end of the expected ERROR lines.'
 
 -- D1 the rollback changes no row and leaves migration A in place
 \ir 2026-12-04b_role_team_independent.down.sql

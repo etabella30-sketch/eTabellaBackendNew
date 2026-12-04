@@ -148,8 +148,19 @@ INSERT INTO public."UserPermission" ("nPMid", "cType", "nCaseid", "nUserid", "dC
 
 SELECT set_config('etabella.expected_database',
   CASE WHEN left(current_database(), 23) = 'etabella_scratch_roles_' THEN current_database() ELSE 'not-a-scratch-database' END, false) AS expected_database;
--- Migrations 2026-12-04 (custom roles) and 2026-12-04b (role independent of team), applied before this one.
+-- Migrations 2026-12-04 (custom roles) and 2026-12-04b (role independent of team), applied before this one, each over
+-- the sp-audit bodies of the functions it replaces (their drift guards refuse to run when one of them is missing).
+\ir ../../sp-audit/sp/public/et_rolelist.sql
+\ir ../../sp-audit/sp/public/et_pm_rolepermission.sql
+\ir ../../sp-audit/sp/public/et_pm_reset_permission.sql
 \ir 2026-12-04_case_roles.up.sql
+\ir ../../sp-audit/sp/public/et_admin_case_teamsetup.sql
+\ir ../../sp-audit/sp/public/et_user_team_management.sql
+\ir ../../sp-audit/sp/public/et_pm_get_case_permission.sql
+\ir ../../sp-audit/sp/public/et_admin_case_assignedusers.sql
+\ir ../../sp-audit/sp/public/et_admin_insertupdate_case.sql
+\ir ../../sp-audit/sp/public/et_pm_role_modules.sql
+\ir ../../sp-audit/sp/public/et_pm_update_modules.sql
 \ir 2026-12-04b_role_team_independent.up.sql
 
 -- The current body of the function the up script replaces (sp-audit = production as dumped).

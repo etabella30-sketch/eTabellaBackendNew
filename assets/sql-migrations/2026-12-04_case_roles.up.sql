@@ -63,9 +63,45 @@
 -- ------
 --   * One transaction; the same database guard as the 2026-11 migrations: etabella_tech_uuid only, unless the session
 --     setting etabella.expected_database names another database (the scratch test sets it).
+--   * Drift guard: see below. The guards run before anything is created; a refusal leaves the database as it was.
 --   * Test: 2026-12-04_case_roles.test.sql (new, empty etabella_scratch_roles_* database only).
 --   * Rollback: 2026-12-04_case_roles.down.sql (restores the three previous bodies, drops the five new functions and
 --     the CaseRole table: DESTRUCTIVE once custom roles exist, see that file).
+--
+-- Drift guard
+-- -----------
+-- Before creating anything the script hashes the live body of each function it replaces as
+-- md5(btrim(regexp_replace(prosrc, '\s+', ' ', 'g'))) (as 2026-11-14_private_issue_claim_multi.up.sql and
+-- 2026-12-04c_permission_enforce.up.sql do), looked up by exact signature, and runs only when every one is either its
+-- previous body (sp-audit/sp/public/<name>.sql, first run) or this script's own body below (a second run changes
+-- nothing):
+--   function                                           previous (sp-audit)               this script's own
+--   et_rolelist(json, refcursor)                       52729eddfdfc00f4857f90793b6610a4  66849f46880d2c3c65f795786dcdc3b6
+--   et_pm_rolepermission(json, refcursor, refcursor)   7879a04de20b774e0254baa905e85963  d8d26cb886c01ada6e2e20e6953dac20
+--   et_pm_reset_permission(json, refcursor)            27ba7e4efa4c64c2fc128b415b806b7e  1def440d74df0aa277761bcff9c7fe1b
+-- Anything else (a hand edit, a later migration's version) stops with "Drift", and a missing function stops too, so the
+-- script never puts its body over a version it was not written for. Consequence, kept on purpose: once a later
+-- migration has replaced one of these three functions, running this script again is refused, because it would undo
+-- that migration.
+-- Relation to 2026-12-04b_role_team_independent (B), which is applied after this script:
+--   * Running this script again after B is ACCEPTED and changes nothing (no body of either migration, no CaseRole row):
+--     B replaces none of the three functions above (it replaces seven others and only calls the five new ones), so
+--     their hashes still match. Test: AB1.
+--   * The rollback (2026-12-04_case_roles.down.sql) has a release-order check: it refuses while any function outside
+--     this migration still calls one of the five new functions or reads "CaseRole", so B must be rolled back first.
+--     The check searches function bodies as text; a false positive can only make the rollback refuse, never let it
+--     run. Test: AB2.
+-- The five functions this script creates are new (no sp-audit body) and have no previous hash. The hashes were computed
+-- from the file text (the text between the $function$ quotes; every run of space, tab, CR, LF, VT or FF becomes one
+-- space; leading / trailing spaces trimmed; md5 of the UTF-8 bytes) and checked against a scratch database after loading
+-- each body.
+-- Read-only check before applying (each row must show ok = true):
+--   SELECT v.fn, md5(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) AS live, v.prev,
+--          md5(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) = v.prev AS ok
+--     FROM (VALUES ('et_rolelist(json, refcursor)', '52729eddfdfc00f4857f90793b6610a4'),
+--                  ('et_pm_rolepermission(json, refcursor, refcursor)', '7879a04de20b774e0254baa905e85963'),
+--                  ('et_pm_reset_permission(json, refcursor)', '27ba7e4efa4c64c2fc128b415b806b7e')) v(fn, prev)
+--     LEFT JOIN pg_proc p ON p.oid = to_regprocedure('public.' || v.fn);
 -- Run (after reading it, with the owner's approval of this exact operation):
 --   psql ... -d etabella_tech_uuid -v ON_ERROR_STOP=1 -f 2026-12-04_case_roles.up.sql
 
@@ -74,6 +110,26 @@ SET LOCAL lock_timeout = '5s';
 DO $$ BEGIN
   IF current_database() <> COALESCE(NULLIF(current_setting('etabella.expected_database', true), ''), 'etabella_tech_uuid') THEN
     RAISE EXCEPTION 'Wrong database for the case roles migration';
+  END IF;
+END $$;
+
+-- Drift guard (see the header): every function this script replaces must be its sp-audit body or this script's own.
+DO $$
+DECLARE bad text;
+BEGIN
+  SELECT string_agg(v.fn || CASE WHEN v.live IS NULL THEN ' does not exist' ELSE ' has md5 ' || v.live END, '; ' ORDER BY v.n)
+    INTO bad
+    FROM (SELECT t.n, t.fn, t.prev, t.own,
+                 (SELECT md5(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) FROM pg_proc p
+                   WHERE p.oid = to_regprocedure('public.' || t.fn)) AS live
+            FROM (VALUES
+              (1, 'et_rolelist(json, refcursor)',                     '52729eddfdfc00f4857f90793b6610a4', '66849f46880d2c3c65f795786dcdc3b6'),
+              (2, 'et_pm_rolepermission(json, refcursor, refcursor)', '7879a04de20b774e0254baa905e85963', 'd8d26cb886c01ada6e2e20e6953dac20'),
+              (3, 'et_pm_reset_permission(json, refcursor)',          '27ba7e4efa4c64c2fc128b415b806b7e', '1def440d74df0aa277761bcff9c7fe1b')
+            ) t(n, fn, prev, own)) v
+   WHERE v.live IS NULL OR v.live NOT IN (v.prev, v.own);
+  IF bad IS NOT NULL THEN
+    RAISE EXCEPTION 'Drift: % (each must be the sp-audit body or this script''s own, see the header); nothing was changed', bad;
   END IF;
 END $$;
 
