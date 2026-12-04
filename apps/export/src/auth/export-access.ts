@@ -1,7 +1,7 @@
 import { ForbiddenException, InternalServerErrorException, Logger } from '@nestjs/common';
 import { DbService } from '@app/global/db/pg/db.service';
 import { assertFilesInCase, caseIdsOf } from 'apps/download/src/auth/download-access';
-import { assertCaseAccessLimit, CaseAccessGateService, isCaseAccessEnforced } from '@app/global/case-access';
+import { assertCaseAccessLimit, CaseAccessGateService, isCaseAccessEnforced, lookupIsAdmin } from '@app/global/case-access';
 
 const logger = new Logger('ExportAccess');
 
@@ -172,25 +172,27 @@ type Gate = Pick<CaseAccessGateService, 'check'>;
  * recorded for this key must not be one the caller's access to has ended (403, same body as the interceptor; 503 when
  * the check fails). Inert unless CASE_ACCESS_ENFORCE.
  */
-export async function assertExportKeyWithinLimit(gate: Gate, db: RowDb, nMasterid: unknown, cPath: unknown): Promise<void> {
+export async function assertExportKeyWithinLimit(gate: Gate, db: RowDb, nMasterid: unknown, cPath: unknown, isAdmin?: boolean): Promise<void> {
     if (!isCaseAccessEnforced()) return;
     if (!isExportKey(cPath) || typeof nMasterid !== 'string' || !UUID_RE.test(nMasterid)) return;
+    if (isAdmin === true || (isAdmin === undefined && await lookupIsAdmin(db, nMasterid))) return;
     const ids = await caseIdsOf(db, EXPORT_KEY_CASES_SQL, [cPath]);
-    if (ids.length) await assertCaseAccessLimit(gate, db, nMasterid, ids.map((nCaseid) => ({ nCaseid })));
+    if (ids.length) await assertCaseAccessLimit(gate, db, nMasterid, ids.map((nCaseid) => ({ nCaseid })), undefined, false);
 }
 
 /**
  * Per-case access limit for re-running an annotated-PDF export (export-file/retryexport, startexportfile), after
  * assertCanRerunExport: the gate finds the export's case through ExportMaster.
  */
-export async function assertExportRerunWithinLimit(gate: Gate, db: RowDb, nMasterid: unknown, nExportid: unknown): Promise<void> {
-    await assertCaseAccessLimit(gate, db, nMasterid, [{ nExportid }]);
+export async function assertExportRerunWithinLimit(gate: Gate, db: RowDb, nMasterid: unknown, nExportid: unknown, isAdmin?: boolean): Promise<void> {
+    await assertCaseAccessLimit(gate, db, nMasterid, [{ nExportid }], undefined, isAdmin);
 }
 
 /** Per-case access limit for the data-export routes that name only an OutputDataExport id (regenerate, url, delete). */
-export async function assertDataExportWithinLimit(gate: Gate, db: RowDb, nMasterid: unknown, nExportid: unknown): Promise<void> {
+export async function assertDataExportWithinLimit(gate: Gate, db: RowDb, nMasterid: unknown, nExportid: unknown, isAdmin?: boolean): Promise<void> {
     if (!isCaseAccessEnforced()) return;
     if (typeof nMasterid !== 'string' || !UUID_RE.test(nMasterid) || typeof nExportid !== 'string' || !UUID_RE.test(nExportid)) return;
+    if (isAdmin === true || (isAdmin === undefined && await lookupIsAdmin(db, nMasterid))) return;
     const ids = await caseIdsOf(db, DATA_EXPORT_CASE_SQL, [nExportid]);
-    if (ids.length) await assertCaseAccessLimit(gate, db, nMasterid, ids.map((nCaseid) => ({ nCaseid })));
+    if (ids.length) await assertCaseAccessLimit(gate, db, nMasterid, ids.map((nCaseid) => ({ nCaseid })), undefined, false);
 }

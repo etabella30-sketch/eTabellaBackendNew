@@ -79,4 +79,22 @@ describe('export access limit helpers', () => {
             expect(gate.check).not.toHaveBeenCalled();
         });
     });
+    describe('the admin answer is taken first', () => {
+        it('isAdmin=true: no look-up at all, no gate call (key, rerun and data-export helpers)', async () => {
+            const db = dbWith(false, [CASE]);
+            const gate = gateAnswering({ kind: 'ended', nCaseid: CASE });
+            await assertExportKeyWithinLimit(gate as any, db as any, USER, `export/ed${EXPORT}/a.pdf`, true);
+            await assertExportRerunWithinLimit(gate as any, db as any, USER, EXPORT, true);
+            await assertDataExportWithinLimit(gate as any, db as any, USER, EXPORT, true);
+            expect(db.rowQuery).not.toHaveBeenCalled();
+            expect(gate.check).not.toHaveBeenCalled();
+        });
+        it('isAdmin=false: the UserMaster query is skipped, the gate is asked', async () => {
+            const db = dbWith(true, [CASE]);
+            const gate = gateAnswering({ kind: 'pass' });
+            await assertExportKeyWithinLimit(gate as any, db as any, USER, `export/ed${EXPORT}/a.pdf`, false);
+            expect(db.rowQuery.mock.calls.some(([sql]) => /bAdmin/.test(sql))).toBe(false);
+            expect(gate.check).toHaveBeenCalledTimes(1);
+        });
+    });
 });

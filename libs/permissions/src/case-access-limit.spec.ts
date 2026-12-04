@@ -77,6 +77,12 @@ describe('CASE_REF_KEYS and SQL constants', () => {
     }
   });
 
+  it('a document case is its section case, or with no section its bundle section case (the upload and download rule)', () => {
+    expect(CASE_OF_REF_SQL.bundleDetail).toContain('LEFT JOIN "BundleMaster" bm ON bm."nBundleid" = b."nBundleid"');
+    expect(CASE_OF_REF_SQL.bundleDetail).toContain('JOIN "SectionMaster" s ON s."nSectionid" = COALESCE(b."nSectionid", bm."nSectionid")');
+    expect(CASE_OF_REF_SQL.bundleDetail).toContain('WHERE b."nBundledetailid" = $1::uuid');
+  });
+
   it('every SQL constant is one read-only SELECT', () => {
     for (const sql of [...Object.values(CASE_OF_REF_SQL), CASE_ACCESS_STATE_SQL]) {
       expect(sql.trimStart().startsWith('SELECT')).toBe(true);

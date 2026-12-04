@@ -84,7 +84,7 @@ export function collectCaseRefs(source: unknown): readonly CaseRef[] {
 
 /** $1 = id. One row { nCaseid } or none. One constant per non-'case' kind. */
 export const CASE_OF_REF_SQL: Readonly<Record<Exclude<CaseRefKind, 'case'>, string>> = Object.freeze({
-  bundleDetail: `SELECT s."nCaseid" AS "nCaseid" FROM "BundleDetail" b JOIN "SectionMaster" s ON s."nSectionid" = b."nSectionid" WHERE b."nBundledetailid" = $1::uuid LIMIT 1`,
+  bundleDetail: `SELECT s."nCaseid" AS "nCaseid" FROM "BundleDetail" b LEFT JOIN "BundleMaster" bm ON bm."nBundleid" = b."nBundleid" JOIN "SectionMaster" s ON s."nSectionid" = COALESCE(b."nSectionid", bm."nSectionid") WHERE b."nBundledetailid" = $1::uuid LIMIT 1`,
   bundle: `SELECT s."nCaseid" AS "nCaseid" FROM "BundleMaster" b JOIN "SectionMaster" s ON s."nSectionid" = b."nSectionid" WHERE b."nBundleid" = $1::uuid LIMIT 1`,
   section: `SELECT s."nCaseid" AS "nCaseid" FROM "SectionMaster" s WHERE s."nSectionid" = $1::uuid LIMIT 1`,
   session: `SELECT "nCaseid" AS "nCaseid" FROM "RSessionMaster" WHERE "nSesid" = $1::uuid AND "dDelDt" IS NULL LIMIT 1`,

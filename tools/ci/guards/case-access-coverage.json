@@ -573,15 +573,15 @@
     "POST /present/tool/manage/user": "resolved"
   },
   "downloadapi": {
-    "GET /get/url": "uncovered",
+    "GET /get/url": "resolved",
     "GET /getdownload": "direct",
     "GET /report": "none",
-    "POST /delete": "uncovered",
-    "POST /deletejob": "uncovered",
-    "POST /retryjob": "uncovered",
+    "POST /delete": "resolved",
+    "POST /deletejob": "resolved",
+    "POST /retryjob": "resolved",
     "POST /startdownload": "direct",
     "POST /startdownloadhyperlink": "direct",
-    "POST /startjob": "uncovered"
+    "POST /startjob": "resolved"
   },
   "pagination": {
     "GET /paginationdata/getpagination": "direct",
@@ -604,12 +604,21 @@
     "POST /batch/getbatchfile": "direct",
     "POST /batch/uploadbatchfile": "direct"
   },
+  "sfu": {
+    "GET /": "none",
+    "GET /stats": "none",
+    "POST /manage/connect-transport": "resolved",
+    "POST /manage/consume": "resolved",
+    "POST /manage/create-transport": "resolved",
+    "POST /manage/join": "resolved",
+    "POST /manage/produce": "resolved"
+  },
   "download": {
-    "GET /common/getannotations": "uncovered",
+    "GET /common/getannotations": "resolved",
     "GET /common/getcode": "uncovered",
     "GET /common/getcolorid": "uncovered",
-    "GET /common/getissuelist": "uncovered",
-    "GET /common/myteamusers": "uncovered",
+    "GET /common/getissuelist": "direct",
+    "GET /common/myteamusers": "direct",
     "GET /download": "resolved",
     "GET /download/approximate/size": "resolved",
     "GET /download/downloadPresentReport": "resolved",
@@ -620,11 +629,11 @@
     "GET /email/getemailparse": "uncovered"
   },
   "export": {
-    "GET /common/getannotations": "uncovered",
+    "GET /common/getannotations": "resolved",
     "GET /common/getcode": "uncovered",
     "GET /common/getcolorid": "uncovered",
-    "GET /common/getissuelist": "uncovered",
-    "GET /common/myteamusers": "uncovered",
+    "GET /common/getissuelist": "direct",
+    "GET /common/myteamusers": "direct",
     "GET /data/list": "resolved",
     "GET /data/url": "resolved",
     "GET /download": "resolved",

@@ -1,5 +1,5 @@
 import { ForbiddenException, Logger, ServiceUnavailableException } from '@nestjs/common';
-import { assertCaseAccessLimit } from './case-access-assert';
+import { assertCaseAccessLimit, callerIsAdminOf, lookupIsAdmin } from './case-access-assert';
 import { CASE_ACCESS_ENFORCE_ENV, caseAccessException, isCaseAccessEnforced } from './case-access.interceptor';
 
 const U = '10000000-0000-4000-8000-000000000001';
@@ -87,5 +87,35 @@ describe('assertCaseAccessLimit', () => {
       expect(err).toBeInstanceOf(ServiceUnavailableException);
       expect(err.getResponse()).toEqual(down);
     }
+  });
+});
+
+describe('admin answer from the request', () => {
+  const on = () => true;
+  it('isAdmin true passes with no query and no gate call; false skips the admin query', async () => {
+    const gate = gateAnswering({ kind: 'pass' });
+    const db = adminDb(false);
+    await assertCaseAccessLimit(gate as any, db as any, U, [{ nCaseid: C }], on, true);
+    expect(db.rowQuery).not.toHaveBeenCalled();
+    expect(gate.check).not.toHaveBeenCalled();
+    await assertCaseAccessLimit(gate as any, db as any, U, [{ nCaseid: C }], on, false);
+    expect(db.rowQuery).not.toHaveBeenCalled();
+    expect(gate.check).toHaveBeenCalledWith({ userId: U, isAdmin: false }, [{ nCaseid: C }]);
+  });
+
+  it('callerIsAdminOf reads what the middleware put on the request, undefined when it put nothing', () => {
+    expect(callerIsAdminOf({ isAdmin: true })).toBe(true);
+    expect(callerIsAdminOf({ etCaller: { isPlatformAdmin: true } })).toBe(true);
+    expect(callerIsAdminOf({ isAdmin: false })).toBe(false);
+    expect(callerIsAdminOf({ etCaller: { isPlatformAdmin: false } })).toBe(false);
+    expect(callerIsAdminOf({})).toBeUndefined();
+    expect(callerIsAdminOf(undefined)).toBeUndefined();
+  });
+
+  it('lookupIsAdmin answers from UserMaster and is 503 when it cannot', async () => {
+    expect(await lookupIsAdmin(adminDb(true) as any, U)).toBe(true);
+    expect(await lookupIsAdmin(adminDb(false) as any, U)).toBe(false);
+    const err: any = await lookupIsAdmin({ rowQuery: jest.fn(async () => ({ success: false })) } as any, U).catch(e => e);
+    expect(err).toBeInstanceOf(ServiceUnavailableException);
   });
 });

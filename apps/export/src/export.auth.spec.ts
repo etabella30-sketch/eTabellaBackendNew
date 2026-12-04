@@ -10,7 +10,7 @@ import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
 import { HttpErrorFilter } from '@app/global/middleware/exception';
 import { CASE_ACCESS_SQL, FILES_IN_CASE_SQL } from 'apps/download/src/auth/download-access';
 import { issueDownloadTicket } from 'apps/download/src/auth/download-ticket';
-import { EXPORT_KEY_ACCESS_SQL, EXPORT_RERUN_ACCESS_SQL } from './auth/export-access';
+import { EXPORT_KEY_ACCESS_SQL, EXPORT_KEY_CASES_SQL, EXPORT_RERUN_ACCESS_SQL } from './auth/export-access';
 import { ExportModule } from './export.module';
 import { ExportService } from './export.service';
 import { ExportFileService } from './services/export-file/export-file.service';
@@ -88,12 +88,15 @@ const lookups = async (sql: string, p: any[]) => {
         const [c, ids] = p;
         return row(!ids.some((id: string) => id in docCase && docCase[id] !== c));
     }
+    // the access limit's look-up of the case an export file belongs to (only asked while CASE_ACCESS_ENFORCE is on)
+    if (sql === EXPORT_KEY_CASES_SQL) return { success: true, data: exportsTable.filter((e) => e.paths.includes(p[0])).map((e) => ({ nCaseid: e.c })) };
     if (sql.includes('"OutputDataExport"')) {
         const [u, id] = p;
         return row(dataExportsTable.some((e) => e.id === id && e.creator === u && (admins.has(u) || member(u, e.c))));
     }
     return { success: false, error: 'unexpected SQL' };
 };
+const gate = { check: jest.fn(async (..._args: unknown[]): Promise<any> => ({ kind: 'pass' })) };
 const rowQuery = jest.fn(lookups);
 const db = { rowQuery, executeRef: jest.fn(async () => ({ success: true, data: [] })) };
 const boundBrowser = async (key: string) => JSON.stringify(BROWSERS[key.replace('user/', '')] ?? null);
@@ -120,7 +123,7 @@ const dataExportService = {
         { provide: ExportFileService, useValue: exportFileService },
         { provide: DataExportService, useValue: dataExportService },
         { provide: DbService, useValue: db },
-        { provide: CaseAccessGateService, useValue: { check: jest.fn(async () => ({ kind: 'pass' })) } },
+        { provide: CaseAccessGateService, useValue: gate },
         { provide: RedisDbService, useValue: rds },
         { provide: ConfigService, useValue: { get: (k: string) => (k === 'JWT_SECRET' ? SECRET : undefined) } },
     ],
@@ -379,6 +382,32 @@ describe('export app: sign-in and gates', () => {
                 expect({ user, nExportid, status: res.status }).toEqual({ user, nExportid, status: 403 });
             }
             expect(dataExportService.regenerate).not.toHaveBeenCalled();
+        });
+    });
+    describe('per-case access limit (switch on, the gate says the caller access has ended)', () => {
+        const saved = process.env.CASE_ACCESS_ENFORCE;
+        beforeEach(() => { process.env.CASE_ACCESS_ENFORCE = 'true'; gate.check.mockImplementation(async () => ({ kind: 'ended', nCaseid: CASE_A })); });
+        afterEach(() => {
+            gate.check.mockImplementation(async () => ({ kind: 'pass' }));
+            if (saved === undefined) delete process.env.CASE_ACCESS_ENFORCE; else process.env.CASE_ACCESS_ENFORCE = saved;
+        });
+
+        it('GET /download: an ended member gets the 403 body and the file is never opened', async () => {
+            const res = await http().get(fileUrl(A_SINGLE)).set(bearer(MEMBER));
+            expect(res.status).toBe(403);
+            // The app's HttpErrorFilter wraps the exception body: it travels as JSON text in detailedError.
+            expect(res.body).toMatchObject({ statusCode: 403, message: 'Your access to this case has ended.' });
+            expect(JSON.parse(res.body.detailedError)).toEqual({ message: 'Your access to this case has ended.', cCode: 'case_access_ended', nCaseid: CASE_A });
+            expect(exportService.downloadFile).not.toHaveBeenCalled();
+        });
+
+        it('an admin is not asked and is served; with the switch off an ended member is served', async () => {
+            const res = await http().get(fileUrl(A_SINGLE)).set(bearer(ADMIN));
+            expect(res.status).toBe(200);
+            expect(gate.check).not.toHaveBeenCalled();
+            delete process.env.CASE_ACCESS_ENFORCE;
+            expect((await http().get(fileUrl(A_SINGLE)).set(bearer(MEMBER))).status).toBe(200);
+            expect(gate.check).not.toHaveBeenCalled();
         });
     });
 });

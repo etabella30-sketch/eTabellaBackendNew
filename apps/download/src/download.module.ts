@@ -1,5 +1,6 @@
 import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
-import { CaseAccessModule } from '@app/global/case-access';
+import { APP_INTERCEPTOR } from '@nestjs/core';
+import { CaseAccessInterceptor, CaseAccessModule } from '@app/global/case-access';
 import { JwtMiddleware } from '@app/global/middleware/jwt.middleware';
 import { DownloadAuthMiddleware } from './auth/download-auth.middleware';
 import { DownloadTicketController } from './controllers/downloadticket/downloadticket.controller';
@@ -39,7 +40,7 @@ import { UtilityService } from './utility/utility.service';
     CommonModule, GlobalModule,
     WinstonConfigModule.forRoot('download')],
   controllers: [DownloadController, DownloadfileController, DownloadTicketController],
-  providers: [KafkaGlobalService, DownloadService, DownloadfileService, LogService, EventLogService, QueueService, QueueRegistrationService,
+  providers: [KafkaGlobalService, { provide: APP_INTERCEPTOR, useClass: CaseAccessInterceptor }, DownloadService, DownloadfileService, LogService, EventLogService, QueueService, QueueRegistrationService,
     PresentReportService, PresentIndexService, UtilityService
     // ,DownloadProcessor
     // , S3ClientService

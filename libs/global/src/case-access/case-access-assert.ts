@@ -1,4 +1,4 @@
-import { Logger } from '@nestjs/common';
+import { createParamDecorator, ExecutionContext, Logger, ServiceUnavailableException } from '@nestjs/common';
 import type { DbService } from '../db/pg/db.service';
 import type { CaseAccessGateService, CaseAccessVerdict } from './case-access-gate';
 import { caseAccessException, isCaseAccessEnforced } from './case-access.interceptor';
@@ -22,22 +22,19 @@ export async function assertCaseAccessLimit(
   userId: unknown,
   sources: readonly unknown[],
   enforced: () => boolean = isCaseAccessEnforced,
+  isAdmin?: boolean,
 ): Promise<void> {
   if (!enforced()) return;
   if (typeof userId !== 'string' || !UUID_RE.test(userId)) return;
+  if (isAdmin === true) return;
 
   let verdict: CaseAccessVerdict;
   try {
-    const res: any = await db.rowQuery(CASE_ACCESS_ADMIN_SQL, [userId]);
-    const bAdmin = res?.success && Array.isArray(res.data) && res.data.length === 1 ? res.data[0]?.bAdmin : undefined;
-    if (typeof bAdmin !== 'boolean') {
-      verdict = { kind: 'unavailable' };
-    } else if (bAdmin) {
-      return;
-    } else {
-      verdict = await gate.check({ userId, isAdmin: false }, sources);
-    }
+    // The caller's middleware already said whether they are a platform admin when the handler could pass that on.
+    if (isAdmin === undefined && await lookupIsAdmin(db, userId)) return;
+    verdict = await gate.check({ userId, isAdmin: false }, sources);
   } catch (error) {
+    if (error instanceof ServiceUnavailableException) throw error;
     logger.warn(`case access check failed: ${(error as Error)?.message ?? 'error'}`);
     verdict = { kind: 'unavailable' };
   }
@@ -47,3 +44,30 @@ export async function assertCaseAccessLimit(
   const refusal = caseAccessException(verdict);
   if (refusal) throw refusal;
 }
+
+/**
+ * Whether the person is a platform admin, from UserMaster; 503 when it cannot be read. Used only where the handler has
+ * no admin answer from its middleware (see callerIsAdminOf).
+ */
+export async function lookupIsAdmin(db: Pick<DbService, 'rowQuery'>, userId: string): Promise<boolean> {
+  let bAdmin: unknown;
+  try {
+    const res: any = await db.rowQuery(CASE_ACCESS_ADMIN_SQL, [userId]);
+    bAdmin = res?.success && Array.isArray(res.data) && res.data.length === 1 ? res.data[0]?.bAdmin : undefined;
+  } catch (error) {
+    logger.warn(`case access admin look-up failed: ${(error as Error)?.message ?? 'error'}`);
+  }
+  if (typeof bAdmin !== 'boolean') throw caseAccessException({ kind: 'unavailable' });
+  return bAdmin;
+}
+
+/** The admin answer the sign-in middleware left on a request (`isAdmin`, or the stamped caller's `isPlatformAdmin`); undefined when it left none. */
+export function callerIsAdminOf(req: any): boolean | undefined {
+  if (req?.isAdmin === true || req?.etCaller?.isPlatformAdmin === true) return true;
+  if (req?.isAdmin === false || req?.etCaller?.isPlatformAdmin === false) return false;
+  return undefined;
+}
+
+/** Handler parameter: `callerIsAdminOf(request)`, handed to the case-limit helpers so they need no UserMaster query. */
+export const CallerIsAdmin = createParamDecorator((_data: unknown, ctx: ExecutionContext): boolean | undefined =>
+  callerIsAdminOf(ctx.switchToHttp().getRequest()));

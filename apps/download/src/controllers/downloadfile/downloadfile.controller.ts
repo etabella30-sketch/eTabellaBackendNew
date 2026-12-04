@@ -6,7 +6,7 @@ import { LogInterceptor } from '@app/global/interceptor/log.interceptor';
 import { ApiId } from '@app/global/decorator/apiid';
 import { PresentReportService } from '../../services/present-report/present-report.service';
 import { DbService } from '@app/global/db/pg/db.service';
-import { CaseAccessGateService } from '@app/global/case-access';
+import { CallerIsAdmin, CaseAccessGateService } from '@app/global/case-access';
 import { assertCanReadObject, assertCaseAccess, assertCaseWithinLimit, assertFilesInCase, assertKeyWithinLimit, presentReportCase } from '../../auth/download-access';
 
 // Every route here runs behind DownloadAuthMiddleware (download.module.ts), which puts the caller's
@@ -30,9 +30,9 @@ export class DownloadfileController {
     @UsePipes(new ValidationPipe({ transform: true }))
     @UseInterceptors(LogInterceptor)
     @ApiId(27)
-    async startExportfile(@Query() query: DownloadProcess, @Res() res: Response): Promise<void> {
+    async startExportfile(@Query() query: DownloadProcess, @Res() res: Response, @CallerIsAdmin() isAdmin?: boolean): Promise<void> {
         await assertCaseAccess(this.db, query.nMasterid, query.nCaseid, query.nSectionid);
-        await assertCaseWithinLimit(this.gate, this.db, query.nMasterid, query.nCaseid);
+        await assertCaseWithinLimit(this.gate, this.db, query.nMasterid, query.nCaseid, isAdmin);
         return await this.downloadfileService.downloadfiles(query, res);
     }
 
@@ -41,9 +41,9 @@ export class DownloadfileController {
     @UsePipes(new ValidationPipe({ transform: true }))
     @UseInterceptors(LogInterceptor)
     @ApiId(27)
-    async downloadfile(@Query() query: DownloadFile, @Res() res: Response): Promise<void> {
+    async downloadfile(@Query() query: DownloadFile, @Res() res: Response, @CallerIsAdmin() isAdmin?: boolean): Promise<void> {
         await assertCanReadObject(this.db, query.nMasterid, query.cPath);
-        await assertKeyWithinLimit(this.gate, this.db, query.nMasterid, query.cPath);
+        await assertKeyWithinLimit(this.gate, this.db, query.nMasterid, query.cPath, isAdmin);
         let detail = { cPath: query.cPath, cFilename: query.cFilename }
         return await this.downloadfileService.downloadSingleFileFromS3(detail, res);
     }
@@ -54,12 +54,12 @@ export class DownloadfileController {
     @UsePipes(new ValidationPipe({ transform: true }))
     @UseInterceptors(LogInterceptor)
     @ApiId(27)
-    async startHyperLinkfile(@Query() query: DownloadProcess, @Res() res: Response): Promise<void> {
+    async startHyperLinkfile(@Query() query: DownloadProcess, @Res() res: Response, @CallerIsAdmin() isAdmin?: boolean): Promise<void> {
         await assertCaseAccess(this.db, query.nMasterid, query.nCaseid, query.nSectionid);
         // With no nSectionid (the legacy toolbar sends none) et_download_with_linkfiles picks jFiles by
         // id alone, from any case: every named document must be in the case just checked.
         await assertFilesInCase(this.db, query.nCaseid, query.jFiles);
-        await assertCaseWithinLimit(this.gate, this.db, query.nMasterid, query.nCaseid);
+        await assertCaseWithinLimit(this.gate, this.db, query.nMasterid, query.nCaseid, isAdmin);
         return await this.downloadfileService.downloadfilesWithHyperLink(query, res);
     }
 
@@ -87,9 +87,9 @@ export class DownloadfileController {
     @UsePipes(new ValidationPipe({ transform: true }))
     @UseInterceptors(LogInterceptor)
     @ApiId(27)
-    async startPresentfile(@Query() query: PresentReportReq, @Res() res: Response): Promise<void> {
+    async startPresentfile(@Query() query: PresentReportReq, @Res() res: Response, @CallerIsAdmin() isAdmin?: boolean): Promise<void> {
         await assertCaseAccess(this.db, query.nMasterid, presentReportCase(query.params), null);
-        await assertCaseWithinLimit(this.gate, this.db, query.nMasterid, presentReportCase(query.params));
+        await assertCaseWithinLimit(this.gate, this.db, query.nMasterid, presentReportCase(query.params), isAdmin);
         return await this.prService.downloadPresentfiles(query, res);
     }
 
@@ -98,9 +98,9 @@ export class DownloadfileController {
     @Get('approximate/size')
     @UsePipes(new ValidationPipe({ transform: true }))
     @UseInterceptors(LogInterceptor)
-    async checkForDownload(@Query() query: DownloadProcess): Promise<void> {
+    async checkForDownload(@Query() query: DownloadProcess, @CallerIsAdmin() isAdmin?: boolean): Promise<void> {
         await assertCaseAccess(this.db, query.nMasterid, query.nCaseid, query.nSectionid);
-        await assertCaseWithinLimit(this.gate, this.db, query.nMasterid, query.nCaseid);
+        await assertCaseWithinLimit(this.gate, this.db, query.nMasterid, query.nCaseid, isAdmin);
         return await this.downloadfileService.getApproximateSize(query);
     }
 

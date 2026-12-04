@@ -15,6 +15,7 @@ import { DownloadapiModule } from 'apps/downloadapi/src/downloadapi.module';
 import { PaginationModule } from 'apps/pagination/src/pagination.module';
 import { HyperlinkModule } from 'apps/hyperlink/src/hyperlink.module';
 import { BatchfileModule } from 'apps/batchfile/src/batchfile.module';
+import { SfuModule } from 'apps/sfu/src/sfu.module';
 import { DownloadModule } from 'apps/download/src/download.module';
 import { ExportModule } from 'apps/export/src/export.module';
 import { UploadModule } from 'apps/upload/src/upload.module';
@@ -46,9 +47,9 @@ type Coverage = 'direct' | 'resolved' | 'none' | 'uncovered';
 type CoverageFile = Record<string, Record<string, Coverage>>;
 
 /** Apps whose root module provides CaseAccessInterceptor (the apps' module specs pin that). */
-const INTERCEPTED = new Set(['coreapi', 'realtime-server', 'indexapi', 'presentation', 'downloadapi', 'pagination', 'hyperlink', 'batchfile']);
-/** Apps checked by explicit helpers in their handlers instead of the interceptor. */
-const HELPER_APPS = new Set(['download', 'export', 'upload']);
+const INTERCEPTED = new Set(['coreapi', 'realtime-server', 'indexapi', 'presentation', 'downloadapi', 'pagination', 'hyperlink', 'batchfile', 'sfu', 'download', 'export']);
+/** Apps whose handlers also run explicit case-limit helpers (download and export also run the interceptor, for the shared /common and /email routes; upload runs none). */
+const HELPER_APPS = new Set(['download', 'export', 'upload', 'downloadapi']);
 
 const APPS: Record<string, unknown> = {
   coreapi: CoreapiModule,
@@ -59,6 +60,7 @@ const APPS: Record<string, unknown> = {
   pagination: PaginationModule,
   hyperlink: HyperlinkModule,
   batchfile: BatchfileModule,
+  sfu: SfuModule,
   download: DownloadModule,
   export: ExportModule,
   upload: UploadModule,
@@ -66,6 +68,7 @@ const APPS: Record<string, unknown> = {
 
 /** The helpers that refuse an ended caller (the auth access files of download, export and upload). */
 const LIMIT_HELPERS = [
+  'assertJobAccess\\)?\\([^)]*this\\.gate', // downloadapi job routes: assertJobAccess(db, user, id, { gate, isAdmin }) applies the limit
   'assertCaseWithinLimit', 'assertKeyWithinLimit',
   'assertExportKeyWithinLimit', 'assertExportRerunWithinLimit', 'assertDataExportWithinLimit',
   'assertUploadWithinLimit',
@@ -93,15 +96,18 @@ const EXPLICIT_CHECKS: Record<string, Record<string, [string, string]>> = {
 const NO_CASE: Record<string, string[]> = {
   coreapi: [
     'GET /', 'GET /team-data/timezone', 'GET /common/getcode', // hello, time zones, code table
-    'GET /helpcenter/*', 'POST /helpcenter/*', // help-centre content, not case data
+    // help-centre content, not case data
+    'GET /helpcenter/getcommontopics', 'GET /helpcenter/getfaqlist', 'GET /helpcenter/getkeywords', 'GET /helpcenter/getmodulelist', 'GET /helpcenter/getsubmodulelist', 'GET /helpcenter/module_detail', 'GET /helpcenter/sub_module_detail', 'POST /helpcenter/insertfeedback', 'POST /helpcenter/module_iu', 'POST /helpcenter/search_key', 'POST /helpcenter/sub_module_iu',
     'GET /user-dashboard/activity', 'GET /notifications/inbox', // lists across the caller's cases; their SQL drops ended cases itself
   ],
   'realtime-server': [
-    'GET /', 'GET /edge/*', 'POST /edge/*', // venue-box enrolment and box admin: no case
+    'GET /', // venue-box enrolment and box admin: no case
+    'GET /edge/admin/assignments', 'GET /edge/admin/events', 'GET /edge/admin/get', 'GET /edge/admin/list', 'GET /edge/admin/orphans', 'GET /edge/admin/shrink', 'GET /edge/admin/status', 'GET /edge/v1/challenge', 'POST /edge/admin/cases', 'POST /edge/admin/confirm-key', 'POST /edge/admin/create', 'POST /edge/admin/enroll-code', 'POST /edge/admin/quarantine', 'POST /edge/admin/resolve', 'POST /edge/admin/revoke', 'POST /edge/admin/shrink', 'POST /edge/v1/archive-url', 'POST /edge/v1/cert', 'POST /edge/v1/enroll',
     'GET /issue/dynamiccombo', 'GET /session/servers', 'GET /session/todayservers', // code table, server list
   ],
   presentation: ['GET /', 'GET /present/turn/config', 'GET /present/test'],
   downloadapi: ['GET /report'],
+  sfu: ['GET /', 'GET /stats'], // hello and media-worker load numbers
   download: ['GET /download/ticket'], // a ticket only lets the caller call GET /download, which is checked
   export: ['GET /download/ticket'],
   upload: ['GET /', 'POST /profile/upload-image', 'POST /helpcenter/upload-image', 'POST /helpcenter/upload-image-ticket'], // the caller's own image
@@ -146,14 +152,17 @@ function noCase(app: string, route: string): boolean {
 
 function classifyRoute(app: string, route: string, controller: Function, handler: string): Coverage {
   const [, routePath] = route.split(' ');
+  // 1. an explicit helper in the handler (or in the service it hands to)
+  if (HELPER_APPS.has(app)) {
+    const source = String((controller.prototype as any)[handler]);
+    if (LIMIT_HELPERS.some(name => new RegExp(name.startsWith('assert') && !name.includes('(') ? `\\b${name}\\b` : name).test(source))) return 'resolved';
+    if (EXPLICIT_CHECKS[app]?.[route]) return 'resolved';
+  }
+  // 2. the interceptor (JWT callers: sign-in middleware stamps etCaller)
   if (INTERCEPTED.has(app)) {
     if (isCaseAccessExempt(routePath)) return 'none';
     const kind = classifyKeys(requestKeysOf(controller, handler));
     if (kind) return kind;
-  } else if (HELPER_APPS.has(app)) {
-    const source = String((controller.prototype as any)[handler]);
-    if (LIMIT_HELPERS.some(name => new RegExp(`\\b${name}\\b`).test(source))) return 'resolved';
-    if (EXPLICIT_CHECKS[app]?.[route]) return 'resolved';
   }
   return noCase(app, route) ? 'none' : 'uncovered';
 }
@@ -254,6 +263,6 @@ describe('case access coverage: committed classification', () => {
   });
 
   it('classifies every app of the access-limit wiring', () => {
-    expect(Object.keys(computed).sort()).toEqual([...INTERCEPTED, ...HELPER_APPS].sort());
+    expect(Object.keys(computed).sort()).toEqual([...new Set([...INTERCEPTED, ...HELPER_APPS])].sort());
   });
 });

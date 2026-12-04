@@ -1,5 +1,6 @@
 import { ForbiddenException, InternalServerErrorException, Logger } from '@nestjs/common';
 import { DbService } from '@app/global/db/pg/db.service';
+import { assertCaseAccessLimit, CaseAccessGateService, caseAccessException, isCaseAccessEnforced, lookupIsAdmin } from '@app/global/case-access';
 
 const logger = new Logger('JobAccess');
 
@@ -30,7 +31,7 @@ SELECT (
  * et_get_download_presigned_url answers for any nDPid, so without this any signed-in user could mint
  * a URL for another case's package.
  */
-export async function assertJobAccess(db: RowDb, nMasterid: unknown, nDPid: unknown): Promise<void> {
+export async function assertJobAccess(db: RowDb, nMasterid: unknown, nDPid: unknown, limit?: JobLimit): Promise<void> {
     if (typeof nMasterid !== 'string' || !UUID_RE.test(nMasterid) || typeof nDPid !== 'string' || !UUID_RE.test(nDPid)) {
         throw new ForbiddenException({ msg: -1, value: 'You are not permitted to download this package' });
     }
@@ -47,4 +48,29 @@ export async function assertJobAccess(db: RowDb, nMasterid: unknown, nDPid: unkn
     if (res.data?.[0]?.bAllowed !== true) {
         throw new ForbiddenException({ msg: -1, value: 'You are not permitted to download this package' });
     }
+    if (limit) await assertJobWithinLimit(limit.gate, db, nMasterid, nDPid, limit.isAdmin);
+}
+
+/** The case a download job belongs to ($1 nDPid), for the access limit. */
+export const JOB_CASE_SQL = `SELECT p."nCaseid"::text AS "nCaseid" FROM download."ProcessMaster" p WHERE p."nDPid" = $1::uuid`;
+
+/** What assertJobAccess needs to apply the per-case access limit after its own check. */
+export interface JobLimit { gate: Pick<CaseAccessGateService, 'check'>; isAdmin?: boolean }
+
+/**
+ * Per-case access limit for the job routes (get/url, startjob, retryjob, deletejob, delete): a caller whose access to
+ * the job's case has ended is refused (403, same body as the interceptor; 503 when the check fails). Inert unless
+ * CASE_ACCESS_ENFORCE; an admin is not looked up further.
+ */
+export async function assertJobWithinLimit(gate: JobLimit['gate'], db: RowDb, nMasterid: unknown, nDPid: unknown, isAdmin?: boolean): Promise<void> {
+    if (!isCaseAccessEnforced()) return;
+    if (typeof nMasterid !== 'string' || !UUID_RE.test(nMasterid) || typeof nDPid !== 'string' || !UUID_RE.test(nDPid)) return;
+    if (isAdmin === true || (isAdmin === undefined && await lookupIsAdmin(db, nMasterid))) return;
+    const res: any = await db.rowQuery(JOB_CASE_SQL, [nDPid]).catch(() => null);
+    if (!res?.success || !Array.isArray(res.data)) {
+        logger.error(`job case look-up for the access limit failed: ${res?.error?.message ?? res?.error ?? 'the query returned no result'}`);
+        throw caseAccessException({ kind: 'unavailable' });
+    }
+    const ids = res.data.map((row: any) => row?.nCaseid).filter((id: unknown): id is string => typeof id === 'string');
+    if (ids.length) await assertCaseAccessLimit(gate, db, nMasterid, ids.map((nCaseid: string) => ({ nCaseid })), undefined, false);
 }

@@ -67,6 +67,7 @@ const rowQuery = jest.fn(async (_sql: string, params: any[]) => {
             }],
         };
     }
+    if (params.length === 1) return { success: true, data: [{ bAdmin: params[0] === ADMIN }] };
     if (params.length === 2) {
         const [user, doc] = params;
         return { success: true, data: [{ bAllowed: user === ADMIN || (!!CASE_OF[doc] && mayUse(user, CASE_OF[doc])) }] };
@@ -93,6 +94,7 @@ const rds = {
     countInc: jest.fn(async () => 1),
     deleteChunks: jest.fn(async () => undefined),
 };
+const gate = { check: jest.fn(async (..._a: any[]): Promise<any> => ({ kind: 'pass' })) };
 const db = { executeRef: jest.fn(async () => ({ success: true, data: [[]] })), rowQuery };
 const queue = () => ({ on: jest.fn(), add: jest.fn(async () => ({ id: 1 })), clean: jest.fn(async () => []) });
 const queues = { 'file-merge': queue(), 'sequence-file-merge': queue(), 'fileocr-process': queue(), convert: queue() };
@@ -116,7 +118,7 @@ const multerImport = (Reflect.getMetadata('imports', UploadModule) as any[]).fin
         { provide: ConfigService, useValue: { get: (key: string) => CONFIG[key] } },
         { provide: RedisDbService, useValue: rds },
         { provide: DbService, useValue: db },
-        { provide: CaseAccessGateService, useValue: { check: jest.fn(async () => ({ kind: 'pass' })) } },
+        { provide: CaseAccessGateService, useValue: gate },
         { provide: LogService, useValue: logs },
         { provide: UtilityService, useValue: { emit: jest.fn(), getUploadUser: jest.fn(async () => []) } },
         { provide: QueueManageService, useValue: {} },
@@ -536,6 +538,35 @@ describe('upload app: case rule, image types, token nMasterid, Object-named iden
             } finally {
                 fns.forEach((f, i) => rds[f].mockImplementation(saved[i] as any));
             }
+        });
+    });
+    describe('per-case access limit (switch on, the gate says the caller access has ended)', () => {
+        const saved = process.env.CASE_ACCESS_ENFORCE;
+        beforeEach(() => { process.env.CASE_ACCESS_ENFORCE = 'true'; gate.check.mockImplementation(async () => ({ kind: 'ended', nCaseid: CASE })); });
+        afterEach(() => {
+            gate.check.mockImplementation(async () => ({ kind: 'pass' }));
+            if (saved === undefined) delete process.env.CASE_ACCESS_ENFORCE; else process.env.CASE_ACCESS_ENFORCE = saved;
+        });
+
+        it.each(ROUTES)('/%s/status: an ended member gets the 403 body and nothing is recorded or made', async (route) => {
+            const res = await status(route, MEMBER, statusQuery(ID));
+            expect(res.status).toBe(403);
+            expect(res.body).toEqual({ message: 'Your access to this case has ended.', cCode: 'case_access_ended', nCaseid: CASE });
+            expect(rds.setChunkObject).not.toHaveBeenCalled();
+            expect(redisValues.size).toBe(0);
+            expect(tree(work)).toEqual([]);
+        });
+
+        it('a global admin is not asked and is still answered', async () => {
+            const res = await status('upload', ADMIN, statusQuery(`${ID}-admin`));
+            expect(res.status).toBe(200);
+            expect(gate.check).not.toHaveBeenCalled();
+        });
+
+        it('with the switch off the same ended member is answered', async () => {
+            delete process.env.CASE_ACCESS_ENFORCE;
+            expect((await status('upload', MEMBER, statusQuery(ID))).status).toBe(200);
+            expect(gate.check).not.toHaveBeenCalled();
         });
     });
 });

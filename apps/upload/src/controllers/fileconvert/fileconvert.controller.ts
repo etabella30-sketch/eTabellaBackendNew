@@ -5,7 +5,7 @@ import { convertFileMulti, convertQueue, fileConvertReq, fileURLReq } from '../.
 import { ConvertService } from '../../services/convert/convert.service';
 import { EmailService } from '../../services/convert/email/email.service';
 import { DbService } from '@app/global/db/pg/db.service';
-import { CaseAccessGateService } from '@app/global/case-access';
+import { CallerIsAdmin, CaseAccessGateService } from '@app/global/case-access';
 import { AuthCaller, UploadCaller, assertCanReadObjectKey, assertUploadCaseAccess, assertUploadWithinLimit, caseOfObjectKey } from '../../auth/upload-access';
 
 // Every route acts on a case: the caller must be a global admin or an active member of it, and the
@@ -21,43 +21,43 @@ export class FileconvertController {
 
 
     @Post('convertfile')
-    async postExportfile(@Body() body: fileConvertReq, @AuthCaller() caller: UploadCaller): Promise<any> {
+    async postExportfile(@Body() body: fileConvertReq, @AuthCaller() caller: UploadCaller, @CallerIsAdmin() isAdmin?: boolean): Promise<any> {
         await assertUploadCaseAccess(this.db, caller.userId, { nCaseid: body.nCaseid, nBundledetailids: [body.nBundledetailid] });
-        await assertUploadWithinLimit(this.gate, this.db, caller.userId, { nCaseid: body.nCaseid });
+        await assertUploadWithinLimit(this.gate, this.db, caller.userId, { nCaseid: body.nCaseid }, isAdmin);
         return await this.ncfService.fileConvert(body);
     }
 
 
 
     @Post('email_parse')
-    async emailParse(@Body() body: fileConvertReq, @AuthCaller() caller: UploadCaller): Promise<any> {
+    async emailParse(@Body() body: fileConvertReq, @AuthCaller() caller: UploadCaller, @CallerIsAdmin() isAdmin?: boolean): Promise<any> {
         await assertUploadCaseAccess(this.db, caller.userId, { nCaseid: body.nCaseid, nBundledetailids: [body.nBundledetailid] });
-        await assertUploadWithinLimit(this.gate, this.db, caller.userId, { nCaseid: body.nCaseid });
+        await assertUploadWithinLimit(this.gate, this.db, caller.userId, { nCaseid: body.nCaseid }, isAdmin);
         return await this.emailS.emailParse(body);
     }
 
 
     // Presigns a Spaces key: only `doc/case<uuid>/...` keys of a case the caller may use.
     @Get('get-file-url')
-    async getfileurl(@Query() body: fileURLReq, @AuthCaller() caller: UploadCaller): Promise<any> {
+    async getfileurl(@Query() body: fileURLReq, @AuthCaller() caller: UploadCaller, @CallerIsAdmin() isAdmin?: boolean): Promise<any> {
         await assertCanReadObjectKey(this.db, caller.userId, body.cPath);
-        await assertUploadWithinLimit(this.gate, this.db, caller.userId, { nCaseid: caseOfObjectKey(body.cPath) });
+        await assertUploadWithinLimit(this.gate, this.db, caller.userId, { nCaseid: caseOfObjectKey(body.cPath) }, isAdmin);
         const url = await this.emailS.getSignedUrl(body.cPath);
         return { url };
     }
 
 
     @Post('convertfile_multi')
-    async convertfile_multi(@Body() body: convertFileMulti, @AuthCaller() caller: UploadCaller): Promise<any> {
+    async convertfile_multi(@Body() body: convertFileMulti, @AuthCaller() caller: UploadCaller, @CallerIsAdmin() isAdmin?: boolean): Promise<any> {
         await assertUploadCaseAccess(this.db, caller.userId, { nCaseid: body.nCaseid, nSectionid: body.nSectionid });
-        await assertUploadWithinLimit(this.gate, this.db, caller.userId, { nCaseid: body.nCaseid });
+        await assertUploadWithinLimit(this.gate, this.db, caller.userId, { nCaseid: body.nCaseid }, isAdmin);
         return await this.ncfService.convertfile_multi(body);
     }
 
     @Get('convertlength')
-    async getQueueLength(@Query() query: convertQueue, @AuthCaller() caller: UploadCaller): Promise<{ queueLength: number }> {
+    async getQueueLength(@Query() query: convertQueue, @AuthCaller() caller: UploadCaller, @CallerIsAdmin() isAdmin?: boolean): Promise<{ queueLength: number }> {
         await assertUploadCaseAccess(this.db, caller.userId, { nCaseid: query.nCaseid });
-        await assertUploadWithinLimit(this.gate, this.db, caller.userId, { nCaseid: query.nCaseid });
+        await assertUploadWithinLimit(this.gate, this.db, caller.userId, { nCaseid: query.nCaseid }, isAdmin);
         const queueLength = await this.ncfService.getQueueLength(query.nCaseid);
         return { queueLength };
     }

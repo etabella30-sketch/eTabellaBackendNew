@@ -227,6 +227,7 @@ export async function assertUploadWithinLimit(
   db: RowDb,
   userId: unknown,
   target: { nCaseid: unknown } | { nBundledetailid: unknown },
+  isAdmin?: boolean,
 ): Promise<void> {
-  await assertCaseAccessLimit(gate, db, userId, [target]);
+  await assertCaseAccessLimit(gate, db, userId, [target], undefined, isAdmin);
 }

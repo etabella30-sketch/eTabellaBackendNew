@@ -71,8 +71,11 @@ const rowQuery = jest.fn(async (sql: string, p: any[]) => {
         const [c, ids] = p;
         return row(!ids.some((id: string) => id in docCase && docCase[id] !== c));
     }
+    // the access limit's look-up of the key's own case (only asked while CASE_ACCESS_ENFORCE is on)
+    if (/bMember/.test(sql)) return { success: true, data: [{ nCaseid: CASE_A, bMember: true }] };
     return { success: false, error: 'unexpected SQL' };
 });
+const gate = { check: jest.fn(async (..._args: unknown[]): Promise<any> => ({ kind: 'pass' })) };
 const db = { rowQuery, executeRef: jest.fn(async () => ({ success: true, data: [] })) };
 const rds = {
     getValue: jest.fn(async (key: string) => JSON.stringify(BROWSERS[key.replace('user/', '')] ?? null)),
@@ -95,7 +98,7 @@ const eventLog = { insertLog: jest.fn(async () => undefined) };
         { provide: PresentReportService, useValue: reports },
         { provide: EventLogService, useValue: eventLog },
         { provide: DbService, useValue: db },
-        { provide: CaseAccessGateService, useValue: { check: jest.fn(async () => ({ kind: 'pass' })) } },
+        { provide: CaseAccessGateService, useValue: gate },
         { provide: RedisDbService, useValue: rds },
         { provide: ConfigService, useValue: { get: (k: string) => (k === 'JWT_SECRET' ? SECRET : undefined) } },
     ],
@@ -406,6 +409,39 @@ describe('download app: sign-in, tickets and read gates', () => {
                 expect({ url, status: res.status }).toEqual({ url, status: 200 });
             }
             expect(files.downloadfilesWithHyperLink).toHaveBeenCalledTimes(4);
+        });
+    });
+    describe('per-case access limit (switch on, the gate says the caller access has ended)', () => {
+        const saved = process.env.CASE_ACCESS_ENFORCE;
+        beforeEach(() => { process.env.CASE_ACCESS_ENFORCE = 'true'; gate.check.mockImplementation(async () => ({ kind: 'ended', nCaseid: CASE_A })); });
+        afterEach(() => {
+            gate.check.mockImplementation(async () => ({ kind: 'pass' }));
+            if (saved === undefined) delete process.env.CASE_ACCESS_ENFORCE; else process.env.CASE_ACCESS_ENFORCE = saved;
+        });
+
+        it.each([
+            ['GET /download', docUrl(`doc/case${CASE_A}/dc_1.pdf`)],
+            ['GET /download/downloadfile', `/download/downloadfile?${selection(CASE_A, SEC_A)}`],
+        ])('%s: an ended member gets the 403 body and nothing is streamed', async (_name, url) => {
+            const res = await http().get(url).set(bearer(MEMBER));
+            expect(res.status).toBe(403);
+            // The app's HttpErrorFilter wraps the exception body: it travels as JSON text in detailedError.
+            expect(res.body).toMatchObject({ statusCode: 403, message: 'Your access to this case has ended.' });
+            expect(JSON.parse(res.body.detailedError)).toEqual({ message: 'Your access to this case has ended.', cCode: 'case_access_ended', nCaseid: CASE_A });
+            expect(served()).toBe(0);
+        });
+
+        it('an admin is not asked (no gate call) and the file is served', async () => {
+            const res = await http().get(docUrl(`doc/case${CASE_A}/dc_1.pdf`)).set(bearer(ADMIN));
+            expect(res.status).toBe(200);
+            expect(gate.check).not.toHaveBeenCalled();
+        });
+
+        it('with the switch off the same ended member is served', async () => {
+            delete process.env.CASE_ACCESS_ENFORCE;
+            const res = await http().get(docUrl(`doc/case${CASE_A}/dc_1.pdf`)).set(bearer(MEMBER));
+            expect(res.status).toBe(200);
+            expect(gate.check).not.toHaveBeenCalled();
         });
     });
 });
