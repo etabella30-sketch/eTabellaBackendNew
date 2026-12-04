@@ -1,7 +1,7 @@
 import { Body, Controller, Get, Post, Query, UseInterceptors, UsePipes, ValidationPipe } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { PermissionService } from '../../services/permission/permission/permission.service';
-import { enforcementListReq, enforcementRow, enforcementSetReq, enforcementSetRes, globalRoleApplyReq, globalRoleApplyRes, globalRoleBuilderReq, globalRoleBuilderRes, globalRoleListReq, globalRoleRefusal, globalRoleRow, globalRoleTemplateReq, globalRoleTemplateRes, globalUserRolesReq, globalUserRolesRes, roleBuilderReq, roleBuilderRes, roleModuleReq, roleModuleRes, roleModuleResetReq, roleModuleUpdateReq, roleModuleUpdateRes, rolePermissionReq, roleStatusReq, roleStatusRes, userModuleReq, userModuleRes, userPermissionListReq, userPermissionReq, userQuotaReq, userQuotaRes, userStatusReq, userStatusRes } from '../../interfaces/permissions.interface';
+import { enforcementListReq, enforcementRow, enforcementSetReq, enforcementSetRes, globalRoleApplyReq, globalRoleApplyRes, globalRoleBuilderReq, globalRoleBuilderRes, globalRoleListReq, globalRoleRefusal, globalRoleRow, globalRoleTemplateReq, globalRoleTemplateRes, globalUserRoleSetReq, globalUserRoleSetRes, globalUserRolesReq, globalUserRolesRes, roleBuilderReq, roleBuilderRes, roleModuleReq, roleModuleRes, roleModuleResetReq, roleModuleUpdateReq, roleModuleUpdateRes, rolePermissionReq, roleStatusReq, roleStatusRes, userModuleReq, userModuleRes, userPermissionListReq, userPermissionReq, userQuotaReq, userQuotaRes, userStatusReq, userStatusRes } from '../../interfaces/permissions.interface';
 import { LogInterceptor } from '@app/global/interceptor/log.interceptor';
 import { ApiId } from '@app/global/decorator/apiid';
 
@@ -156,5 +156,15 @@ export class PermissionController {
     @UsePipes(strictPipe())
     async getGlobalUserRoles(@Query() query: globalUserRolesReq): Promise<globalUserRolesRes> {
         return await this.permissionService.getGlobalUserRoles(query);
+    }
+
+    /**
+     * One person's role in one case (the role only: no profile field, no team). Super admin only, also when the case
+     * admin of that case calls it. The person's per-user permission exceptions in that case are reset to the new role's.
+     */
+    @Post('userrole')
+    @UsePipes(strictPipe())
+    async setGlobalUserRole(@Body() body: globalUserRoleSetReq): Promise<globalUserRoleSetRes> {
+        return await this.permissionService.setGlobalUserRole(body);
     }
 }

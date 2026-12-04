@@ -274,6 +274,7 @@
     "POST /permission/updatemodule",
     "POST /permission/updatequota",
     "POST /permission/usermanage",
+    "POST /permission/userrole",
     "POST /send",
     "POST /sidenav/task/status/update",
     "POST /tag/tagBuilder",

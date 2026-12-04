@@ -16,6 +16,7 @@ const FORGED = '22222222-2222-4222-8222-222222222222';
 const CASE = '33333333-3333-4333-8333-333333333333';
 const ROLE = '44444444-4444-4444-8444-444444444444';
 const COPY = '55555555-5555-4555-8555-555555555555';
+const TARGET = '66666666-6666-4666-8666-666666666666';
 
 @Module({ imports: [ConfigModule.forRoot({ isGlobal: true, ignoreEnvFile: true }), PermissionModule] })
 class ProductionPermissionHarness {}
@@ -246,6 +247,7 @@ describe('production PermissionModule access control', () => {
       { method: 'get', path: '/permission/globalrole/apply-preview', input: { nRoleid: ROLE } },
       { method: 'post', path: '/permission/globalrole/apply', input: { nRoleid: ROLE } },
       { method: 'get', path: '/permission/userroles', input: { cSearch: 'ada', pageNumber: '1', pageSize: '20' } },
+      { method: 'post', path: '/permission/userrole', input: { nUserid: TARGET, nCaseid: CASE, nRoleid: ROLE } },
     ];
     const call = (r: Route, input: Record<string, unknown> = r.input, signed = true) => {
       let req = request(app.getHttpServer())[r.method](r.path);
@@ -300,13 +302,14 @@ describe('production PermissionModule access control', () => {
 
       it('refuses a key the route does not know with a 400 before the database', async () => {
         superAdmin = true;
-        const res = await call(r, { ...r.input, nUserid: USER });
+        // A team id: no route here takes one (POST permission/userrole changes the role only, never the team).
+        const res = await call(r, { ...r.input, nTeamid: COPY });
         expect(res.status).toBe(400);
         expect(db.executeRef).not.toHaveBeenCalled();
       });
     });
 
-    it('documents the six routes in the OpenAPI document main.ts builds at start-up (jDenied as a list of numbers)', () => {
+    it('documents the seven routes in the OpenAPI document main.ts builds at start-up (jDenied as a list of numbers)', () => {
       const doc = SwaggerModule.createDocument(app, new DocumentBuilder().build());
       for (const r of ROUTES) {
         expect(doc.paths[r.path]?.[r.method]).toBeDefined();
@@ -317,6 +320,8 @@ describe('production PermissionModule access control', () => {
       expect(schemas.globalRoleTemplateReq.required).toEqual(expect.arrayContaining(['nRoleid', 'jDenied']));
       const listParams = (doc.paths['/permission/userroles'].get.parameters ?? []).map((p: any) => p.name).sort();
       expect(listParams).toEqual(expect.arrayContaining(['cSearch', 'nCaseid', 'nRoleid', 'pageNumber', 'pageSize']));
+      expect(schemas.globalUserRoleSetReq.required).toEqual(expect.arrayContaining(['nUserid', 'nCaseid', 'nRoleid']));
+      expect(Object.keys(schemas.globalUserRoleSetReq.properties).sort()).toEqual(['nCaseid', 'nRoleid', 'nUserid']);
     });
 
     describe('GET permission/globalroles', () => {
@@ -543,6 +548,60 @@ describe('production PermissionModule access control', () => {
         expect((await call(r(), { cSearch: 'x'.repeat(100) })).status).toBe(200);
         expect((await call(r(), { cSearch: '50%_off' })).status).toBe(200);
         expect(db.executeRef.mock.calls[1][1].cSearch).toBe('50%_off');
+      });
+    });
+
+    describe('POST permission/userrole (one person, one case: the role only)', () => {
+      const r = () => route('/permission/userrole');
+
+      it('sends exactly nUserid, nCaseid, nRoleid and the signed-in user to et_global_userrole_set; returns its row', async () => {
+        superAdmin = true;
+        const row = { msg: 1, value: 'Updated', nUserid: TARGET, nCaseid: CASE, nRoleid: ROLE, nPreviousRoleid: COPY };
+        db.executeRef.mockResolvedValueOnce({ success: true, data: [[row]] });
+        const res = await call(r(), { nUserid: TARGET, nCaseid: CASE, nRoleid: ROLE, nMasterid: FORGED });
+        expect(res.status).toBe(201);
+        expect(res.body).toEqual(row);
+        // One call, to the narrow function only (never the userbuilder et_user_team_management) and no case-admin lookup.
+        expect(db.executeRef).toHaveBeenCalledTimes(1);
+        expect(db.executeRef).toHaveBeenCalledWith('global_userrole_set', { nUserid: TARGET, nCaseid: CASE, nRoleid: ROLE, nMasterid: USER });
+        expect(db.rowQuery).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['Not allowed', { nUserid: null, nCaseid: null, nRoleid: null, nPreviousRoleid: null }],
+        ['Invalid request', { nUserid: null, nCaseid: null, nRoleid: null, nPreviousRoleid: null }],
+        ['User not in case', { nUserid: TARGET, nCaseid: CASE, nRoleid: ROLE, nPreviousRoleid: null }],
+        ['Invalid role', { nUserid: TARGET, nCaseid: CASE, nRoleid: ROLE, nPreviousRoleid: COPY }],
+        ['Same role', { nUserid: TARGET, nCaseid: CASE, nRoleid: ROLE, nPreviousRoleid: ROLE }],
+      ])('returns the refusal %s as it came (msg -1, the reason, the ids)', async (value, ids) => {
+        superAdmin = true;
+        const refusal = { msg: -1, value, ...ids };
+        db.executeRef.mockResolvedValueOnce({ success: true, data: [[refusal]] });
+        const res = await call(r());
+        expect(res.status).toBe(201);
+        expect(res.body).toEqual(refusal);
+      });
+
+      it.each([
+        ['no user id', { nUserid: undefined }],
+        ['no case id', { nCaseid: undefined }],
+        ['no role id', { nRoleid: undefined }],
+        ['an empty user id', { nUserid: '' }],
+        ['an empty case id', { nCaseid: '' }],
+        ['an empty role id', { nRoleid: '' }],
+        ['a null role id', { nRoleid: null }],
+        ['a user id that is not a UUID', { nUserid: "1' OR '1'='1" }],
+        ['a case id as a number', { nCaseid: 7 }],
+        ['a role id as a list', { nRoleid: [ROLE] }],
+        ['a team id (the team never changes here)', { nTeamid: COPY }],
+        ['a first name (no profile field changes here)', { cFname: 'Eve' }],
+        ['an email (no profile field changes here)', { cEmail: 'eve@example.test' }],
+        ['a userbuilder action', { permission: 'E' }],
+      ])('refuses %s with a 400 before the database', async (_label, change) => {
+        superAdmin = true;
+        const res = await call(r(), { ...r().input, ...change });
+        expect(res.status).toBe(400);
+        expect(db.executeRef).not.toHaveBeenCalled();
       });
     });
   });

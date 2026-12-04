@@ -14,7 +14,8 @@ const SWITCH_ROUTES = [
 
 /**
  * The global "Roles & permissions" page (owner decision D5, 2026-12-04): global roles, their templates, apply to all
- * cases, and the users-with-roles list. Not per case: super admin only (each et_global_* function checks it again).
+ * cases, the users-with-roles list and the role change of one person in one case. Super admin only (each et_global_*
+ * function checks it again); permission/userrole names a case, but the case admin of that case does not reach it.
  */
 const GLOBAL_ROLE_ROUTES = [
     { path: 'permission/globalroles', method: RequestMethod.GET },
@@ -23,6 +24,7 @@ const GLOBAL_ROLE_ROUTES = [
     { path: 'permission/globalrole/apply-preview', method: RequestMethod.GET },
     { path: 'permission/globalrole/apply', method: RequestMethod.POST },
     { path: 'permission/userroles', method: RequestMethod.GET },
+    { path: 'permission/userrole', method: RequestMethod.POST },
 ];
 
 @Module({

@@ -310,6 +310,30 @@ describe('PermissionService', () => {
       expectNoDbText(await service.getGlobalUserRoles({ nMasterid: ADMIN }));
     });
   });
+
+  describe('setGlobalUserRole (POST permission/userrole)', () => {
+    const body = { nUserid: COPY, nCaseid: CASE, nRoleid: ROLE, nMasterid: ADMIN };
+
+    it('sends exactly nUserid, nCaseid, nRoleid and nMasterid to et_global_userrole_set; returns the one row', async () => {
+      const row = { msg: 1, value: 'Updated', nUserid: COPY, nCaseid: CASE, nRoleid: ROLE, nPreviousRoleid: null };
+      db.executeRef.mockResolvedValue({ success: true, data: [[row]] });
+      // Extra keys never reach the function (the route refuses them anyway): no team, no profile field.
+      await expect(service.setGlobalUserRole({ ...body, nTeamid: CASE, cFname: 'Eve' } as never)).resolves.toEqual(row);
+      expect(db.executeRef).toHaveBeenCalledTimes(1);
+      expect(db.executeRef).toHaveBeenCalledWith('global_userrole_set', body);
+      expect(Object.keys(db.executeRef.mock.calls[0][1]).sort()).toEqual(['nCaseid', 'nMasterid', 'nRoleid', 'nUserid']);
+    });
+
+    it('returns a refusal row as it came; a database failure without the database text; a missing row as a failure', async () => {
+      const refusal = { msg: -1, value: 'Same role', nUserid: COPY, nCaseid: CASE, nRoleid: ROLE, nPreviousRoleid: ROLE };
+      db.executeRef.mockResolvedValue({ success: true, data: [[refusal]] });
+      await expect(service.setGlobalUserRole(body)).resolves.toEqual(refusal);
+      db.executeRef.mockResolvedValue({ success: false, error: 'deadlock detected on relation "TeamRelation"' });
+      expectNoDbText(await service.setGlobalUserRole(body));
+      db.executeRef.mockResolvedValue({ success: true, data: [[]] });
+      await expect(service.setGlobalUserRole(body)).resolves.toEqual({ msg: -1, value: 'Failed' });
+    });
+  });
 });
 
 describe('executeRef request text for the new functions (real QueryBuilderService)', () => {
@@ -355,5 +379,11 @@ describe('executeRef request text for the new functions (real QueryBuilderServic
     const all = builder.buildQuery({ cSearch: "O'Brien", nRoleid: ROLE, nCaseid: CASE, pageNumber: 2, pageSize: 100, nMasterid: ADMIN }, 'global_userroles', 1);
     expect(all).toContain(`"cSearch":"O''Brien"`);
     expect(jsonOf(all)).toEqual({ cSearch: "O'Brien", nRoleid: ROLE, nCaseid: CASE, pageNumber: 2, pageSize: 100, nMasterid: ADMIN });
+  });
+
+  it('sends the role change ids as they are (n keys are kept as sent)', () => {
+    const sql = builder.buildQuery({ nUserid: COPY, nCaseid: CASE, nRoleid: ROLE, nMasterid: ADMIN }, 'global_userrole_set', 1);
+    expect(sql.startsWith('select * from public.et_global_userrole_set (')).toBe(true);
+    expect(jsonOf(sql)).toEqual({ nUserid: COPY, nCaseid: CASE, nRoleid: ROLE, nMasterid: ADMIN });
   });
 });

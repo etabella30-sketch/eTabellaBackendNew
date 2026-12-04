@@ -589,3 +589,42 @@ export class globalUserRolesRes {
   nPageSize?: number;
   jRows?: globalUserRoleRow[];
 }
+
+/**
+ * POST permission/userrole (et_global_userrole_set): one person's role in one case, and nothing else about the person
+ * (no profile field, no team). Their per-user permission exceptions in that case are reset to the new role's set.
+ */
+export class globalUserRoleSetReq {
+
+  @ApiProperty({ description: 'The person', required: true })
+  @IsUUID()
+  nUserid: string;
+
+  @ApiProperty({ description: 'The case (the person must have an active membership in it)', required: true })
+  @IsUUID()
+  nCaseid: string;
+
+  @ApiProperty({ description: 'The new role: a default role, an active global role, or an active case role of this case', required: true })
+  @IsUUID()
+  nRoleid: string;
+
+  /** Injected from the JWT by the middleware, never trusted from the client. */
+  @IsOptional()
+  @IsItUUID()
+  nMasterid?: string;
+}
+
+/**
+ * The row of et_global_userrole_set, always these six keys: 'Updated' (nRoleid = the new role, nPreviousRoleid = the
+ * role the list showed, null for a membership without one), or a refusal (msg -1): 'Not allowed' / 'Invalid request'
+ * (ids null), 'User not in case' (ids, previous null), 'Invalid role' / 'Same role' (ids, previous = the current role).
+ * A database failure is { msg -1, value 'Failed' } only.
+ */
+export class globalUserRoleSetRes {
+  msg: number;
+  value: string;
+  nUserid?: string | null;
+  nCaseid?: string | null;
+  nRoleid?: string | null;
+  nPreviousRoleid?: string | null;
+}

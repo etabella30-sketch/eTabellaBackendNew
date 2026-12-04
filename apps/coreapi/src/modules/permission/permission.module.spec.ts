@@ -47,6 +47,7 @@ const GLOBAL_ROLE_ROUTES = [
     { path: 'permission/globalrole/apply-preview', method: RequestMethod.GET },
     { path: 'permission/globalrole/apply', method: RequestMethod.POST },
     { path: 'permission/userroles', method: RequestMethod.GET },
+    { path: 'permission/userrole', method: RequestMethod.POST },
 ];
 
 const SUPER_ADMIN_ROUTES = [...SWITCH_ROUTES, ...GLOBAL_ROLE_ROUTES];
@@ -130,8 +131,17 @@ describe('PermissionModule middleware wiring', () => {
             expect(caseAdminCovers(g)).toBe(false);
             expect(adminChain.routes.some(sameRoute(g))).toBe(true);
         }
-        // Exactly these six: a seventh global role handler would have to be added to the list on purpose.
-        expect(routes.filter((r) => /^permission\/(globalrole|userroles)/.test(r.path))).toHaveLength(GLOBAL_ROLE_ROUTES.length);
+        // Exactly these seven: an eighth global role handler would have to be added to the list on purpose.
+        expect(GLOBAL_ROLE_ROUTES).toHaveLength(7);
+        expect(routes.filter((r) => /^permission\/(globalrole|userrole)/.test(r.path))).toHaveLength(GLOBAL_ROLE_ROUTES.length);
+    });
+
+    it('puts the role change of one person in one case (POST permission/userrole) under super admin, not case admin', () => {
+        // It carries an nCaseid, but the case admin of that case must not reach it: the global page is super admin only.
+        const userrole = { path: 'permission/userrole', method: RequestMethod.POST };
+        expect(controllerRoutes()).toContainEqual(userrole);
+        expect(caseAdminCovers(userrole)).toBe(false);
+        expect(adminChain.routes.some(sameRoute(userrole))).toBe(true);
     });
 
     it('leaves no route of the controller with JWT only, except the two reads of the caller\'s own permissions', () => {
@@ -148,7 +158,7 @@ describe('PermissionModule middleware wiring', () => {
         expect(writes.map((r) => r.path).sort()).toEqual([
             'permission/enforcement', 'permission/globalrole', 'permission/globalrole/apply', 'permission/globalrole/template',
             'permission/resetpermission', 'permission/rolebuilder', 'permission/rolestatus',
-            'permission/updatemodule', 'permission/updatequota', 'permission/usermanage',
+            'permission/updatemodule', 'permission/updatequota', 'permission/usermanage', 'permission/userrole',
         ]);
         for (const w of writes) {
             expect(w.method).toBe(RequestMethod.POST);

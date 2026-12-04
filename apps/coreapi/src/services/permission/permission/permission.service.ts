@@ -1,7 +1,7 @@
 import { DbService } from '@app/global/db/pg/db.service';
 import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
 import { Injectable } from '@nestjs/common';
-import { enforcementListReq, enforcementRow, enforcementSetReq, enforcementSetRes, globalRoleApplyReq, globalRoleApplyRes, globalRoleBuilderReq, globalRoleBuilderRes, globalRoleListReq, globalRoleRefusal, globalRoleRow, globalRoleTemplateReq, globalRoleTemplateRes, globalUserRolesReq, globalUserRolesRes, roleBuilderReq, roleBuilderRes, roleModuleReq, roleModuleRes, roleModuleResetReq, roleModuleUpdateReq, roleModuleUpdateRes, rolePermissionReq, roleStatusReq, roleStatusRes, userModuleReq, userPermissionListReq, userPermissionReq, userQuotaReq, userQuotaRes, userStatusReq, userStatusRes } from 'apps/coreapi/src/interfaces/permissions.interface';
+import { enforcementListReq, enforcementRow, enforcementSetReq, enforcementSetRes, globalRoleApplyReq, globalRoleApplyRes, globalRoleBuilderReq, globalRoleBuilderRes, globalRoleListReq, globalRoleRefusal, globalRoleRow, globalRoleTemplateReq, globalRoleTemplateRes, globalUserRoleSetReq, globalUserRoleSetRes, globalUserRolesReq, globalUserRolesRes, roleBuilderReq, roleBuilderRes, roleModuleReq, roleModuleRes, roleModuleResetReq, roleModuleUpdateReq, roleModuleUpdateRes, rolePermissionReq, roleStatusReq, roleStatusRes, userModuleReq, userPermissionListReq, userPermissionReq, userQuotaReq, userQuotaRes, userStatusReq, userStatusRes } from 'apps/coreapi/src/interfaces/permissions.interface';
 
 /** Global roles: what the client gets when the database call fails. Never the database's own text. */
 const GLOBAL_FAILED: globalRoleRefusal = { msg: -1, value: 'Failed' };
@@ -216,6 +216,15 @@ export class PermissionService {
     async getGlobalUserRoles(query: globalUserRolesReq): Promise<globalUserRolesRes> {
         const { cSearch, nRoleid, nCaseid, pageNumber, pageSize, nMasterid } = query;
         return this.globalRow('global_userroles', { cSearch, nRoleid, nCaseid, pageNumber, pageSize, nMasterid });
+    }
+
+    /**
+     * One person's role in one case (et_global_userrole_set): the role only, never a profile field or the team. The
+     * person's per-user permission exceptions in that case are reset to the new role's set.
+     */
+    async setGlobalUserRole(body: globalUserRoleSetReq): Promise<globalUserRoleSetRes> {
+        const { nUserid, nCaseid, nRoleid, nMasterid } = body;
+        return this.globalRow('global_userrole_set', { nUserid, nCaseid, nRoleid, nMasterid });
     }
 
     /** The one row of an et_global_* function (a refusal row as it came), or GLOBAL_FAILED. */
