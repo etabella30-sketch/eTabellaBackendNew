@@ -11,8 +11,9 @@
 --     default denials, two cases with teams and members. It loads 2026-12-04_case_roles.up.sql (which this migration
 --     needs), then the CURRENT bodies of the seven functions this migration replaces, from sp-audit, so the "before"
 --     behaviour exists and the rollback can be compared with it. It creates three custom roles with
---     et_case_rolebuilder, loads the up script, runs R12-R23 (and the extra checks marked with a letter), loads the up
---     script a second time (U1), runs the rollback (D1, D2) and loads the up script once more (D3).
+--     et_case_rolebuilder, loads the up script, runs R12-R23 (and the extra checks marked with a letter) and the fix
+--     round 1 checks R24-R26 (a team move that re-sends the current role, all-or-nothing seeding, test gaps), loads the
+--     up script a second time (U1), runs the rollback (D1, D2) and loads the up script once more (D3).
 --   * Nothing is rolled back: leave the scratch database behind or throw it away.
 -- Needs psql (\set, \ir, \echo) and PostgreSQL 13 or later.
 -- Run:
@@ -336,6 +337,14 @@ DECLARE
   jc uuid; oc2 uuid; rm1 uuid; c3 uuid;
   r jsonb; rows jsonb; want jsonb; ts_reply jsonb; before text; keep text; keep1 text; keep2 text; keep3 text;
   others text; other_case text; bad text; got text; wtext text; x record; keep_rp int[];
+  -- fix round 1 (R24-R26)
+  ew uuid := 'e286a210-e979-4491-a537-c8021976f657'; pr uuid := 'dd234aaf-82bb-475c-a5e4-777f6a347039';
+  tw2 uuid := '30000000-0000-4000-8000-000000000023';
+  lr uuid := '40000000-0000-4000-8000-000000000001';   -- a legacy role: RoleMaster row, nSrno NULL, no CaseRole row
+  u19 uuid := pg_temp.u(19); u20 uuid := pg_temp.u(20); u21 uuid := pg_temp.u(21); u22 uuid := pg_temp.u(22);
+  u23 uuid := pg_temp.u(23); u24 uuid := pg_temp.u(24); u25 uuid := pg_temp.u(25); u26 uuid := pg_temp.u(26);
+  u27 uuid := pg_temp.u(27);
+  rp_out text; jc_c1 int[];
 BEGIN
   SELECT id INTO jc FROM t_role WHERE k = 'jc';
   SELECT id INTO oc2 FROM t_role WHERE k = 'oc2';
@@ -679,6 +688,193 @@ BEGIN
   IF pg_temp.snap() <> before THEN bad := concat_ws('; ', bad, 'the deny / allow round trips did not restore every row'); END IF;
   IF bad IS NOT NULL THEN RAISE EXCEPTION 'FAIL R23 %', bad; END IF;
   RAISE NOTICE 'PASS R23 et_pm_update_modules: another case''s / removed / unknown role -> Role not found, nothing written; own custom role, default role and user branch work as before';
+
+  -- ---- fix round 1 ----
+  INSERT INTO public."UserMaster" ("nUserid", "cFname", "cLname", "isAdmin")
+  SELECT pg_temp.u(n), 'u' || n, 'test user', false FROM generate_series(19, 27) n;
+
+  -- R24 (F1) coreapi sends nRoleid = body.nRoleid || the member's CURRENT role on every team move. A member whose rows
+  --     ALL hold the role sent is treated exactly like "no nRoleid = keep": no lock, no validity check, no
+  --     UserPermission write, role untouched, team updated. So a member holding a role that is no longer valid in the
+  --     case (a legacy role without a CaseRole row, a removed custom role) can still be moved. Anything else is validated
+  --     as before. u19 holds the legacy role lr, u20 the removed custom role rm1, u21 two rows (lr, Default User).
+  INSERT INTO public."RoleMaster" ("nRoleid", "cRole", "cRStatus", "nSrno") VALUES (lr, 'Legacy Role', 'A', NULL);
+  INSERT INTO public."TeamRelation" ("nCaseid", "nTeamid", "nUserid", "nRoleid") VALUES
+    (c1, tc1, u19, lr), (c1, tc1, u20, rm1), (c1, tc1, u21, lr), (c1, tc1, u21, du);
+  INSERT INTO public."UserPermission" ("nPMid", "cType", "nCaseid", "nUserid", "dCreateDt")
+    SELECT m, 'U', c1, u19, now() FROM unnest(ARRAY[5, 16]) m
+    UNION ALL SELECT m, 'R', c1, u20, now() FROM unnest(ARRAY[5, 8, 15, 16]) m
+    UNION ALL SELECT m, 'R', c1, u21, now() FROM unnest(ARRAY[5, 8, 15]) m;
+  IF public.et_role_valid_for_case(lr, c1) OR public.et_role_valid_for_case(rm1, c1) THEN
+    RAISE EXCEPTION 'FAIL R24 setup: the legacy role and the removed role must not be valid in c1';
+  END IF;
+
+  -- R24a moved with nRoleid = their current (invalid) role: Success, team changed, role unchanged, the very same
+  --      UserPermission rows; other members and the other case untouched
+  keep1 := pg_temp.up_rows(c1, u19); keep2 := pg_temp.up_rows(c1, u20);
+  others := pg_temp.case_md5(c1, ARRAY[u19, u20]); other_case := pg_temp.case_md5(c2);
+  bad := NULL;
+  r := pg_temp.utm(jsonb_build_object('nMasterid', u0, 'nCaseid', c1, 'nUserid', u19, 'nTeamid', tr1, 'nRoleid', lr));
+  IF r IS DISTINCT FROM success OR pg_temp.member(c1, u19) IS DISTINCT FROM jsonb_build_array(jsonb_build_object('t', tr1, 'r', lr))
+     OR pg_temp.up_rows(c1, u19) <> keep1 THEN
+    bad := concat_ws('; ', bad, format('legacy role (no CaseRole row) u19: reply %s, TeamRelation %s, UserPermission %s (expected Success, team %s, role %s, the same rows)',
+      r, pg_temp.member(c1, u19), pg_temp.up_all(c1, u19), tr1, lr));
+  END IF;
+  r := pg_temp.utm(jsonb_build_object('nMasterid', u0, 'nCaseid', c1, 'nUserid', u20, 'nTeamid', tr1, 'nRoleid', rm1));
+  IF r IS DISTINCT FROM success OR pg_temp.member(c1, u20) IS DISTINCT FROM jsonb_build_array(jsonb_build_object('t', tr1, 'r', rm1))
+     OR pg_temp.up_rows(c1, u20) <> keep2 THEN
+    bad := concat_ws('; ', bad, format('removed custom role u20: reply %s, TeamRelation %s, UserPermission %s (expected Success, team %s, role %s, the same rows)',
+      r, pg_temp.member(c1, u20), pg_temp.up_all(c1, u20), tr1, rm1));
+  END IF;
+  IF pg_temp.case_md5(c1, ARRAY[u19, u20]) <> others OR pg_temp.case_md5(c2) <> other_case THEN bad := concat_ws('; ', bad, 'another member or case changed'); END IF;
+  IF bad IS NOT NULL THEN RAISE EXCEPTION 'FAIL R24a %', bad; END IF;
+  RAISE NOTICE 'PASS R24a a member moved with nRoleid = their current role that is no longer valid (legacy role, removed custom role): moved, role and UserPermission rows unchanged';
+
+  -- R24b the same members sent a DIFFERENT role that is not valid: Invalid role, nothing written
+  before := pg_temp.snap();
+  bad := NULL;
+  FOR x IN SELECT * FROM (VALUES ('u19 (legacy role) sent the removed role', u19, rm1), ('u19 (legacy role) sent a role of c2', u19, oc2),
+                                 ('u20 (removed role) sent the legacy role', u20, lr), ('u20 (removed role) sent an unknown id', u20, nobody)) v(what, usr, role) LOOP
+    r := pg_temp.utm(jsonb_build_object('nMasterid', u0, 'nCaseid', c1, 'nUserid', x.usr, 'nTeamid', tc1, 'nRoleid', x.role));
+    IF r IS DISTINCT FROM invalid_role THEN bad := concat_ws('; ', bad, format('%s -> %s', x.what, r)); END IF;
+  END LOOP;
+  IF pg_temp.snap() <> before THEN bad := concat_ws('; ', bad, format('tables changed (u19 %s, u20 %s)', pg_temp.member(c1, u19), pg_temp.member(c1, u20))); END IF;
+  IF bad IS NOT NULL THEN RAISE EXCEPTION 'FAIL R24b %', bad; END IF;
+  RAISE NOTICE 'PASS R24b a member sent a different role that is not valid: Invalid role, nothing written';
+
+  -- R24c u21 has two rows holding different roles (legacy lr, Default User). Sent lr, which only one row holds: that is
+  --      not "the same role on every row", so lr is validated and refused; nothing written
+  before := pg_temp.snap();
+  r := pg_temp.utm(jsonb_build_object('nMasterid', u0, 'nCaseid', c1, 'nUserid', u21, 'nTeamid', tr1, 'nRoleid', lr));
+  IF r IS DISTINCT FROM invalid_role OR pg_temp.snap() <> before THEN
+    RAISE EXCEPTION 'FAIL R24c two rows (lr, Default User) sent lr: reply %, rows %, UserPermission % (expected Invalid role, nothing written)',
+      r, pg_temp.member_set(c1, u21), pg_temp.up_all(c1, u21);
+  END IF;
+  RAISE NOTICE 'PASS R24c a member with two rows holding different roles sent the invalid role of one row: Invalid role, nothing written';
+
+  -- R24d a member re-sent a VALID current role (Case Admin u1; R16b did the same with a custom role): moved, role and
+  --      UserPermission rows untouched, as before
+  keep := pg_temp.up_rows(c1, u1); others := pg_temp.case_md5(c1, ARRAY[u1]);
+  bad := NULL;
+  FOR x IN SELECT * FROM (VALUES (1, tr1), (2, tc1)) v(n, team) LOOP
+    r := pg_temp.utm(jsonb_build_object('nMasterid', u0, 'nCaseid', c1, 'nUserid', u1, 'nTeamid', x.team, 'nRoleid', ca));
+    IF r IS DISTINCT FROM success OR pg_temp.member(c1, u1) IS DISTINCT FROM jsonb_build_array(jsonb_build_object('t', x.team, 'r', ca))
+       OR pg_temp.up_rows(c1, u1) <> keep THEN
+      bad := concat_ws('; ', bad, format('move %s: reply %s, TeamRelation %s, UserPermission %s', x.n, r, pg_temp.member(c1, u1), pg_temp.up_all(c1, u1)));
+    END IF;
+  END LOOP;
+  IF pg_temp.case_md5(c1, ARRAY[u1]) <> others THEN bad := concat_ws('; ', bad, 'another member changed'); END IF;
+  IF bad IS NOT NULL THEN RAISE EXCEPTION 'FAIL R24d %', bad; END IF;
+  RAISE NOTICE 'PASS R24d a member re-sent a valid current role (Case Admin): moved and back, role and UserPermission rows untouched';
+
+  -- R25 (F2) c2 has never been seeded (it holds RolePermission rows of its custom role oc2 only). From here on, the first
+  --     role-level write in c2 seeds it (that is the point of R25a); nothing after R25 needs c2 unseeded.
+  IF EXISTS (SELECT 1 FROM public."RolePermission" rp JOIN public."RoleMaster" m ON m."nRoleid" = rp."nRoleid"
+              WHERE rp."nCaseid" = c2 AND m."nSrno" IS NOT NULL) OR pg_temp.rp(c2, oc2) IS DISTINCT FROM ARRAY[5, 8, 15] THEN
+    RAISE EXCEPTION 'FAIL R25 setup: c2 must hold RolePermission rows of its custom role only';
+  END IF;
+
+  -- R25b (run first, while c2 is still unseeded) et_pm_update_modules refused with Role not found writes nothing at all,
+  --      not even the seeding of c2
+  before := pg_temp.snap();
+  bad := NULL;
+  FOR x IN SELECT * FROM (VALUES ('role of c1', jc), ('removed role', rm1), ('legacy role', lr), ('unknown id', nobody)) v(what, role)
+                 CROSS JOIN (VALUES (false), (true)) b(val) LOOP
+    rows := pg_temp.updatemodule(jsonb_build_object('nMasterid', u0, 'nCaseid', c2, 'nRoleid', x.role, 'nPMid', 10, 'bValue', x.val));
+    IF rows IS DISTINCT FROM role_not_found THEN bad := concat_ws('; ', bad, format('%s bValue %s -> %s', x.what, x.val, rows)); END IF;
+  END LOOP;
+  IF pg_temp.snap() <> before OR EXISTS (SELECT 1 FROM public."RolePermission" rp JOIN public."RoleMaster" m ON m."nRoleid" = rp."nRoleid"
+                                          WHERE rp."nCaseid" = c2 AND m."nSrno" IS NOT NULL) THEN
+    bad := concat_ws('; ', bad, format('tables changed (c2 RolePermission rows: %s)', (SELECT count(*) FROM public."RolePermission" WHERE "nCaseid" = c2)));
+  END IF;
+  IF bad IS NOT NULL THEN RAISE EXCEPTION 'FAIL R25b %', bad; END IF;
+  RAISE NOTICE 'PASS R25b et_pm_update_modules refused (Role not found) in a never-seeded case writes nothing, no seeding either';
+
+  -- R25a never-seeded c2: et_pm_update_modules denies ED (10) to Default User (role branch). The case is first seeded
+  --      for ALL default roles: Default User 5, 8, 10, 15; Witness its 14 (not "no denial"); Case Admin, Expert Witness
+  --      and Presenter their defaults; the custom role's rows, the Witness holder's UserPermission and the other cases
+  --      untouched; the Default User holders get 10 as before. Then new members of c2 get those denials: a Witness through
+  --      teamsetup (witness team, no r) and through user_team_management, a Default User through user_team_management.
+  keep := pg_temp.up_rows(c2, u6);
+  SELECT md5(COALESCE(string_agg(q::text, '|' ORDER BY q."nRPid"), '')) INTO rp_out FROM public."RolePermission" q WHERE q."nCaseid" IS DISTINCT FROM c2;
+  bad := NULL;
+  rows := pg_temp.updatemodule(jsonb_build_object('nMasterid', u0, 'nCaseid', c2, 'nRoleid', du, 'nPMid', 10, 'bValue', false));
+  IF rows IS DISTINCT FROM updated THEN bad := concat_ws('; ', bad, format('reply %s', rows)); END IF;
+  IF pg_temp.rp(c2, ca) IS DISTINCT FROM ARRAY[5, 15] OR pg_temp.rp(c2, du) IS DISTINCT FROM ARRAY[5, 8, 10, 15]
+     OR pg_temp.rp(c2, wi) IS DISTINCT FROM witness_set OR pg_temp.rp(c2, ew) IS DISTINCT FROM witness_set
+     OR pg_temp.rp(c2, pr) IS DISTINCT FROM ARRAY[8, 15] THEN
+    bad := concat_ws('; ', bad, format('c2 RolePermission: Case Admin %s, Default User %s, Witness %s, Expert Witness %s, Presenter %s (expected {5,15}, {5,8,10,15}, the 14, the 14, {8,15})',
+      pg_temp.rp(c2, ca), pg_temp.rp(c2, du), pg_temp.rp(c2, wi), pg_temp.rp(c2, ew), pg_temp.rp(c2, pr)));
+  END IF;
+  IF pg_temp.denials(c2, du) IS DISTINCT FROM ARRAY[5, 8, 10, 15] OR pg_temp.denials(c2, wi) IS DISTINCT FROM witness_set THEN
+    bad := concat_ws('; ', bad, format('et_role_denials in c2: Default User %s, Witness %s', pg_temp.denials(c2, du), pg_temp.denials(c2, wi)));
+  END IF;
+  IF pg_temp.rp(c2, oc2) IS DISTINCT FROM ARRAY[5, 8, 15] OR pg_temp.up_rows(c2, u6) <> keep
+     OR pg_temp.up_all(c2, u14) IS DISTINCT FROM ARRAY[5, 8, 10, 15] THEN
+    bad := concat_ws('; ', bad, format('custom role rows %s, Witness holder u6 %s, Default User holder u14 %s', pg_temp.rp(c2, oc2), pg_temp.up_all(c2, u6), pg_temp.up_all(c2, u14)));
+  END IF;
+  IF (SELECT md5(COALESCE(string_agg(q::text, '|' ORDER BY q."nRPid"), '')) FROM public."RolePermission" q WHERE q."nCaseid" IS DISTINCT FROM c2) <> rp_out THEN
+    bad := concat_ws('; ', bad, 'RolePermission of another case changed');
+  END IF;
+  IF bad IS NOT NULL THEN RAISE EXCEPTION 'FAIL R25a deny ED to Default User in never-seeded c2: %', bad; END IF;
+  others := pg_temp.case_md5(c2);
+  r := pg_temp.teamsetup(c2, pg_temp.jusers(c2, jsonb_build_object(u22, jsonb_build_object('t', tw2))));
+  IF pg_temp.member(c2, u22) IS DISTINCT FROM jsonb_build_array(jsonb_build_object('t', tw2, 'r', wi)) OR pg_temp.up_all(c2, u22) IS DISTINCT FROM witness_set THEN
+    bad := concat_ws('; ', bad, format('teamsetup new Witness u22: TeamRelation %s UserPermission %s', pg_temp.member(c2, u22), pg_temp.up_all(c2, u22)));
+  END IF;
+  r := pg_temp.utm(jsonb_build_object('nMasterid', u0, 'nCaseid', c2, 'nUserid', u23, 'nTeamid', tw2, 'nRoleid', wi));
+  IF r IS DISTINCT FROM success OR pg_temp.member(c2, u23) IS DISTINCT FROM jsonb_build_array(jsonb_build_object('t', tw2, 'r', wi))
+     OR pg_temp.up_all(c2, u23) IS DISTINCT FROM witness_set THEN
+    bad := concat_ws('; ', bad, format('utm new Witness u23: reply %s TeamRelation %s UserPermission %s', r, pg_temp.member(c2, u23), pg_temp.up_all(c2, u23)));
+  END IF;
+  r := pg_temp.utm(jsonb_build_object('nMasterid', u0, 'nCaseid', c2, 'nUserid', u24, 'nTeamid', tc2));
+  IF r IS DISTINCT FROM success OR pg_temp.member(c2, u24) IS DISTINCT FROM jsonb_build_array(jsonb_build_object('t', tc2, 'r', du))
+     OR pg_temp.up_all(c2, u24) IS DISTINCT FROM ARRAY[5, 8, 10, 15] THEN
+    bad := concat_ws('; ', bad, format('utm new Default User u24: reply %s TeamRelation %s UserPermission %s', r, pg_temp.member(c2, u24), pg_temp.up_all(c2, u24)));
+  END IF;
+  IF pg_temp.case_md5(c2, ARRAY[u22, u23, u24]) <> others THEN bad := concat_ws('; ', bad, 'an existing member of c2 changed'); END IF;
+  IF bad IS NOT NULL THEN RAISE EXCEPTION 'FAIL R25a new members after the seeding: %', bad; END IF;
+  RAISE NOTICE 'PASS R25a update_modules in a never-seeded case seeds all default roles first: Default User 5,8,10,15, Witness 14; new Witness (teamsetup, utm) and Default User members get them';
+
+  -- R26 (F3) test gaps
+  -- R26a teamsetup, a NEW user on the witness team (cFlag W) of c1 with r = c1's custom role jc: gets jc and its
+  --      denials, not Witness (r comes before the witness-team default)
+  jc_c1 := pg_temp.denials(c1, jc);
+  IF jc_c1 IS DISTINCT FROM ARRAY[5, 10] OR (SELECT "cFlag" FROM public."TeamMaster" WHERE "nTeamid" = tw1) IS DISTINCT FROM 'W' THEN
+    RAISE EXCEPTION 'FAIL R26a setup: jc in c1 %, team flag %', jc_c1, (SELECT "cFlag" FROM public."TeamMaster" WHERE "nTeamid" = tw1);
+  END IF;
+  others := pg_temp.case_md5(c1); other_case := pg_temp.case_md5(c2);
+  r := pg_temp.teamsetup(c1, pg_temp.jusers(c1, jsonb_build_object(u25, jsonb_build_object('t', tw1, 'r', jc))));
+  IF r IS DISTINCT FROM ts_reply OR pg_temp.member(c1, u25) IS DISTINCT FROM jsonb_build_array(jsonb_build_object('t', tw1, 'r', jc))
+     OR pg_temp.up_all(c1, u25) IS DISTINCT FROM jc_c1
+     OR pg_temp.case_md5(c1, ARRAY[u25]) <> others OR pg_temp.case_md5(c2) <> other_case THEN
+    RAISE EXCEPTION 'FAIL R26a teamsetup new user on the witness team with r = jc: reply %, TeamRelation %, UserPermission % (expected role %, %)',
+      r, pg_temp.member(c1, u25), pg_temp.up_all(c1, u25), jc, jc_c1;
+  END IF;
+  RAISE NOTICE 'PASS R26a teamsetup, new user on the witness team with a valid custom r: gets r and its denials 5,10, not Witness';
+
+  -- R26b et_user_team_management adds a NEW member with a custom nRoleid: role stored, UserPermission = its c1 denials
+  others := pg_temp.case_md5(c1);
+  r := pg_temp.utm(jsonb_build_object('nMasterid', u0, 'nCaseid', c1, 'nUserid', u26, 'nTeamid', tc1, 'nRoleid', jc));
+  IF r IS DISTINCT FROM success OR pg_temp.member(c1, u26) IS DISTINCT FROM jsonb_build_array(jsonb_build_object('t', tc1, 'r', jc))
+     OR pg_temp.up_all(c1, u26) IS DISTINCT FROM jc_c1 OR pg_temp.case_md5(c1, ARRAY[u26]) <> others THEN
+    RAISE EXCEPTION 'FAIL R26b utm new member with jc: reply %, TeamRelation %, UserPermission % (expected %)', r, pg_temp.member(c1, u26), pg_temp.up_all(c1, u26), jc_c1;
+  END IF;
+  RAISE NOTICE 'PASS R26b utm, new member with a custom nRoleid: role stored, UserPermission = its case denials 5,10';
+
+  -- R26c a member whose role is NULL (left by the old body called without nRoleid) is given Default User: role stored,
+  --      UserPermission REPLACED by Default User's c1 denials (pins the current behaviour: NULL -> a role is a change)
+  INSERT INTO public."TeamRelation" ("nCaseid", "nTeamid", "nUserid", "nRoleid") VALUES (c1, tc1, u27, NULL);
+  INSERT INTO public."UserPermission" ("nPMid", "cType", "nCaseid", "nUserid", "dCreateDt")
+    SELECT m, 'U', c1, u27, now() FROM unnest(ARRAY[1, 16]) m;
+  IF pg_temp.denials(c1, du) IS DISTINCT FROM du_c1 THEN RAISE EXCEPTION 'FAIL R26c setup: Default User in c1 %', pg_temp.denials(c1, du); END IF;
+  others := pg_temp.case_md5(c1, ARRAY[u27]);
+  r := pg_temp.utm(jsonb_build_object('nMasterid', u0, 'nCaseid', c1, 'nUserid', u27, 'nTeamid', tr1, 'nRoleid', du));
+  IF r IS DISTINCT FROM success OR pg_temp.member(c1, u27) IS DISTINCT FROM jsonb_build_array(jsonb_build_object('t', tr1, 'r', du))
+     OR pg_temp.up_all(c1, u27) IS DISTINCT FROM du_c1 OR pg_temp.case_md5(c1, ARRAY[u27]) <> others THEN
+    RAISE EXCEPTION 'FAIL R26c NULL-role member given Default User: reply %, TeamRelation %, UserPermission % (expected %)', r, pg_temp.member(c1, u27), pg_temp.up_all(c1, u27), du_c1;
+  END IF;
+  RAISE NOTICE 'PASS R26c a member with a NULL role given Default User: role stored, UserPermission replaced by 5,8,10,15';
 END $test$;
 
 -- U1 the up script loaded a second time changes no row and no body, and keeps working
@@ -706,7 +902,7 @@ DO $$ BEGIN
   IF pg_temp.snap() <> (SELECT s FROM t_mid) THEN RAISE EXCEPTION 'FAIL D1 the rollback changed a row'; END IF;
   IF to_regclass('public."CaseRole"') IS NULL OR to_regprocedure('public.et_role_valid_for_case(uuid, uuid)') IS NULL
      OR to_regprocedure('public.et_role_base(uuid)') IS NULL OR to_regprocedure('public.et_role_denials(uuid, uuid)') IS NULL
-     OR to_regprocedure('public.et_case_rolebuilder(json, refcursor)') IS NULL THEN
+     OR to_regprocedure('public.et_case_rolebuilder(json, refcursor)') IS NULL OR to_regprocedure('public.et_case_seed_default_roles(uuid)') IS NULL THEN
     RAISE EXCEPTION 'FAIL D1 the rollback removed an object of migration A';
   END IF;
   RAISE NOTICE 'PASS D1 rollback: no row changed; CaseRole and the migration A functions kept';

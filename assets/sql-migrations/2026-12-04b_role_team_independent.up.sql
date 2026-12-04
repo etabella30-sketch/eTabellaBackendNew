@@ -8,8 +8,8 @@
 -- of their role IN THE CASE (et_role_denials), so a custom role, or a default role whose permissions were changed for
 -- the case, also applies to later joiners.
 --
--- Needs 2026-12-04_case_roles.up.sql (CaseRole, et_role_valid_for_case, et_role_base, et_role_denials) applied first;
--- this script refuses to run without those functions.
+-- Needs 2026-12-04_case_roles.up.sql (CaseRole, et_role_valid_for_case, et_role_base, et_role_denials,
+-- et_case_seed_default_roles) applied first; this script refuses to run without those functions.
 --
 -- What (all CREATE OR REPLACE FUNCTION, same names, parameter names and return types)
 -- ----
@@ -20,11 +20,16 @@
 --       else Default User (so callers that send no r get what they got before); UserPermission from
 --       et_role_denials(case, role) instead of PermissionDefault. The custom roles given as r are locked FOR SHARE
 --       first, so a concurrent remove cannot leave a holder of a removed role.
+--       A malformed r aborts the whole teamsetup call, as a malformed u or t always did.
 --       Unchanged: removal of the users missing from jUsers (with their UserPermission rows of the case), the reply.
 --   et_user_team_management     team branch:
 --       nRoleid absent (or the zero uuid) = keep: a member keeps their role (each TeamRelation row its own); a new member
 --       gets Default User. (Before: the role was set to NULL.)
---       A given nRoleid is locked FOR SHARE (a custom role), then must pass et_role_valid_for_case, else the reply is
+--       nRoleid equal to the role on EVERY TeamRelation row of a member in the case = keep as well (fix round 1): coreapi
+--       re-sends the member's current role on every team move, and that role may no longer be valid in the case (a
+--       legacy role, an inactive or removed custom role). No lock, no check, no UserPermission write; the team moves.
+--       Any other given nRoleid (a new member; a member holding another role, NULL included, or different roles on two
+--       rows) is locked FOR SHARE (a custom role), then must pass et_role_valid_for_case, else the reply is
 --       { msg -1, value 'Invalid role' } and nothing is written.
 --       The role changes: the user's UserPermission rows of the case are replaced by et_role_denials(case, new role).
 --       (Before: by the PermissionDefault rows of the new role, so a custom role gave no denial at all.) The role does
@@ -40,13 +45,18 @@
 --       case, a removed or an unknown role) is refused with one row { msg -1, value 'Role not found' } and nothing is
 --       written. Everything else is unchanged: et_pm_role_modules without nRoleid lists every module as allowed, and
 --       the user branch of et_pm_update_modules is the same.
+--       et_pm_update_modules role branch, for a valid role (fix round 1): et_case_seed_default_roles(case) (migration A)
+--       runs before any write, so the first edit of a role in a never-seeded case seeds ALL five default roles from
+--       PermissionDefault first, instead of leaving the case "seeded" for the edited role only.
 --
 -- Rows
 -- ----
 -- This script deletes and changes no row: it only replaces functions. At run time the functions write what they wrote
 -- before, except: et_admin_case_teamsetup no longer changes the role of a user already in the case;
 -- et_user_team_management replaces a user's UserPermission rows of the case only when their role changes, and writes
--- nothing for an invalid role; et_pm_update_modules writes nothing for a role that is not valid in the case.
+-- nothing for an invalid role; et_pm_update_modules writes nothing for a role that is not valid in the case, and for a
+-- valid role in a case that holds no RolePermission row of a default role it first inserts the five default roles'
+-- PermissionDefault denials (et_case_seed_default_roles, insert-only).
 --
 -- Safety
 -- ------
@@ -65,8 +75,8 @@ DO $$ BEGIN
     RAISE EXCEPTION 'Wrong database for the role / team migration';
   END IF;
   IF to_regprocedure('public.et_role_valid_for_case(uuid, uuid)') IS NULL OR to_regprocedure('public.et_role_base(uuid)') IS NULL
-     OR to_regprocedure('public.et_role_denials(uuid, uuid)') IS NULL THEN
-    RAISE EXCEPTION 'Apply 2026-12-04_case_roles.up.sql first: et_role_valid_for_case, et_role_base or et_role_denials is missing';
+     OR to_regprocedure('public.et_role_denials(uuid, uuid)') IS NULL OR to_regprocedure('public.et_case_seed_default_roles(uuid)') IS NULL THEN
+    RAISE EXCEPTION 'Apply 2026-12-04_case_roles.up.sql first: et_role_valid_for_case, et_role_base, et_role_denials or et_case_seed_default_roles is missing';
   END IF;
 END $$;
 
@@ -202,7 +212,8 @@ select * From "RoleMaster"
 END;
 $function$;
 
--- Replaced (previous body: sp-audit/sp/public/et_user_team_management.sql): team branch: no nRoleid = keep (Default User for a new member); a given nRoleid must be
+-- Replaced (previous body: sp-audit/sp/public/et_user_team_management.sql): team branch: no nRoleid = keep (Default User for a new member); the role
+-- every row of a member already holds = keep too; any other nRoleid must be
 -- valid in the case, else Invalid role; UserPermission is replaced from et_role_denials only when the role changes;
 -- a new member is seeded from et_role_denials. The NULL-team branch is unchanged.
 CREATE OR REPLACE FUNCTION public.et_user_team_management(parameter json, ref refcursor)
@@ -279,6 +290,14 @@ if(nTeamid IS NOT NULL and nTeamid !='00000000-0000-0000-0000-000000000000') the
 	--   in this case (a default role or an active custom role of the case), else 'Invalid role' and nothing is written.
 	--   The check is a separate statement after the lock, so it reads the row as the remove left it.
 	bMember := exists (select 1 from "TeamRelation" where "nCaseid" = nCaseid and "nUserid" = nUserid);
+	-- Fix round 1: coreapi re-sends the member's CURRENT role on every team move, and that role may no longer be valid in
+	-- the case (a legacy role, an inactive or removed custom role). A member whose rows ALL hold the role sent is treated
+	-- exactly like nRoleid absent = keep: no lock, no check, no UserPermission write. A member whose rows hold another
+	-- role (NULL included), or different roles, and a new member are checked as below.
+	if(nRoleid IS NOT NULL and bMember
+	   and not exists (select 1 from "TeamRelation" where "nCaseid" = nCaseid and "nUserid" = nUserid and "nRoleid" IS DISTINCT FROM nRoleid)) then
+		nRoleid := NULL;
+	end if;
 	if(nRoleid IS NOT NULL) then
 		perform 1 from "RoleMaster" where "nRoleid" = nRoleid and "nSrno" IS NULL for share;
 		if not public.et_role_valid_for_case(nRoleid, nCaseid) then
@@ -665,7 +684,7 @@ END;
 $function$;
 
 -- Replaced (previous body: sp-audit/sp/public/et_pm_update_modules.sql): role branch: an nRoleid that is not valid in the case: { msg -1, value Role not found },
--- nothing written. The user branch is unchanged.
+-- nothing written; a valid one first seeds a never-seeded case for all default roles. The user branch is unchanged.
 CREATE OR REPLACE FUNCTION public.et_pm_update_modules(parameter json, ref1 refcursor)
  RETURNS SETOF refcursor
  LANGUAGE plpgsql
@@ -698,6 +717,11 @@ if(nRoleid IS NOT NULL) then
 		RETURN NEXT ref1;
 		RETURN;
 	end if;
+
+	-- 2026-12-04 case roles (fix round 1): a never-seeded case is first seeded for ALL five default roles
+	-- (et_case_seed_default_roles, migration A), so this edit cannot leave it "seeded" for the edited role only (the
+	-- other default roles would then have no denial at all).
+	perform public.et_case_seed_default_roles(nCaseid);
 
 	if(bValue) then
 		delete from "RolePermission" where "nCaseid" = nCaseid and "nRoleid" = nRoleid and "nPMid" = nPMid;		

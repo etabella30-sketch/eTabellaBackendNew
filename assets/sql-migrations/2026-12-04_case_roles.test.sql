@@ -11,8 +11,9 @@
 --     default denials (spec section 2). It loads the CURRENT bodies of et_rolelist, et_pm_rolepermission and
 --     et_pm_reset_permission from sp-audit, so the up script replaces real functions (same names, parameter names and
 --     return types) and the rollback can be compared with them. Then it loads the up script, runs R01-R11 (and the
---     extra checks marked with a letter), loads the up script a second time (U1), and runs the rollback twice: first
---     without etabella.drop_case_roles (D1, must be refused, ERROR lines expected), then with it (D2).
+--     extra checks marked with a letter) and R30a-R30e (fix round 1: a case is seeded for all default roles at once),
+--     loads the up script a second time (U1), and runs the rollback twice: first without etabella.drop_case_roles (D1,
+--     must be refused, ERROR lines expected), then with it (D2).
 --   * Nothing is rolled back: leave the scratch database behind or throw it away.
 -- Needs psql (\set, \ir, \echo) and PostgreSQL 13 or later.
 -- Run:
@@ -225,6 +226,15 @@ CREATE FUNCTION pg_temp.snap() RETURNS text LANGUAGE sql AS $$
     COALESCE((SELECT string_agg(t::text, '|' ORDER BY t."nRPid") FROM public."RolePermission" t), '') || '#' ||
     COALESCE((SELECT string_agg(t::text, '|' ORDER BY t."nUPid") FROM public."UserPermission" t), '') || '#' ||
     COALESCE((SELECT string_agg(t::text, '|' ORDER BY t."nTRid") FROM public."TeamRelation" t), '')) $$;
+-- RolePermission rows of the DEFAULT roles in a case as 'role:module', every row (a duplicate shows).
+CREATE FUNCTION pg_temp.default_rows(p_case uuid) RETURNS text LANGUAGE sql AS $$
+  SELECT COALESCE(string_agg(x."nRoleid"::text || ':' || x."nPMid", ',' ORDER BY x."nRoleid", x."nPMid"), '')
+    FROM public."RolePermission" x JOIN public."RoleMaster" m ON m."nRoleid" = x."nRoleid"
+   WHERE x."nCaseid" = p_case AND m."nSrno" IS NOT NULL $$;
+-- Every RolePermission row of a case (or, with p_outside, of every OTHER case), as one hash.
+CREATE FUNCTION pg_temp.rp_md5(p_case uuid, p_outside boolean DEFAULT false) RETURNS text LANGUAGE sql AS $$
+  SELECT md5(COALESCE(string_agg(x::text, '|' ORDER BY x."nRPid"), '')) FROM public."RolePermission" x
+   WHERE CASE WHEN p_outside THEN x."nCaseid" IS DISTINCT FROM p_case ELSE x."nCaseid" = p_case END $$;
 
 DO $test$
 DECLARE
@@ -243,6 +253,10 @@ DECLARE
   a1 jsonb; a3 jsonb; r jsonb; rows jsonb; out jsonb; x jsonb; before text; ids text[]; expected text[]; keep int[]; keep2 int[];
   bad text; wp_now int[]; rp_wp int[]; rp_du int[];
   jc uuid; c3jc uuid; c3pl uuid; c3long uuid; jc2 uuid; sc uuid; op uuid; opc uuid; jcn uuid; wp uuid;
+  -- R30 (fix round 1)
+  c4 uuid := '20000000-0000-4000-8000-000000000004'; c5 uuid := '20000000-0000-4000-8000-000000000005';
+  c6 uuid := '20000000-0000-4000-8000-000000000006';
+  pd_text text; h text; n_rows int; cr5 uuid;
 BEGIN
   defaults := ARRAY[ca, du, wi, ew, pr]::text[];
   a1 := jsonb_build_object('nMasterid', u4, 'nCaseid', c1);
@@ -639,6 +653,99 @@ BEGIN
     RAISE EXCEPTION 'FAIL R11 a default role or PermissionDefault changed';
   END IF;
   RAISE NOTICE 'PASS R11 the 5 default RoleMaster rows and the % PermissionDefault rows are unchanged', (SELECT pd_n FROM t_before);
+
+  -- R30 (fix round 1, F2) seeding is all-or-nothing. A case counts as seeded once it holds a RolePermission row of a
+  --     DEFAULT role (et_role_denials). Before, the first role-level write in a never-seeded case (a reset or an edit of
+  --     ONE default role) made the case "seeded" for that role only, and every other default role then read as "no
+  --     denial" for new members and user resets. Now the first role-level write first seeds ALL five default roles from
+  --     PermissionDefault (et_case_seed_default_roles). c4, c5 and c6 are new cases, so c2 stays a never-seeded case
+  --     for the checks above. A read or a member change never seeds (R09d (c) above: a user reset in c2).
+  SELECT string_agg(pd."nRoleid"::text || ':' || pd."nPMid", ',' ORDER BY pd."nRoleid", pd."nPMid") INTO pd_text
+    FROM public."PermissionDefault" pd JOIN public."RoleMaster" m ON m."nRoleid" = pd."nRoleid"
+   WHERE m."nSrno" IS NOT NULL AND pd."bStatus" = false;
+  IF (SELECT count(*) FROM public."PermissionDefault" pd JOIN public."RoleMaster" m ON m."nRoleid" = pd."nRoleid"
+       WHERE m."nSrno" IS NOT NULL AND pd."bStatus" = false) <> 35 THEN
+    RAISE EXCEPTION 'FAIL R30 setup: the five default roles do not have 35 PermissionDefault denials';
+  END IF;
+  INSERT INTO public."CaseMaster" ("nCaseid", "cCasename") VALUES
+    (c4, 'c4 never seeded'), (c5, 'c5 only custom-role rows'), (c6, 'c6 never seeded, seeded twice');
+
+  -- R30a never-seeded c4: a reset of ONE default role (Witness, role branch) leaves c4 holding the PermissionDefault
+  --      denials of EVERY default role (cType R, 35 rows, nothing else): Default User there is 5, 8, 15 (not "no
+  --      denial"), Witness its 14; no other case changed
+  before := pg_temp.rp_md5(c4, true);
+  r := pg_temp.reset(jsonb_build_object('nMasterid', u4, 'nCaseid', c4, 'nRoleid', wi, 'nUserid', NULL));
+  bad := NULL;
+  IF r IS DISTINCT FROM '{"msg": 1, "value": "Updated"}'::jsonb THEN bad := concat_ws('; ', bad, format('reply %s', r)); END IF;
+  IF pg_temp.default_rows(c4) IS DISTINCT FROM pd_text OR (SELECT count(*) FROM public."RolePermission" WHERE "nCaseid" = c4) <> 35 THEN
+    bad := concat_ws('; ', bad, format('c4 RolePermission (%s rows): Case Admin %s, Default User %s, Witness %s, Expert Witness %s, Presenter %s (expected each role''s PermissionDefault denials, 35 rows)',
+      (SELECT count(*) FROM public."RolePermission" WHERE "nCaseid" = c4), pg_temp.rp(c4, ca), pg_temp.rp(c4, du), pg_temp.rp(c4, wi), pg_temp.rp(c4, ew), pg_temp.rp(c4, pr)));
+  END IF;
+  IF EXISTS (SELECT 1 FROM public."RolePermission" WHERE "nCaseid" = c4 AND "cType" IS DISTINCT FROM 'R') THEN
+    bad := concat_ws('; ', bad, format('%s c4 rows are not cType R', (SELECT count(*) FROM public."RolePermission" WHERE "nCaseid" = c4 AND "cType" IS DISTINCT FROM 'R')));
+  END IF;
+  IF pg_temp.denials(c4, du) IS DISTINCT FROM ARRAY[5, 8, 15] OR pg_temp.denials(c4, wi) IS DISTINCT FROM witness_set
+     OR pg_temp.denials(c4, pr) IS DISTINCT FROM ARRAY[8, 15] THEN
+    bad := concat_ws('; ', bad, format('et_role_denials in c4: Default User %s (expected {5,8,15}), Witness %s, Presenter %s',
+      pg_temp.denials(c4, du), pg_temp.denials(c4, wi), pg_temp.denials(c4, pr)));
+  END IF;
+  IF pg_temp.rp_md5(c4, true) <> before THEN bad := concat_ws('; ', bad, 'RolePermission of another case changed'); END IF;
+  IF bad IS NOT NULL THEN RAISE EXCEPTION 'FAIL R30a reset of Witness in never-seeded c4: %', bad; END IF;
+  RAISE NOTICE 'PASS R30a reset of one default role in a never-seeded case seeds all five default roles first (35 rows, cType R): Default User 5,8,15, Witness 14';
+
+  -- R30b a seeded case whose rows were edited (c1: Default User 5,10,15 since R09d; Witness Plus edited) and the cases
+  --      seeded in the fixture or by R30a: et_case_seed_default_roles changes nothing at all
+  IF pg_temp.rp(c1, du) IS DISTINCT FROM ARRAY[5, 10, 15] THEN RAISE EXCEPTION 'FAIL R30b setup: c1 Default User rows %', pg_temp.rp(c1, du); END IF;
+  before := pg_temp.snap();
+  PERFORM public.et_case_seed_default_roles(c1);
+  PERFORM public.et_case_seed_default_roles(c3);
+  PERFORM public.et_case_seed_default_roles(c4);
+  IF pg_temp.snap() <> before THEN RAISE EXCEPTION 'FAIL R30b the helper changed a seeded case (c1 Default User now %)', pg_temp.rp(c1, du); END IF;
+  RAISE NOTICE 'PASS R30b et_case_seed_default_roles on seeded cases (c1 with edited rows, c3, c4): no row changed';
+
+  -- R30c never-seeded c6: the helper seeds it once; a second call adds nothing (same rows, no duplicate)
+  PERFORM public.et_case_seed_default_roles(c6);
+  h := pg_temp.rp_md5(c6);
+  n_rows := (SELECT count(*) FROM public."RolePermission" WHERE "nCaseid" = c6);
+  PERFORM public.et_case_seed_default_roles(c6);
+  IF pg_temp.default_rows(c6) IS DISTINCT FROM pd_text OR n_rows <> 35 OR pg_temp.rp_md5(c6) <> h
+     OR (SELECT count(*) FROM public."RolePermission" WHERE "nCaseid" = c6) <> 35 THEN
+    RAISE EXCEPTION 'FAIL R30c c6 after one call: % rows; after two: % rows (expected 35 both times, the same rows)',
+      n_rows, (SELECT count(*) FROM public."RolePermission" WHERE "nCaseid" = c6);
+  END IF;
+  RAISE NOTICE 'PASS R30c the helper called twice on a never-seeded case: 35 rows, the same rows, no duplicate';
+
+  -- R30d c5 holds RolePermission rows of a CUSTOM role only (et_case_rolebuilder 'N' does not seed a case, and needs
+  --      not: its rows are a custom role's, which never count as seeding): still unseeded, Default User reads the global
+  --      defaults; the helper then seeds the five default roles and leaves the custom role's rows alone
+  cr5 := pg_temp.ok('R30d', jsonb_build_object('nMasterid', u4, 'nCaseid', c5, 'permission', 'N', 'cRole', 'C5 Counsel', 'nCopyRoleid', du), 'Created');
+  IF pg_temp.rp(c5, cr5) IS DISTINCT FROM ARRAY[5, 8, 15] OR pg_temp.default_rows(c5) <> ''
+     OR pg_temp.denials(c5, du) IS DISTINCT FROM ARRAY[5, 8, 15] OR pg_temp.denials(c5, wi) IS DISTINCT FROM witness_set THEN
+    RAISE EXCEPTION 'FAIL R30d setup: custom role rows %, default-role rows "%", Default User %, Witness %',
+      pg_temp.rp(c5, cr5), pg_temp.default_rows(c5), pg_temp.denials(c5, du), pg_temp.denials(c5, wi);
+  END IF;
+  PERFORM public.et_case_seed_default_roles(c5);
+  IF pg_temp.default_rows(c5) IS DISTINCT FROM pd_text OR pg_temp.rp(c5, cr5) IS DISTINCT FROM ARRAY[5, 8, 15]
+     OR (SELECT count(*) FROM public."RolePermission" WHERE "nCaseid" = c5) <> 38
+     OR pg_temp.denials(c5, du) IS DISTINCT FROM ARRAY[5, 8, 15] OR pg_temp.denials(c5, cr5) IS DISTINCT FROM ARRAY[5, 8, 15] THEN
+    RAISE EXCEPTION 'FAIL R30d c5 after the helper: % rows, Default User rows %, custom role rows %',
+      (SELECT count(*) FROM public."RolePermission" WHERE "nCaseid" = c5), pg_temp.rp(c5, du), pg_temp.rp(c5, cr5);
+  END IF;
+  RAISE NOTICE 'PASS R30d a case with custom-role rows only is unseeded (rolebuilder N does not seed it); the helper seeds the 5 defaults and keeps the custom rows';
+
+  -- R30e a NULL case, or an id that is not a case: no row, no error
+  before := pg_temp.snap();
+  bad := NULL;
+  BEGIN
+    PERFORM public.et_case_seed_default_roles(NULL);
+    PERFORM public.et_case_seed_default_roles(nobody);
+  EXCEPTION WHEN OTHERS THEN
+    bad := SQLERRM;
+  END;
+  IF bad IS NOT NULL OR pg_temp.snap() <> before OR EXISTS (SELECT 1 FROM public."RolePermission" WHERE "nCaseid" IS NULL OR "nCaseid" = nobody) THEN
+    RAISE EXCEPTION 'FAIL R30e NULL / unknown case: error %, rows written %', bad, pg_temp.snap() <> before;
+  END IF;
+  RAISE NOTICE 'PASS R30e the helper with a NULL case or an unknown case id: no row, no error';
 END $test$;
 
 -- U1 the up script loaded a second time changes no row and keeps working
@@ -663,7 +770,7 @@ DO $$ BEGIN
   IF to_regclass('public."CaseRole"') IS NULL OR (SELECT count(*) FROM public."CaseRole") <> (SELECT cr_n FROM t_mid) THEN
     RAISE EXCEPTION 'FAIL D1 CaseRole was dropped without the confirmation';
   END IF;
-  IF to_regprocedure('public.et_case_rolebuilder(json, refcursor)') IS NULL
+  IF to_regprocedure('public.et_case_rolebuilder(json, refcursor)') IS NULL OR to_regprocedure('public.et_case_seed_default_roles(uuid)') IS NULL
      OR (SELECT md5(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) FROM pg_proc p WHERE p.oid = 'public.et_rolelist(json, refcursor)'::regprocedure)
         = (SELECT h FROM t_old_bodies WHERE fn = 'et_rolelist') THEN
     RAISE EXCEPTION 'FAIL D1 the refused rollback changed a function';
@@ -671,7 +778,7 @@ DO $$ BEGIN
   RAISE NOTICE 'PASS D1 rollback refused without etabella.drop_case_roles: CaseRole and the new functions kept';
 END $$;
 
--- D2 the rollback with the confirmation: the three old bodies are back, the four new functions and CaseRole are gone,
+-- D2 the rollback with the confirmation: the three old bodies are back, the five new functions and CaseRole are gone,
 --    no other row is touched
 SELECT set_config('etabella.drop_case_roles', 'yes', false) AS drop_case_roles;
 \ir 2026-12-04_case_roles.down.sql
@@ -687,13 +794,14 @@ BEGIN
     RAISE EXCEPTION 'FAIL D2 an extra overload exists';
   END IF;
   IF to_regprocedure('public.et_role_valid_for_case(uuid, uuid)') IS NOT NULL OR to_regprocedure('public.et_role_base(uuid)') IS NOT NULL
-     OR to_regprocedure('public.et_role_denials(uuid, uuid)') IS NOT NULL OR to_regprocedure('public.et_case_rolebuilder(json, refcursor)') IS NOT NULL THEN
+     OR to_regprocedure('public.et_role_denials(uuid, uuid)') IS NOT NULL OR to_regprocedure('public.et_case_rolebuilder(json, refcursor)') IS NOT NULL
+     OR to_regprocedure('public.et_case_seed_default_roles(uuid)') IS NOT NULL THEN
     RAISE EXCEPTION 'FAIL D2 a new function is left';
   END IF;
   IF to_regclass('public."CaseRole"') IS NOT NULL THEN RAISE EXCEPTION 'FAIL D2 CaseRole is left'; END IF;
   IF (SELECT count(*) FROM public."RoleMaster") <> (SELECT rm_n FROM t_mid) OR (SELECT count(*) FROM public."RolePermission") <> (SELECT rp_n FROM t_mid) THEN
     RAISE EXCEPTION 'FAIL D2 the rollback changed RoleMaster or RolePermission rows';
   END IF;
-  RAISE NOTICE 'PASS D2 rollback: et_rolelist, et_pm_rolepermission, et_pm_reset_permission are the sp-audit bodies again; 4 functions and CaseRole gone; RoleMaster/RolePermission rows kept';
+  RAISE NOTICE 'PASS D2 rollback: et_rolelist, et_pm_rolepermission, et_pm_reset_permission are the sp-audit bodies again; 5 functions and CaseRole gone; RoleMaster/RolePermission rows kept';
 END $$;
 \echo ALL CASE ROLE CHECKS PASSED

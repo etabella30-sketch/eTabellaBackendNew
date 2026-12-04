@@ -11,7 +11,10 @@
 -- What it does
 --   1. Restores et_rolelist, et_pm_rolepermission and et_pm_reset_permission to their previous bodies, copied verbatim
 --      (LF line ends, as committed) from sp-audit/sp/public/<name>.sql.
---   2. Drops the four new functions: et_case_rolebuilder, et_role_denials, et_role_base, et_role_valid_for_case.
+--   2. Drops the five new functions: et_case_seed_default_roles (after the restored et_pm_reset_permission no longer
+--      calls it; 2026-12-04b, whose et_pm_update_modules also calls it, must be rolled back first), et_case_rolebuilder,
+--      et_role_denials, et_role_base, et_role_valid_for_case. The RolePermission rows et_case_seed_default_roles
+--      inserted stay (they are what case creation seeds; see "What it does NOT do").
 --   3. Drops table public."CaseRole" (and with it its index).
 -- What it does NOT do
 --   * It deletes and changes no row of RoleMaster, RolePermission, UserPermission or TeamRelation. The RoleMaster rows of
@@ -191,6 +194,7 @@ RETURN NEXT ref1;
 END;
 $function$;
 
+DROP FUNCTION IF EXISTS public.et_case_seed_default_roles(uuid);
 DROP FUNCTION IF EXISTS public.et_case_rolebuilder(json, refcursor);
 DROP FUNCTION IF EXISTS public.et_role_denials(uuid, uuid);
 DROP FUNCTION IF EXISTS public.et_role_base(uuid);

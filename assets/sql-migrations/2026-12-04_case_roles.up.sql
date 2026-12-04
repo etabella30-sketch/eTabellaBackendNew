@@ -18,6 +18,15 @@
 --       default role: its RolePermission rows in the case when the case was seeded (the case holds a RolePermission
 --                     row of a DEFAULT role), else its PermissionDefault rows with bStatus = false. Rows of a custom
 --                     role do not count as seeding: they must not open up the default roles of an unseeded case.
+--   * public.et_case_seed_default_roles(case) (fix round 1): seeding is all-or-nothing. When the case holds no
+--     RolePermission row of a default role, it inserts the PermissionDefault denials of the five default roles, as case
+--     creation does (et_admin_insertupdate_case: same columns, cType 'R'); otherwise, and for a NULL or unknown case, it
+--     does nothing. Every role-level write calls it first (et_pm_reset_permission role branch here,
+--     et_pm_update_modules role branch in 2026-12-04b), so editing or resetting ONE default role of a never-seeded case
+--     can no longer make the case "seeded" for that role only and leave the other default roles with no denial at all.
+--     It changes no answer of et_role_denials (an unseeded case already reads PermissionDefault). Reads, team setup and
+--     member changes never call it; et_case_rolebuilder 'N' does not either (it writes rows of a custom role only,
+--     which never count as seeding).
 --   * public.et_case_rolebuilder(json, refcursor): 'N' create (a copy of an existing role of the case), 'E' rename,
 --     'D' remove (cRStatus 'D'; refused while any TeamRelation row of the case holds the role). One row back:
 --     { msg, value, nRoleid, nUsers }. Refusals: Name required, Name too long, Name already used, Copy source not found,
@@ -30,9 +39,10 @@
 --       et_pm_rolepermission  lists the defaults plus the case's active custom roles (not every RoleMaster row); the
 --                             caller's role is looked up in THIS case; ref1 gains bCustom, nBaseRoleid, nUsers.
 --       et_pm_reset_permission  role branch: a role not valid in the case (et_role_valid_for_case) is refused with
---                             { msg -1, value 'Role not found' } and nothing written; otherwise the defaults come from
---                             et_role_base(nRoleid). User branch: the user's denials come from et_role_denials(case,
---                             the user's role in the case) instead of the role's PermissionDefault rows.
+--                             { msg -1, value 'Role not found' } and nothing written; otherwise the case is first seeded
+--                             (et_case_seed_default_roles), then the defaults come from et_role_base(nRoleid). User
+--                             branch: the user's denials come from et_role_denials(case, the user's role in the case)
+--                             instead of the role's PermissionDefault rows.
 --     Both lists are ordered: nSrno (defaults first), then cRole.
 --
 -- Rows
@@ -46,13 +56,15 @@
 --   * et_pm_reset_permission deletes and re-inserts RolePermission / UserPermission rows as it does today; what changes
 --     is where the denials come from (role branch: the base role's defaults; user branch: et_role_denials of the user's
 --     role in the case), and a role that is not valid in the case is refused before anything is written.
+--   * et_case_seed_default_roles only inserts: the PermissionDefault denials of the five default roles into
+--     RolePermission of a case that holds no RolePermission row of a default role. It never deletes or changes a row.
 --
 -- Safety
 -- ------
 --   * One transaction; the same database guard as the 2026-11 migrations: etabella_tech_uuid only, unless the session
 --     setting etabella.expected_database names another database (the scratch test sets it).
 --   * Test: 2026-12-04_case_roles.test.sql (new, empty etabella_scratch_roles_* database only).
---   * Rollback: 2026-12-04_case_roles.down.sql (restores the three previous bodies, drops the four new functions and
+--   * Rollback: 2026-12-04_case_roles.down.sql (restores the three previous bodies, drops the five new functions and
 --     the CaseRole table: DESTRUCTIVE once custom roles exist, see that file).
 -- Run (after reading it, with the owner's approval of this exact operation):
 --   psql ... -d etabella_tech_uuid -v ON_ERROR_STOP=1 -f 2026-12-04_case_roles.up.sql
@@ -103,6 +115,28 @@ RETURNS TABLE("nPMid" int) LANGUAGE sql STABLE AS $fn$
      AND NOT EXISTS (SELECT 1 FROM public."RolePermission" s JOIN public."RoleMaster" m ON m."nRoleid" = s."nRoleid"
                       WHERE s."nCaseid" = p_case AND m."nSrno" IS NOT NULL);
 $fn$;
+
+-- Seeds a case for ALL five default roles at once (see the header). Insert-only. NULL or unknown case: nothing.
+-- Concurrency: takes the per-case advisory lock of et_case_rolebuilder (same key), then checks in a separate statement,
+-- which sees the rows of a seed that committed while this one waited, so two first writes in one case seed it once.
+CREATE OR REPLACE FUNCTION public.et_case_seed_default_roles(p_case uuid)
+RETURNS void LANGUAGE plpgsql AS $fn$
+BEGIN
+  IF p_case IS NULL OR NOT EXISTS (SELECT 1 FROM public."CaseMaster" c WHERE c."nCaseid" = p_case) THEN
+    RETURN;
+  END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended('et_case_rolebuilder:' || p_case::text, 0));
+  IF EXISTS (SELECT 1 FROM public."RolePermission" s JOIN public."RoleMaster" m ON m."nRoleid" = s."nRoleid"
+              WHERE s."nCaseid" = p_case AND m."nSrno" IS NOT NULL) THEN
+    RETURN;
+  END IF;
+  -- The rows case creation seeds (et_admin_insertupdate_case): same columns, values and cType.
+  INSERT INTO public."RolePermission" ("nPMid", "cType", "nCaseid", "nRoleid", "dModifydt")
+  SELECT pd."nPMid", 'R', p_case, r."nRoleid", now()
+    FROM public."RoleMaster" r
+    JOIN public."PermissionDefault" pd ON pd."nRoleid" = r."nRoleid"
+   WHERE pd."bStatus" = false AND r."nSrno" IS NOT NULL;
+END $fn$;
 
 -- Create ('N'), rename ('E') or remove ('D') a custom role of a case. One row back: { msg, value, nRoleid, nUsers }.
 CREATE OR REPLACE FUNCTION public.et_case_rolebuilder(parameter json, ref refcursor)
@@ -298,8 +332,9 @@ RETURN NEXT ref2;
 END;
 $function$;
 
--- Replaced: role branch refuses a role not valid in the case, then reads the defaults of et_role_base(nRoleid); user
--- branch seeds from et_role_denials (previous body: sp-audit/sp/public/et_pm_reset_permission.sql).
+-- Replaced: role branch refuses a role not valid in the case, seeds a never-seeded case for all default roles, then
+-- reads the defaults of et_role_base(nRoleid); user branch seeds from et_role_denials (previous body:
+-- sp-audit/sp/public/et_pm_reset_permission.sql).
 CREATE OR REPLACE FUNCTION public.et_pm_reset_permission(parameter json, ref1 refcursor)
  RETURNS SETOF refcursor
  LANGUAGE plpgsql
@@ -337,6 +372,10 @@ if(nRoleid IS NOT NULL) then
 		RETURN NEXT ref1;
 		RETURN;
 	end if;
+
+	-- 2026-12-04 case roles (fix round 1): a never-seeded case is first seeded for ALL five default roles, so this reset
+	-- cannot leave it "seeded" for one role only (the other default roles would then have no denial at all).
+	perform public.et_case_seed_default_roles(nCaseid);
 
 	-- 2026-12-04 case roles: the defaults of the role's base role. A custom role has no PermissionDefault rows; for a
 	-- default role the base is the role itself, so the five defaults reset exactly as before.
