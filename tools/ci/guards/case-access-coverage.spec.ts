@@ -28,8 +28,8 @@ import { UploadModule } from 'apps/upload/src/upload.module';
  *   direct    the route reads a request key naming a case (nCaseid / jCaseids) in its body or query, and the app
  *             runs CaseAccessInterceptor (JWT apps), which refuses an ended caller
  *   resolved  the same, for another CASE_REF_KEYS key (nBundledetailid, nSesid, nExportid ...): the interceptor's gate
- *             looks the case up; or, in the three apps that do not run the interceptor (download, export, upload),
- *             the handler (or a service it calls: EXPLICIT_CHECKS) runs one of the case-limit helpers
+ *             looks the case up; or, in the helper apps (HELPER_APPS), the handler runs one of the case-limit helpers;
+ *             or, in any app, a service the handler calls runs one (EXPLICIT_CHECKS: its file must contain the call)
  *   none      listed in NO_CASE below, or exempt by the interceptor itself (CASE_ACCESS_EXEMPT_PATHS): no case
  *   uncovered everything else. An uncovered route is NOT checked by the limit. Each is a known gap the owner decides on.
  *
@@ -79,12 +79,18 @@ const LIMIT_HELPERS = [
  * still contain the call, so a removed check fails here. { app: { route: [file, text] } }.
  */
 const CHUNKS_SERVICE = 'apps/upload/src/services/chunks-upload/chunks-upload.service.ts';
+const CASEACTIVITY_SERVICE = 'apps/coreapi/src/services/caseactivity/caseactivity.service.ts';
 const EXPLICIT_CHECKS: Record<string, Record<string, [string, string]>> = {
   upload: {
     'GET /upload/status': [CHUNKS_SERVICE, 'assertUploadWithinLimit(this.gate'],
     'POST /upload/complete-upload': [CHUNKS_SERVICE, 'assertUploadWithinLimit(this.gate'],
     'GET /realtime-upload/status': [CHUNKS_SERVICE, 'assertUploadWithinLimit(this.gate'],
     'POST /realtime-upload/complete-upload': [CHUNKS_SERVICE, 'assertUploadWithinLimit(this.gate'],
+  },
+  // The interceptor cannot read this route's case (it is inside cPath, a file path): downloadFile works it out and
+  // runs the helper itself.
+  coreapi: {
+    'GET /caseactivity/download': [CASEACTIVITY_SERVICE, 'assertCaseAccessLimit(this.gate'],
   },
 };
 
@@ -152,12 +158,12 @@ function noCase(app: string, route: string): boolean {
 
 function classifyRoute(app: string, route: string, controller: Function, handler: string): Coverage {
   const [, routePath] = route.split(' ');
-  // 1. an explicit helper in the handler (or in the service it hands to)
+  // 1. an explicit helper in the handler, or in the service it hands to (EXPLICIT_CHECKS, in any app)
   if (HELPER_APPS.has(app)) {
     const source = String((controller.prototype as any)[handler]);
     if (LIMIT_HELPERS.some(name => new RegExp(name.startsWith('assert') && !name.includes('(') ? `\\b${name}\\b` : name).test(source))) return 'resolved';
-    if (EXPLICIT_CHECKS[app]?.[route]) return 'resolved';
   }
+  if (EXPLICIT_CHECKS[app]?.[route]) return 'resolved';
   // 2. the interceptor (JWT callers: sign-in middleware stamps etCaller)
   if (INTERCEPTED.has(app)) {
     if (isCaseAccessExempt(routePath)) return 'none';
@@ -258,6 +264,14 @@ describe('case access coverage: committed classification', () => {
       for (const [route, [file, text]] of Object.entries(rows)) {
         expect(computed[app]?.[route]).toBeDefined();
         expect(fs.readFileSync(path.join(REPO, file), 'utf8')).toContain(text);
+      }
+    }
+  });
+
+  it('every explicit check is credited: its route is classed resolved, in whichever app it is', () => {
+    for (const [app, rows] of Object.entries(EXPLICIT_CHECKS)) {
+      for (const route of Object.keys(rows)) {
+        expect({ app, route, kind: computed[app]?.[route] }).toEqual({ app, route, kind: 'resolved' });
       }
     }
   });

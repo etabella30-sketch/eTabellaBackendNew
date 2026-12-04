@@ -57,7 +57,7 @@
     "GET /caseactivity/attention-documents": "uncovered",
     "GET /caseactivity/attention-summary": "uncovered",
     "GET /caseactivity/downlaodscan_paginate": "direct",
-    "GET /caseactivity/download": "uncovered",
+    "GET /caseactivity/download": "resolved",
     "GET /caseactivity/getBundledata": "direct",
     "GET /caseactivity/getBundlesizes": "direct",
     "GET /caseactivity/getConnections": "direct",
