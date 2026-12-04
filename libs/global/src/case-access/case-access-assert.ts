@@ -1,4 +1,4 @@
-import { createParamDecorator, ExecutionContext, Logger, ServiceUnavailableException } from '@nestjs/common';
+import { createParamDecorator, ExecutionContext, Logger } from '@nestjs/common';
 import type { DbService } from '../db/pg/db.service';
 import type { CaseAccessGateService, CaseAccessVerdict } from './case-access-gate';
 import { caseAccessException, isCaseAccessEnforced } from './case-access.interceptor';
@@ -34,7 +34,7 @@ export async function assertCaseAccessLimit(
     if (isAdmin === undefined && await lookupIsAdmin(db, userId)) return;
     verdict = await gate.check({ userId, isAdmin: false }, sources);
   } catch (error) {
-    if (error instanceof ServiceUnavailableException) throw error;
+    // Any failure, a 503 included (one from elsewhere may carry another body), leaves as the fixed 503 below.
     logger.warn(`case access check failed: ${(error as Error)?.message ?? 'error'}`);
     verdict = { kind: 'unavailable' };
   }

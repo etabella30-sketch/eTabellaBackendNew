@@ -88,6 +88,20 @@ describe('assertCaseAccessLimit', () => {
       expect(err.getResponse()).toEqual(down);
     }
   });
+
+  it('a 503 thrown with another body by the gate or the admin look-up leaves only with the fixed body (task 14 H4)', async () => {
+    const down = { message: 'Access check unavailable.', cCode: 'check_unavailable' };
+    const foreign = () => new ServiceUnavailableException({ message: 'pool exhausted at db-7:5432', cCode: 'other', detail: 'x' });
+    const cases: Array<[string, any, any]> = [
+      ['gate, foreign body', { check: jest.fn(async () => { throw foreign(); }) }, adminDb(false)],
+      ['gate, default body', { check: jest.fn(async () => { throw new ServiceUnavailableException(); }) }, adminDb(false)],
+      ['admin look-up, foreign body', gateAnswering({ kind: 'pass' }), { rowQuery: jest.fn(async () => { throw foreign(); }) }],
+    ];
+    for (const [name, gate, db] of cases) {
+      const err: any = await assertCaseAccessLimit(gate, db, U, [{ nCaseid: C }], on).catch(e => e);
+      expect({ name, is503: err instanceof ServiceUnavailableException, body: err?.getResponse?.() }).toEqual({ name, is503: true, body: down });
+    }
+  });
 });
 
 describe('admin answer from the request', () => {
