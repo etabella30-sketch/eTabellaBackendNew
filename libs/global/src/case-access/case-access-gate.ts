@@ -21,13 +21,19 @@ export interface CaseAccessGateDeps {
 
 /** How long one person+case answer is trusted. */
 export const CASE_ACCESS_STATE_CACHE_MS = 60_000;
+/**
+ * How long an "ended" answer is trusted. Short on purpose: only the process that saves a limit change forgets its own
+ * cached answer, so every other process (realtime-server, download ...) sees a cleared limit within this time.
+ */
+export const CASE_ACCESS_ENDED_TTL_MS = 5_000;
 /** How long a child id -> case answer is trusted. */
 export const CASE_ACCESS_CHILD_CACHE_MS = 600_000;
 export const CASE_ACCESS_CACHE_MAX = 10_000;
 /** Distinct case references one request may carry; more is refused as unavailable, with no query. */
 export const CASE_ACCESS_MAX_REFS = 200;
 
-interface Entry<T> { value: T; atMs: number }
+/** One cached answer: stored at atMs, trusted for its own ttlMs. */
+interface Entry<T> { value: T; atMs: number; ttlMs: number }
 interface CaseState { bMember: boolean; bEnded: boolean }
 type ChildKind = Exclude<CaseRef['kind'], 'case'>;
 type Row = Readonly<Record<string, unknown>>;
@@ -86,17 +92,24 @@ function fresh(now: number, atMs: number, ttl: number): boolean {
   return age >= 0 && age < ttl;
 }
 
+/** The entry, when it is still within its own TTL; undefined otherwise. Every read goes through here. */
+function freshEntry<T>(map: Map<string, Entry<T>>, key: string, now: number): Entry<T> | undefined {
+  const hit = map.get(key);
+  return hit && fresh(now, hit.atMs, hit.ttlMs) ? hit : undefined;
+}
+
 /**
- * Stores one answer. Map order is insertion order, oldest first. At the cap, expired entries are dropped from the
- * front up to the first fresh one, then the oldest entry goes if the map is still full: each entry is dropped at most
- * once, so an insert never walks the fresh entries (no full scan). An expired entry left behind a fresh one (a clock
- * stepped back) is never served: every read checks freshness.
+ * Stores one answer, trusted for `ttl`. Map order is insertion order, oldest first. At the cap, expired entries (each
+ * by its own TTL) are dropped from the front up to the first fresh one, then the oldest entry goes if the map is still
+ * full: each entry is dropped at most once, so an insert never walks the fresh entries (no full scan). An expired
+ * entry left behind a fresh one (a clock stepped back, or a short "ended" answer behind a longer pass) is never
+ * served: every read checks freshness by the entry's own TTL.
  */
 function remember<T>(map: Map<string, Entry<T>>, key: string, value: T, now: number, ttl: number): void {
   map.delete(key); // re-insert so insertion order follows age
   if (map.size >= CASE_ACCESS_CACHE_MAX) {
     for (const [k, v] of map) {
-      if (fresh(now, v.atMs, ttl)) break;
+      if (fresh(now, v.atMs, v.ttlMs)) break;
       map.delete(k);
     }
     if (map.size >= CASE_ACCESS_CACHE_MAX) {
@@ -104,7 +117,7 @@ function remember<T>(map: Map<string, Entry<T>>, key: string, value: T, now: num
       if (!oldest.done) map.delete(oldest.value);
     }
   }
-  map.set(key, { value, atMs: now });
+  map.set(key, { value, atMs: now, ttlMs: ttl });
 }
 
 export class CaseAccessGate {
@@ -183,8 +196,8 @@ export class CaseAccessGate {
     for (const ref of refs) {
       if (ref.kind === 'case') continue;
       const key = `${ref.kind}:${ref.id}`;
-      const hit = this.childCache.get(key);
-      if (hit && fresh(now, hit.atMs, CASE_ACCESS_CHILD_CACHE_MS)) {
+      const hit = freshEntry(this.childCache, key, now);
+      if (hit) {
         out.set(key, hit.value);
         continue;
       }
@@ -208,24 +221,27 @@ export class CaseAccessGate {
   /**
    * The person's state in each case, keyed by case id. The uncached cases are asked in one query, as one bound array.
    * A case whose batch failed or answered oddly has no entry (unavailable), and nothing from that batch is cached.
-   * Only a member's answer (pass or ended) is cached: a not-a-member answer is asked again next time, so case ids
-   * anyone can make up never push real answers out of the cache.
+   * Only a member's answer is cached, a pass for CASE_ACCESS_STATE_CACHE_MS and an ended one for
+   * CASE_ACCESS_ENDED_TTL_MS: a not-a-member answer is asked again next time, so case ids anyone can make up never
+   * push real answers out of the cache.
    */
   private async statesOf(userId: string, cases: readonly string[]): Promise<Map<string, CaseState>> {
     const out = new Map<string, CaseState>();
     const now = this.deps.now();
     const missing: string[] = [];
     for (const nCaseid of cases) {
-      const hit = this.stateCache.get(`${userId}:${nCaseid}`);
-      if (hit && fresh(now, hit.atMs, CASE_ACCESS_STATE_CACHE_MS)) out.set(nCaseid, hit.value);
+      const hit = freshEntry(this.stateCache, `${userId}:${nCaseid}`, now);
+      if (hit) out.set(nCaseid, hit.value);
       else missing.push(nCaseid);
     }
     if (missing.length === 0) return out;
     const found = readStateRows(await this.deps.query(CASE_ACCESS_STATE_BATCH_SQL, [userId, missing]), missing);
     if (found === null) return out;
     missing.forEach((nCaseid, i) => {
-      out.set(nCaseid, found[i]);
-      if (found[i].bMember) remember(this.stateCache, `${userId}:${nCaseid}`, found[i], now, CASE_ACCESS_STATE_CACHE_MS);
+      const state = found[i];
+      out.set(nCaseid, state);
+      if (!state.bMember) return;
+      remember(this.stateCache, `${userId}:${nCaseid}`, state, now, state.bEnded ? CASE_ACCESS_ENDED_TTL_MS : CASE_ACCESS_STATE_CACHE_MS);
     });
     return out;
   }

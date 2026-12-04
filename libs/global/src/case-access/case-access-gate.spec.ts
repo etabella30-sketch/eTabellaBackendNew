@@ -1,5 +1,5 @@
 import { CASE_ACCESS_STATE_BATCH_SQL, CASE_OF_REFS_SQL } from '@app/permissions';
-import { CaseAccessGate, CASE_ACCESS_CACHE_MAX } from './case-access-gate';
+import { CaseAccessGate, CASE_ACCESS_CACHE_MAX, CASE_ACCESS_ENDED_TTL_MS, CASE_ACCESS_STATE_CACHE_MS } from './case-access-gate';
 
 const U = '10000000-0000-4000-8000-000000000001';
 const C1 = '20000000-0000-4000-8000-000000000001';
@@ -233,6 +233,91 @@ describe('CaseAccessGate', () => {
       expect(stateCalls(m.calls)).toBe(before + 1); // the oldest inserted is the one that went
       await m.gate.check(user, [{ nCaseid: uuid(5_000) }]);
       expect(stateCalls(m.calls)).toBe(before + 2); // expired: asked again, never served
+    });
+  });
+
+  describe('an ended answer is kept 5 s, a pass 60 s (task 14 H1: a cleared limit is seen by every process within 5 s)', () => {
+    const ENDED = { bMember: true, bEnded: true };
+    const asked = (m: ReturnType<typeof make>, id: string) =>
+      m.calls.filter(c => c.sql === CASE_ACCESS_STATE_BATCH_SQL && (c.params[1] as string[]).includes(id)).length;
+
+    it('the two TTLs are exported: ended 5 000 ms, pass 60 000 ms', () => {
+      expect(CASE_ACCESS_ENDED_TTL_MS).toBe(5_000);
+      expect(CASE_ACCESS_STATE_CACHE_MS).toBe(60_000);
+    });
+
+    it('an ended answer: 4 999 ms served from the cache with no query, 5 000 ms asked again', async () => {
+      const m = make({ [C1]: ENDED });
+      expect(await m.gate.check(user, [{ nCaseid: C1 }])).toEqual({ kind: 'ended', nCaseid: C1 });
+      m.advance(4_999);
+      expect(await m.gate.check(user, [{ nCaseid: C1 }])).toEqual({ kind: 'ended', nCaseid: C1 });
+      expect(stateCalls(m.calls)).toBe(1);
+      m.advance(1);
+      expect(await m.gate.check(user, [{ nCaseid: C1 }])).toEqual({ kind: 'ended', nCaseid: C1 });
+      expect(stateCalls(m.calls)).toBe(2);
+    });
+
+    it('a pass cached beside an ended answer keeps its 60 000 ms: 59 999 hit, 60 000 asked again', async () => {
+      const m = make({ [C1]: ENDED }); // C2: member, not ended
+      expect(await m.gate.check(user, [{ jCaseids: [C1, C2] }])).toEqual({ kind: 'ended', nCaseid: C1 });
+      m.advance(5_000);
+      expect(await m.gate.check(user, [{ nCaseid: C1 }])).toEqual({ kind: 'ended', nCaseid: C1 });
+      expect(await m.gate.check(user, [{ nCaseid: C2 }])).toEqual({ kind: 'pass' });
+      expect([asked(m, C1), asked(m, C2)]).toEqual([2, 1]);
+      m.advance(54_999); // C2 is 59 999 ms old
+      expect(await m.gate.check(user, [{ nCaseid: C2 }])).toEqual({ kind: 'pass' });
+      expect(asked(m, C2)).toBe(1);
+      m.advance(1);
+      expect(await m.gate.check(user, [{ nCaseid: C2 }])).toEqual({ kind: 'pass' });
+      expect(asked(m, C2)).toBe(2);
+    });
+
+    it('a cleared limit: after 5 000 ms the re-query says pass, and that pass is kept the full 60 000 ms', async () => {
+      const m = make({ [C1]: ENDED });
+      expect(await m.gate.check(user, [{ nCaseid: C1 }])).toEqual({ kind: 'ended', nCaseid: C1 });
+      m.state[C1] = { bMember: true, bEnded: false }; // the admin clears the limit; this process is not told
+      m.advance(5_000);
+      expect(await m.gate.check(user, [{ nCaseid: C1 }])).toEqual({ kind: 'pass' });
+      expect(stateCalls(m.calls)).toBe(2);
+      m.advance(59_999);
+      expect(await m.gate.check(user, [{ nCaseid: C1 }])).toEqual({ kind: 'pass' });
+      expect(stateCalls(m.calls)).toBe(2);
+      m.advance(1);
+      expect(await m.gate.check(user, [{ nCaseid: C1 }])).toEqual({ kind: 'pass' });
+      expect(stateCalls(m.calls)).toBe(3);
+    });
+
+    it('at the cap, expired ended answers at the front are trimmed by their own TTL (map size drops)', async () => {
+      const m = make({ [C1]: ENDED, [C2]: ENDED });
+      await m.gate.check(user, [{ nCaseid: C1 }]);
+      await m.gate.check(user, [{ nCaseid: C2 }]);
+      for (let i = 2; i < CASE_ACCESS_CACHE_MAX; i++) await m.gate.check(user, [{ nCaseid: uuid(i) }]);
+      expect(m.gate.size.state).toBe(CASE_ACCESS_CACHE_MAX);
+      m.advance(5_000); // C1 and C2 have expired, every pass is 5 s old
+      await m.gate.check(user, [{ nCaseid: uuid(CASE_ACCESS_CACHE_MAX) }]);
+      expect(m.gate.size.state).toBe(CASE_ACCESS_CACHE_MAX - 1); // both ended answers went, no pass was evicted
+      const before = stateCalls(m.calls);
+      await m.gate.check(user, [{ jCaseids: [uuid(2), uuid(3)] }]);
+      expect(stateCalls(m.calls)).toBe(before);
+    });
+
+    it('an expired ended answer the trim did not reach (behind a fresh pass) is never served', async () => {
+      const m = make({ [C1]: ENDED, [C2]: ENDED });
+      await m.gate.check(user, [{ nCaseid: uuid(0) }]); // a pass at the front: fresh for 60 s
+      await m.gate.check(user, [{ nCaseid: C1 }]);
+      await m.gate.check(user, [{ nCaseid: C2 }]);
+      for (let i = 3; i < CASE_ACCESS_CACHE_MAX; i++) await m.gate.check(user, [{ nCaseid: uuid(i) }]);
+      expect(m.gate.size.state).toBe(CASE_ACCESS_CACHE_MAX);
+      m.advance(5_000);
+      await m.gate.check(user, [{ nCaseid: uuid(CASE_ACCESS_CACHE_MAX) }]);
+      // The trim stopped at the fresh pass at the front, and only that oldest entry made room: both expired ended
+      // answers are still in the map.
+      expect(m.gate.size.state).toBe(CASE_ACCESS_CACHE_MAX);
+      m.state[C1] = { bMember: true, bEnded: false };
+      const before = stateCalls(m.calls);
+      expect(await m.gate.check(user, [{ nCaseid: C1 }])).toEqual({ kind: 'pass' });
+      expect(await m.gate.check(user, [{ nCaseid: C2 }])).toEqual({ kind: 'ended', nCaseid: C2 });
+      expect(stateCalls(m.calls)).toBe(before + 2);
     });
   });
 
