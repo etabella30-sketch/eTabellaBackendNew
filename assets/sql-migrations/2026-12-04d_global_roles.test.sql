@@ -13,11 +13,17 @@
 --     (2026-12-04c_permission_enforce) over their sp-audit bodies, as the release order requires, and makes a custom
 --     role with A's et_case_rolebuilder.
 --   * Then: G1a-G1i load the up script over a changed body of each of the nine functions it replaces, G2 with one of
---     them missing, G2n with one of its new functions already there with another body (all must be refused and change
---     nothing; ERROR lines expected). Then the up script (T01: it changes no row), the behaviour checks T02-T16, a second
---     load (U1), the rollbacks of A and B while this migration is applied (AB: refused), this rollback over a changed
---     body (G3a-G3j), with a function missing (G4, G4n), while another function still uses this migration (RO), without
---     the confirmation (D1), then for real (D2), B's rollback and up again (D2b), and the up script once more (D3).
+--     them missing, G2n with one of its new functions already there with another body, G2t with one of its tables
+--     already there while none of its functions is (all must be refused and change nothing; ERROR lines expected). P0
+--     records what the case side answers before the up script (et_rolelist, et_pm_rolepermission, each member's
+--     et_pm_get_user_permission, every effective setting). Then the up script (T01: it changes no row, and P0 answers
+--     the same, bGlobal aside), the behaviour checks T02-T23, a second load (U1), the rollbacks of A and B while this
+--     migration is applied (AB: refused), this rollback over a changed body (G3a-G3j), with a function missing (G4,
+--     G4n), while another function still uses this migration (RO), without the confirmation (D1), then for real (D2),
+--     B's rollback and up again (D2b), and the up script once more (D3).
+--   * T23 needs the dblink extension (CREATE EXTENSION IF NOT EXISTS dblink in the scratch database): a second session
+--     on the SAME scratch database (127.0.0.1:25433, user postgres) holds the global key while this one calls the
+--     functions that must give up quickly.
 --   * Nothing is rolled back: leave the scratch database behind or throw it away.
 -- Needs psql (\set, \ir, \echo) and PostgreSQL 13 or later.
 -- Run:
@@ -275,6 +281,38 @@ BEGIN
 END $$;
 CREATE TEMP TABLE t_role (k text PRIMARY KEY, id uuid NOT NULL);
 CREATE FUNCTION pg_temp.r(p_k text) RETURNS uuid LANGUAGE sql AS $$ SELECT id FROM t_role WHERE k = p_k $$;
+-- The preview fields et_global_role_apply must be given back (what the screen showed): a preview row minus msg / value.
+-- tok0: a well-formed set for the calls whose expected answer comes before the comparison (Not allowed, Role not found).
+CREATE FUNCTION pg_temp.tok(p_preview jsonb) RETURNS jsonb LANGUAGE sql AS $$ SELECT p_preview - 'msg' - 'value' $$;
+CREATE FUNCTION pg_temp.tok0() RETURNS jsonb LANGUAGE sql AS $$
+  SELECT '{"nVersion": 0, "nCases": 0, "nPeople": 0, "nPeopleDisabled": 0}'::jsonb $$;
+-- The latest GlobalRoleLog id of a role (0 when none): the nVersion a preview must show.
+CREATE FUNCTION pg_temp.ver(p_role uuid) RETURNS bigint LANGUAGE plpgsql AS $$
+BEGIN RETURN (SELECT COALESCE(max(l."nLogid"), 0) FROM public."GlobalRoleLog" l WHERE l."nRoleid" = p_role); END $$;
+-- P0 / T01: what the case side answers, every row without its bGlobal key (only this migration adds it).
+CREATE FUNCTION pg_temp.strip(rows jsonb) RETURNS jsonb LANGUAGE sql AS $$
+  SELECT COALESCE(jsonb_agg(e - 'bGlobal' ORDER BY o), '[]'::jsonb) FROM jsonb_array_elements(rows) WITH ORDINALITY x(e, o) $$;
+CREATE FUNCTION pg_temp.parity() RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE
+  c1 uuid := '20000000-0000-4000-8000-000000000001'; c2 uuid := '20000000-0000-4000-8000-000000000002';
+  c3 uuid := '20000000-0000-4000-8000-000000000003';
+  out jsonb := '{}'::jsonb; b jsonb; x record;
+BEGIN
+  FOR b IN SELECT v FROM (VALUES (jsonb_build_object('nMasterid', pg_temp.u(0))), (jsonb_build_object('nMasterid', pg_temp.u(0), 'nCaseid', c1)),
+                                 (jsonb_build_object('nMasterid', pg_temp.u(0), 'nCaseid', c2)), (jsonb_build_object('nMasterid', pg_temp.u(0), 'nCaseid', c3)),
+                                 (jsonb_build_object('nMasterid', pg_temp.u(1), 'nCaseid', c1)), (jsonb_build_object('nMasterid', pg_temp.u(6), 'nCaseid', c1))) t(v) LOOP
+    out := out || jsonb_build_object('et_rolelist ' || b::text, pg_temp.strip(pg_temp.call('et_rolelist', b)));
+  END LOOP;
+  FOR b IN SELECT v FROM (VALUES (jsonb_build_object('nMasterid', pg_temp.u(0), 'nCaseid', c1)), (jsonb_build_object('nMasterid', pg_temp.u(0), 'nCaseid', c2)),
+                                 (jsonb_build_object('nMasterid', pg_temp.u(0), 'nCaseid', c3)), (jsonb_build_object('nMasterid', pg_temp.u(1), 'nCaseid', c1))) t(v) LOOP
+    out := out || jsonb_build_object('et_pm_rolepermission ' || b::text, pg_temp.strip(pg_temp.rolepermission(b)));
+  END LOOP;
+  FOR x IN SELECT DISTINCT tr."nUserid" AS u, tr."nCaseid" AS c FROM public."TeamRelation" tr ORDER BY 1, 2 LOOP
+    out := out || jsonb_build_object('et_pm_get_user_permission ' || x.u || ' ' || x.c,
+                                     pg_temp.call('et_pm_get_user_permission', jsonb_build_object('nMasterid', x.u, 'nCaseid', x.c)));
+  END LOOP;
+  RETURN out || jsonb_build_object('effective', pg_temp.eff_all());
+END $$;
 
 -- Setup: a custom role of c1 through migration A (jc "Junior Counsel", a copy of Case Admin: 5, 15), a removed one (rm1
 -- "Old Role"), and the members. c1: u1 Case Admin, u2 Witness, u3 Junior Counsel, u4 and u5 Default User. c2: u5 Default
@@ -313,7 +351,7 @@ BEGIN
 END $setup$;
 
 -- Guard helpers. The functions whose text the up and down scripts watch: R = the nine this migration replaces (A's eight,
--- B's et_admin_insertupdate_case), N = the ten it creates, O = the other functions of A/B/C, which it must never touch.
+-- B's et_admin_insertupdate_case), N = the twelve it creates, O = the other functions of A/B/C, which it must never touch.
 CREATE TEMP TABLE t_sigs (k text NOT NULL, n int NOT NULL, sig text NOT NULL);
 INSERT INTO t_sigs VALUES
   ('R', 1, 'public.et_rolelist(json, refcursor)'), ('R', 2, 'public.et_pm_rolepermission(json, refcursor, refcursor)'),
@@ -322,10 +360,11 @@ INSERT INTO t_sigs VALUES
   ('R', 7, 'public.et_case_seed_default_roles(uuid)'), ('R', 8, 'public.et_case_rolebuilder(json, refcursor)'),
   ('R', 9, 'public.et_admin_insertupdate_case(json, refcursor)'),
   ('N', 1, 'public.et_case_seeded(uuid)'), ('N', 2, 'public.et_role_template(uuid)'),
-  ('N', 3, 'public.et_global_denied_arg(jsonb)'), ('N', 4, 'public.et_global_role_changes(uuid)'),
-  ('N', 5, 'public.et_global_role_people(uuid)'), ('N', 6, 'public.et_global_rolelist(json, refcursor)'),
-  ('N', 7, 'public.et_global_rolebuilder(json, refcursor)'), ('N', 8, 'public.et_global_role_template(json, refcursor)'),
-  ('N', 9, 'public.et_global_role_apply_preview(json, refcursor)'), ('N', 10, 'public.et_global_role_apply(json, refcursor)'),
+  ('N', 3, 'public.et_global_denied_arg(jsonb)'), ('N', 4, 'public.et_global_roles_lock(boolean)'),
+  ('N', 5, 'public.et_seeded_cases()'), ('N', 6, 'public.et_global_role_changes(uuid[])'),
+  ('N', 7, 'public.et_global_role_plan(uuid)'), ('N', 8, 'public.et_global_rolelist(json, refcursor)'),
+  ('N', 9, 'public.et_global_rolebuilder(json, refcursor)'), ('N', 10, 'public.et_global_role_template(json, refcursor)'),
+  ('N', 11, 'public.et_global_role_apply_preview(json, refcursor)'), ('N', 12, 'public.et_global_role_apply(json, refcursor)'),
   ('O', 1, 'public.et_admin_case_teamsetup(json, refcursor)'), ('O', 2, 'public.et_user_team_management(json, refcursor)'),
   ('O', 3, 'public.et_pm_get_case_permission(json, refcursor)'), ('O', 4, 'public.et_admin_case_assignedusers(json, refcursor)'),
   ('O', 5, 'public.et_pm_role_modules(json, refcursor)'), ('O', 6, 'public.et_pm_update_modules(json, refcursor)'),
@@ -483,13 +522,36 @@ CALL pg_temp.mark('G2n');
 CALL pg_temp.same('G2n', 'up over a foreign et_global_rolelist: refused, the foreign body kept, nothing created or changed');
 DROP FUNCTION public.et_global_rolelist(json, refcursor);
 
--- T01 the up script itself changes no row (only new, empty tables and functions).
+-- G2t first run (no function of this migration exists) while one of its tables already exists (here an empty
+--    "CaseRoleSeed" of the same shape, as a half-done manual run or someone else's table would leave it). The up script
+--    must refuse instead of adopting the table, and change nothing. The stand-in (created here, empty) is dropped after.
+CREATE TABLE public."CaseRoleSeed" ("nCaseid" uuid PRIMARY KEY, "dSeedDt" timestamp NOT NULL DEFAULT now());
+CALL pg_temp.mark('G2t');
+\echo 'G2t: loading the up script while "CaseRoleSeed" exists and none of its functions does. It must be refused: the ERROR lines below are expected.'
+\set ON_ERROR_STOP off
+\ir 2026-12-04d_global_roles.up.sql
+\set ON_ERROR_STOP on
+\echo 'G2t: end of the expected ERROR lines.'
+CALL pg_temp.same('G2t', 'up on a first run with "CaseRoleSeed" already there: refused, no function created, nothing changed');
+DROP TABLE public."CaseRoleSeed";
+
+-- P0 what the case side answers before the up script (compared in T01).
+CREATE TEMP TABLE t_parity AS SELECT pg_temp.parity() AS p;
+
+-- T01 the up script itself changes no row (only new, empty tables and functions), and the case side answers exactly as
+--     before (every et_rolelist / et_pm_rolepermission row, each member's et_pm_get_user_permission, every effective
+--     setting), apart from the new bGlobal key.
 CREATE TEMP TABLE t_pre AS SELECT pg_temp.snap(false) AS s;
 \ir 2026-12-04d_global_roles.up.sql
 DO $$
-DECLARE bad text;
+DECLARE bad text; now_p jsonb := pg_temp.parity();
 BEGIN
   IF pg_temp.snap(false) <> (SELECT s FROM t_pre) THEN RAISE EXCEPTION 'FAIL T01 the up script changed a row'; END IF;
+  IF jsonb_typeof(now_p->'effective') <> 'object' OR (SELECT count(*) FROM jsonb_object_keys(now_p)) < 20 THEN
+    RAISE EXCEPTION 'FAIL T01 parity capture too small: %', now_p;
+  END IF;
+  SELECT string_agg(k, ', ') INTO bad FROM jsonb_each((SELECT p FROM t_parity)) x(k, v) WHERE v IS DISTINCT FROM now_p->k;
+  IF bad IS NOT NULL OR now_p IS DISTINCT FROM (SELECT p FROM t_parity) THEN RAISE EXCEPTION 'FAIL T01 the case side answers differently: %', bad; END IF;
   IF to_regclass('public."GlobalRole"') IS NULL OR to_regclass('public."CaseRoleSeed"') IS NULL OR to_regclass('public."GlobalRoleLog"') IS NULL THEN
     RAISE EXCEPTION 'FAIL T01 a table is missing';
   END IF;
@@ -498,7 +560,8 @@ BEGIN
   IF bad IS NOT NULL THEN RAISE EXCEPTION 'FAIL T01 missing: %', bad; END IF;
   SELECT string_agg(b.sig, ', ') INTO bad FROM t_ab_bodies b WHERE b.k = 'O' AND b.src IS DISTINCT FROM pg_temp.src(b.sig);
   IF bad IS NOT NULL THEN RAISE EXCEPTION 'FAIL T01 changed a function it must not touch: %', bad; END IF;
-  RAISE NOTICE 'PASS T01 up: no row changed; GlobalRole, CaseRoleSeed, GlobalRoleLog created empty; 9 replaced + 10 new functions; the other A/B/C functions untouched';
+  RAISE NOTICE 'PASS T01 up: no row changed; GlobalRole, CaseRoleSeed, GlobalRoleLog created empty; 9 replaced + 12 new functions; the other A/B/C functions untouched; the case side answers as before (% answers compared, bGlobal aside)',
+    (SELECT count(*) FROM jsonb_object_keys(now_p));
 END $$;
 
 DO $test$
@@ -557,7 +620,8 @@ BEGIN
   --     a GlobalRole row (base Default User, nCreateid = the actor), its template = one PermissionDefault row per module
   --     with Default User's denials 5, 8, 15; its rows in every SEEDED case (c1, c3) = the template; none in the
   --     never-seeded c2, which reads the template; valid in every case; no CaseRole row; no UserPermission row touched;
-  --     the action logged with the actor.
+  --     the seeded cases c1 and c3 (seeded by A's rule, not marked yet) are now marked in CaseRoleSeed, c2 is not; the
+  --     action logged with the actor.
   up_before := pg_temp.tmd5('UserPermission');
   rp_before := pg_temp.tmd5('RolePermission');
   r := pg_temp.ok('T03', 'et_global_rolebuilder', jsonb_build_object('nMasterid', u0, 'permission', 'N', 'cRole', '  Paralegal ', 'nCopyRoleid', du), 'Created');
@@ -584,12 +648,15 @@ BEGIN
      OR public.et_case_seeded(c2) OR NOT public.et_case_seeded(c1) THEN
     RAISE EXCEPTION 'FAIL T03 denials c2 % c1 %, valid, base %', pg_temp.denials(c2, g1), pg_temp.denials(c1, g1), public.et_role_base(g1);
   END IF;
-  IF pg_temp.tmd5('UserPermission') <> up_before OR pg_temp.nrows('CaseRoleSeed') <> 0 THEN RAISE EXCEPTION 'FAIL T03 UserPermission or CaseRoleSeed written'; END IF;
+  IF pg_temp.tmd5('UserPermission') <> up_before THEN RAISE EXCEPTION 'FAIL T03 UserPermission written'; END IF;
+  IF (SELECT array_agg(k."nCaseid" ORDER BY k."nCaseid") FROM public."CaseRoleSeed" k) IS DISTINCT FROM ARRAY[c1, c3] THEN
+    RAISE EXCEPTION 'FAIL T03 CaseRoleSeed %', (SELECT array_agg(k."nCaseid") FROM public."CaseRoleSeed" k);
+  END IF;
   IF (SELECT count(*) FROM public."GlobalRoleLog" l WHERE l."nRoleid" = g1 AND l."cAction" = 'N' AND l."nMasterid" = u0 AND l."dCreateDt" IS NOT NULL
          AND l."jDetail"->>'cRole' = 'Paralegal' AND l."jDetail"->'jDenied' = '[5, 8, 15]') <> 1 OR pg_temp.nrows('GlobalRoleLog') <> 1 THEN
     RAISE EXCEPTION 'FAIL T03 log %', (SELECT jsonb_agg(to_jsonb(l)) FROM public."GlobalRoleLog" l);
   END IF;
-  RAISE NOTICE 'PASS T03 created "Paralegal" from Default User: GlobalRole (base Default User), template 5,8,15 (16 rows), rows in seeded c1/c3 only, c2 reads the template, valid everywhere, logged';
+  RAISE NOTICE 'PASS T03 created "Paralegal" from Default User: GlobalRole (base Default User), template 5,8,15 (16 rows), rows in seeded c1/c3 only (now marked), c2 reads the template, valid everywhere, logged';
 
   -- T03b a template given with the create (jDenied, a JSON array; duplicates count once): "Trainee" from Witness with
   --      only 1, 2 denied; base Witness.
@@ -702,7 +769,7 @@ BEGIN
   PERFORM pg_temp.refused('T05 global copy case role', 'et_global_rolebuilder', a || jsonb_build_object('permission', 'N', 'cRole', 'Y', 'nCopyRoleid', cr3), 'Copy source not found');
   PERFORM pg_temp.refused('T05 template case role', 'et_global_role_template', a || jsonb_build_object('nRoleid', cr3, 'jDenied', '[1]'::jsonb), 'Role not found');
   PERFORM pg_temp.refused('T05 preview case role', 'et_global_role_apply_preview', a || jsonb_build_object('nRoleid', cr3), 'Role not found');
-  PERFORM pg_temp.refused('T05 apply case role', 'et_global_role_apply', a || jsonb_build_object('nRoleid', cr3), 'Role not found');
+  PERFORM pg_temp.refused('T05 apply case role', 'et_global_role_apply', a || jsonb_build_object('nRoleid', cr3) || pg_temp.tok0(), 'Role not found');
   IF EXISTS (SELECT 1 FROM public."GlobalRole" g JOIN public."CaseRole" cr ON cr."nRoleid" = g."nRoleid") THEN RAISE EXCEPTION 'FAIL T05 a role is both global and case-only'; END IF;
   RAISE NOTICE 'PASS T05 crossing refused both ways (case side: name clash, Default role cannot be changed; global side: Role not found / Copy source not found); a case role copied from a global role gets its base and its case denials';
 END $test$;
@@ -836,7 +903,7 @@ BEGIN
   IF pg_temp.tpl(g1) IS DISTINCT FROM ARRAY[1, 2, 3] OR (SELECT count(*) FROM public."PermissionDefault" WHERE "nRoleid" = g1) <> 16 THEN
     RAISE EXCEPTION 'FAIL T08 Paralegal template %', pg_temp.tpl(g1);
   END IF;
-  IF NOT public.et_case_seeded(c2) OR (SELECT array_agg("nCaseid") FROM public."CaseRoleSeed") IS DISTINCT FROM ARRAY[c2]
+  IF NOT public.et_case_seeded(c2) OR (SELECT array_agg("nCaseid" ORDER BY "nCaseid") FROM public."CaseRoleSeed") IS DISTINCT FROM ARRAY[c1, c2, c3]
      OR pg_temp.rp(c2, du) IS DISTINCT FROM ARRAY[5, 8, 15] OR pg_temp.rp(c2, g1) IS DISTINCT FROM ARRAY[5, 8, 15] OR pg_temp.rp(c2, g2) IS DISTINCT FROM ARRAY[1, 2]
      OR pg_temp.rp(c2, jc) <> '{}' THEN
     RAISE EXCEPTION 'FAIL T08 c2 not frozen with the old templates: du %, g1 %, g2 %', pg_temp.rp(c2, du), pg_temp.rp(c2, g1), pg_temp.rp(c2, g2);
@@ -973,10 +1040,14 @@ BEGIN
   --     nothing. The apply returns the same counts, sets Paralegal's rows in c1 and c2 to 1,2,3, and for every holder
   --     of the role in those cases (as B's et_pm_update_modules does for a role change) removes the newly allowed modules
   --     and adds the newly denied ones; per-user denials on other modules stay (u11's VC). It touches nothing else:
-  --     other roles' rows, case roles, c3 / c4, other users, templates, memberships.
+  --     other roles' rows, case roles, c3 / c4, other users, templates, memberships. The preview also gives nSkipped (0:
+  --     nobody here holds another role in the same case), nVersion (the role's latest GlobalRoleLog id) and jDenied (the
+  --     template); the apply is given those preview fields back and answers with the new nVersion (its own log row).
   before := pg_temp.snap();
   pv := pg_temp.ok('T11 preview', 'et_global_role_apply_preview', a || jsonb_build_object('nRoleid', g1), 'Preview');
-  IF pv IS DISTINCT FROM jsonb_build_object('msg', 1, 'value', 'Preview', 'nRoleid', g1, 'nCases', 2, 'nPeople', 2, 'nPeopleDisabled', 2) THEN
+  IF pv IS DISTINCT FROM jsonb_build_object('msg', 1, 'value', 'Preview', 'nRoleid', g1, 'nCases', 2, 'nPeople', 2, 'nPeopleDisabled', 2,
+                                            'nSkipped', 0, 'nVersion', pg_temp.ver(g1), 'jDenied', '[1, 2, 3]'::jsonb)
+     OR pg_temp.ver(g1) = 0 THEN
     RAISE EXCEPTION 'FAIL T11 preview %', pv;
   END IF;
   IF pg_temp.snap() <> before THEN RAISE EXCEPTION 'FAIL T11 the preview wrote a row'; END IF;
@@ -986,8 +1057,10 @@ BEGIN
   up_other := pg_temp.tmd5('UserPermission', format('NOT (("nCaseid" = %L AND "nUserid" = ANY (%L::uuid[])) OR ("nCaseid" = %L AND "nUserid" = %L))', c1, holders, c2, pg_temp.u(10)));
   u16 := pg_temp.up_rows(c1, pg_temp.u(16));
   tr_h := pg_temp.tmd5('TeamRelation'); pd_h := pg_temp.tmd5('PermissionDefault'); cr_h := pg_temp.tmd5('CaseRole'); rm_h := pg_temp.tmd5('RoleMaster');
-  ap := pg_temp.ok('T11 apply', 'et_global_role_apply', a || jsonb_build_object('nRoleid', g1), 'Applied');
-  IF ap IS DISTINCT FROM jsonb_build_object('msg', 1, 'value', 'Applied', 'nRoleid', g1, 'nCases', 2, 'nPeople', 2, 'nPeopleDisabled', 2) THEN
+  ap := pg_temp.ok('T11 apply', 'et_global_role_apply', a || pg_temp.tok(pv), 'Applied');
+  IF ap IS DISTINCT FROM jsonb_build_object('msg', 1, 'value', 'Applied', 'nRoleid', g1, 'nCases', 2, 'nPeople', 2, 'nPeopleDisabled', 2,
+                                            'nSkipped', 0, 'nVersion', pg_temp.ver(g1), 'jDenied', '[1, 2, 3]'::jsonb)
+     OR (ap->>'nVersion')::bigint <= (pv->>'nVersion')::bigint THEN
     RAISE EXCEPTION 'FAIL T11 apply reply % (preview was %)', ap, pv;
   END IF;
   IF pg_temp.rp(c1, g1) IS DISTINCT FROM ARRAY[1, 2, 3] OR pg_temp.rp(c2, g1) IS DISTINCT FROM ARRAY[1, 2, 3]
@@ -1008,14 +1081,28 @@ BEGIN
     RAISE EXCEPTION 'FAIL T11 the apply touched another user, a membership, a template, a case role or a role';
   END IF;
   IF pg_temp.one('et_global_role_apply_preview', a || jsonb_build_object('nRoleid', g1)) IS DISTINCT FROM
-       jsonb_build_object('msg', 1, 'value', 'Preview', 'nRoleid', g1, 'nCases', 0, 'nPeople', 0, 'nPeopleDisabled', 0)
+       jsonb_build_object('msg', 1, 'value', 'Preview', 'nRoleid', g1, 'nCases', 0, 'nPeople', 0, 'nPeopleDisabled', 0,
+                          'nSkipped', 0, 'nVersion', (ap->>'nVersion')::bigint, 'jDenied', '[1, 2, 3]'::jsonb)
      OR (pg_temp.row_of(pg_temp.call('et_global_rolelist', a), g1)->>'nCasesDiffer')::int IS DISTINCT FROM 0 THEN
     RAISE EXCEPTION 'FAIL T11 after the apply the role still differs somewhere';
   END IF;
   IF NOT EXISTS (SELECT 1 FROM public."GlobalRoleLog" l WHERE l."cAction" = 'A' AND l."nRoleid" = g1 AND l."nMasterid" = u0
-                    AND l."jDetail" @> '{"nCases": 2, "nPeople": 2, "nPeopleDisabled": 2, "jDenied": [1, 2, 3]}') THEN
-    RAISE EXCEPTION 'FAIL T11 log';
+                    AND l."nLogid" = (ap->>'nVersion')::bigint
+                    AND l."jDetail" @> jsonb_build_object('nCases', 2, 'nPeople', 2, 'nPeopleDisabled', 2, 'nSkipped', 0, 'jDenied', '[1, 2, 3]'::jsonb,
+                                                          'nVersionBefore', (pv->>'nVersion')::bigint)
+                    AND jsonb_array_length(l."jDetail"->'jCases') = 2) THEN
+    RAISE EXCEPTION 'FAIL T11 log %', (SELECT jsonb_agg(l."jDetail") FROM public."GlobalRoleLog" l WHERE l."cAction" = 'A');
   END IF;
+  -- Its jAdded entries are the inserted UserPermission rows themselves (every column), each still there as logged.
+  IF (SELECT count(*) FROM public."GlobalRoleLog" l, jsonb_array_elements(l."jDetail"->'jCases') c, jsonb_array_elements(c->'jAdded') x
+       WHERE l."nLogid" = (ap->>'nVersion')::bigint) < 10
+     OR EXISTS (SELECT 1 FROM public."GlobalRoleLog" l, jsonb_array_elements(l."jDetail"->'jCases') c, jsonb_array_elements(c->'jAdded') x
+                 WHERE l."nLogid" = (ap->>'nVersion')::bigint
+                   AND NOT EXISTS (SELECT 1 FROM public."UserPermission" up WHERE to_jsonb(up) = x)) THEN
+    RAISE EXCEPTION 'FAIL T11 log jAdded %', (SELECT l."jDetail"->'jCases' FROM public."GlobalRoleLog" l WHERE l."nLogid" = (ap->>'nVersion')::bigint);
+  END IF;
+  -- The same preview fields again after the apply: refused ('Changed since preview'), nothing written.
+  PERFORM pg_temp.refused('T11 stale apply', 'et_global_role_apply', a || pg_temp.tok(pv), 'Changed since preview');
   RAISE NOTICE 'PASS T11 Paralegal apply: preview = apply = 2 cases / 2 people / 2 disabled; c1, c2 now 1,2,3; holders follow (u11 keeps VC, u16 untouched); c3 / c4, other roles, case roles, other users, templates untouched; preview afterwards 0/0/0';
 
   -- T11b the same for a DEFAULT role: Default User (template 5) differs in c1 (5,8,10,15), c2 (5,8,15), c3 (5,8,15).
@@ -1023,9 +1110,11 @@ BEGIN
   --      case role Junior Counsel (a copy of Case Admin) and Paralegal stay.
   rp_other := pg_temp.tmd5('RolePermission', format('"nRoleid" <> %L', du));
   pv := pg_temp.ok('T11b preview', 'et_global_role_apply_preview', a || jsonb_build_object('nRoleid', du), 'Preview');
-  ap := pg_temp.ok('T11b apply', 'et_global_role_apply', a || jsonb_build_object('nRoleid', du), 'Applied');
-  IF pv IS DISTINCT FROM jsonb_build_object('msg', 1, 'value', 'Preview', 'nRoleid', du, 'nCases', 3, 'nPeople', 3, 'nPeopleDisabled', 1)
-     OR ap - 'value' IS DISTINCT FROM pv - 'value' THEN
+  ap := pg_temp.ok('T11b apply', 'et_global_role_apply', a || pg_temp.tok(pv), 'Applied');
+  IF pv IS DISTINCT FROM jsonb_build_object('msg', 1, 'value', 'Preview', 'nRoleid', du, 'nCases', 3, 'nPeople', 3, 'nPeopleDisabled', 1,
+                                            'nSkipped', 0, 'nVersion', (pv->>'nVersion')::bigint, 'jDenied', '[5]'::jsonb)
+     OR ap - 'value' - 'nVersion' IS DISTINCT FROM pv - 'value' - 'nVersion' OR (ap->>'nVersion')::bigint IS DISTINCT FROM pg_temp.ver(du)
+     OR (pv->>'nVersion')::bigint = 0 OR (ap->>'nVersion')::bigint <= (pv->>'nVersion')::bigint THEN
     RAISE EXCEPTION 'FAIL T11b preview % apply %', pv, ap;
   END IF;
   IF pg_temp.rp(c1, du) IS DISTINCT FROM ARRAY[5] OR pg_temp.rp(c2, du) IS DISTINCT FROM ARRAY[5] OR pg_temp.rp(c3, du) IS DISTINCT FROM ARRAY[5]
@@ -1043,8 +1132,8 @@ BEGIN
   PERFORM pg_temp.refused('T11c apply bad role', 'et_global_role_apply', a || '{"nRoleid": "x"}', 'Invalid request');
   PERFORM pg_temp.refused('T11c apply no role', 'et_global_role_apply', a, 'Invalid request');
   PERFORM pg_temp.refused('T11c preview no role', 'et_global_role_apply_preview', a, 'Invalid request');
-  PERFORM pg_temp.refused('T11c apply case role', 'et_global_role_apply', a || jsonb_build_object('nRoleid', jc), 'Role not found');
-  PERFORM pg_temp.refused('T11c apply unknown', 'et_global_role_apply', a || '{"nRoleid": "90000000-0000-4000-8000-000000000099"}', 'Role not found');
+  PERFORM pg_temp.refused('T11c apply case role', 'et_global_role_apply', a || jsonb_build_object('nRoleid', jc) || pg_temp.tok0(), 'Role not found');
+  PERFORM pg_temp.refused('T11c apply unknown', 'et_global_role_apply', a || '{"nRoleid": "90000000-0000-4000-8000-000000000099"}' || pg_temp.tok0(), 'Role not found');
   RAISE NOTICE 'PASS T11c 8 refusals of preview / apply (Not allowed, Invalid request, Role not found); nothing written';
 END $test$;
 
@@ -1117,7 +1206,7 @@ BEGIN
   PERFORM pg_temp.refused('T14 case copy removed', 'et_case_rolebuilder', a || jsonb_build_object('nCaseid', c1, 'permission', 'N', 'cRole', 'X', 'nCopyRoleid', g4), 'Copy source not found');
   PERFORM pg_temp.refused('T14 template removed', 'et_global_role_template', a || jsonb_build_object('nRoleid', g4, 'jDenied', '[1]'::jsonb), 'Role not found');
   PERFORM pg_temp.refused('T14 preview removed', 'et_global_role_apply_preview', a || jsonb_build_object('nRoleid', g4), 'Role not found');
-  PERFORM pg_temp.refused('T14 apply removed', 'et_global_role_apply', a || jsonb_build_object('nRoleid', g4), 'Role not found');
+  PERFORM pg_temp.refused('T14 apply removed', 'et_global_role_apply', a || jsonb_build_object('nRoleid', g4) || pg_temp.tok0(), 'Role not found');
   r := pg_temp.ok('T14 new case', 'et_admin_insertupdate_case', jsonb_build_object('nMasterid', u0, 'permission', 'N', 'cCasename', 'c5 new', 'cCaseno', 'C5'), 'Case Created');
   c5 := (r->>'nCaseid')::uuid;
   IF pg_temp.rp(c5, g4) <> '{}' OR pg_temp.rp(c5, g1) IS DISTINCT FROM ARRAY[1, 2, 3] THEN RAISE EXCEPTION 'FAIL T14 c5 seeded the removed role: %', pg_temp.rp(c5, g4); END IF;
@@ -1152,18 +1241,31 @@ BEGIN
   IF NOT pg_temp.holds(gkey, 'ShareLock') OR NOT pg_temp.holds(ckey, 'ExclusiveLock') THEN RAISE EXCEPTION 'FAIL T15b et_case_rolebuilder locks'; END IF;
   RAISE NOTICE 'PASS T15b et_case_rolebuilder holds the global key shared and the case key exclusive';
 END $test$;
+-- T15c every global change holds the global key exclusively (so no case seed or case role change runs during it). One
+--      call per transaction (each DO block is one), so each function is shown to take the key itself; the preview
+--      before the apply takes no lock (checked first).
 DO $test$
-DECLARE gkey bigint := hashtextextended('et_global_roles', 0); f text; body jsonb;
+DECLARE gkey bigint := hashtextextended('et_global_roles', 0); a jsonb := jsonb_build_object('nMasterid', pg_temp.u(0)); pv jsonb;
 BEGIN
-  -- T15c every global change holds the global key exclusively (so no case seed or case role change runs during it).
-  FOR f, body IN SELECT * FROM (VALUES
-      ('et_global_role_apply', jsonb_build_object('nMasterid', pg_temp.u(0), 'nRoleid', pg_temp.r('g2'))),
-      ('et_global_role_template', jsonb_build_object('nMasterid', pg_temp.u(0), 'nRoleid', pg_temp.r('g2'), 'jDenied', '[1, 2]'::jsonb)),
-      ('et_global_rolebuilder', jsonb_build_object('nMasterid', pg_temp.u(0), 'permission', 'E', 'nRoleid', pg_temp.r('g2'), 'cRole', 'Trainee'))) v LOOP
-    PERFORM pg_temp.one(f, body);
-  END LOOP;
-  IF NOT pg_temp.holds(gkey, 'ExclusiveLock') THEN RAISE EXCEPTION 'FAIL T15c the global functions do not take the global key exclusively'; END IF;
-  RAISE NOTICE 'PASS T15c et_global_role_apply / _template / rolebuilder hold the global key exclusive';
+  pv := pg_temp.ok('T15c preview', 'et_global_role_apply_preview', a || jsonb_build_object('nRoleid', pg_temp.r('g2')), 'Preview');
+  IF pg_temp.holds(gkey, 'ExclusiveLock') OR pg_temp.holds(gkey, 'ShareLock') THEN RAISE EXCEPTION 'FAIL T15c the preview takes the global key'; END IF;
+  PERFORM pg_temp.ok('T15c apply', 'et_global_role_apply', a || pg_temp.tok(pv), 'Applied');
+  IF NOT pg_temp.holds(gkey, 'ExclusiveLock') THEN RAISE EXCEPTION 'FAIL T15c et_global_role_apply does not take the global key exclusively'; END IF;
+  RAISE NOTICE 'PASS T15c et_global_role_apply holds the global key exclusive (its preview takes none)';
+END $test$;
+DO $test$
+DECLARE gkey bigint := hashtextextended('et_global_roles', 0);
+BEGIN
+  PERFORM pg_temp.ok('T15c template', 'et_global_role_template', jsonb_build_object('nMasterid', pg_temp.u(0), 'nRoleid', pg_temp.r('g2'), 'jDenied', '[1, 2]'::jsonb), 'Updated');
+  IF NOT pg_temp.holds(gkey, 'ExclusiveLock') THEN RAISE EXCEPTION 'FAIL T15c et_global_role_template does not take the global key exclusively'; END IF;
+  RAISE NOTICE 'PASS T15c et_global_role_template holds the global key exclusive';
+END $test$;
+DO $test$
+DECLARE gkey bigint := hashtextextended('et_global_roles', 0);
+BEGIN
+  PERFORM pg_temp.ok('T15c rolebuilder', 'et_global_rolebuilder', jsonb_build_object('nMasterid', pg_temp.u(0), 'permission', 'E', 'nRoleid', pg_temp.r('g2'), 'cRole', 'Trainee'), 'Renamed');
+  IF NOT pg_temp.holds(gkey, 'ExclusiveLock') THEN RAISE EXCEPTION 'FAIL T15c et_global_rolebuilder does not take the global key exclusively'; END IF;
+  RAISE NOTICE 'PASS T15c et_global_rolebuilder holds the global key exclusive';
 END $test$;
 
 DO $test$
@@ -1200,6 +1302,274 @@ BEGIN
     RAISE EXCEPTION 'FAIL T17 % toggles; still denied in c4: %; seeded %', n, bad, public.et_case_seeded(c4);
   END IF;
   RAISE NOTICE 'PASS T17 c4 with every default role allowed everything (% toggles) stays seeded (the mark): no denial, no re-seed', n;
+END $test$;
+
+-- T18 "apply to all cases", a template change and a global create never leave a case they write to "unseeded": each
+--     marks the case in CaseRoleSeed first, so no other role's setting there falls back to the templates. Three fixture
+--     cases (scratch rows), as cases seeded before this migration would be: seeded by A's rule only, not marked, with
+--     every active global role's rows = its template:
+--       c7: every default role's template rows. A template change (Presenter -> no denial) must mark it.
+--       c6: only Presenter's rows 8, 15 (a Case Admin had allowed everything for the other default roles). "Apply to
+--           all cases" for Presenter removes c6's last default-role rows: with the mark c6 stays seeded and every other
+--           role's setting there stays exactly as it was (compared by hash).
+--       c8: only Case Admin's rows 5, 15. Presenter does not differ there, so the apply leaves it alone (not marked);
+--           a global create must mark it.
+DO $test$
+DECLARE
+  ca uuid := '8632ee5c-e854-411c-b83d-c21656ad39ac'; pr uuid := 'dd234aaf-82bb-475c-a5e4-777f6a347039';
+  c6 uuid := '20000000-0000-4000-8000-000000000006'; c7 uuid := '20000000-0000-4000-8000-000000000007';
+  c8 uuid := '20000000-0000-4000-8000-000000000008';
+  a jsonb := jsonb_build_object('nMasterid', pg_temp.u(0)); pv jsonb; ap jsonb; r jsonb; others text; g6 uuid;
+BEGIN
+  INSERT INTO public."CaseMaster" ("nCaseid", "cCasename", "cCaseno") VALUES (c7, 'c7 seeded by A''s rule, not marked', 'C7');
+  INSERT INTO public."RolePermission" ("nPMid", "cType", "nCaseid", "nRoleid", "dModifydt")
+  SELECT pd."nPMid", 'R', c7, pd."nRoleid", now()
+    FROM public."PermissionDefault" pd JOIN public."RoleMaster" m ON m."nRoleid" = pd."nRoleid"
+   WHERE pd."bStatus" = false
+     AND (m."nSrno" IS NOT NULL OR (m."cRStatus" = 'A' AND EXISTS (SELECT 1 FROM public."GlobalRole" g WHERE g."nRoleid" = m."nRoleid")));
+  IF NOT public.et_case_seeded(c7) OR EXISTS (SELECT 1 FROM public."CaseRoleSeed" k WHERE k."nCaseid" = c7) THEN RAISE EXCEPTION 'FAIL T18 setup c7'; END IF;
+  r := pg_temp.ok('T18 template', 'et_global_role_template', a || jsonb_build_object('nRoleid', pr, 'jDenied', '[]'::jsonb), 'Updated');
+  IF NOT EXISTS (SELECT 1 FROM public."CaseRoleSeed" k WHERE k."nCaseid" = c7)
+     OR EXISTS (SELECT 1 FROM public."CaseMaster" c WHERE NOT EXISTS (SELECT 1 FROM public."CaseRoleSeed" k WHERE k."nCaseid" = c."nCaseid")) THEN
+    RAISE EXCEPTION 'FAIL T18 the template change did not mark every case (c7 marked: %)', EXISTS (SELECT 1 FROM public."CaseRoleSeed" k WHERE k."nCaseid" = c7);
+  END IF;
+
+  INSERT INTO public."CaseMaster" ("nCaseid", "cCasename", "cCaseno") VALUES (c6, 'c6 seeded by Presenter rows only', 'C6'), (c8, 'c8 seeded by Case Admin rows only', 'C8');
+  INSERT INTO public."RolePermission" ("nPMid", "cType", "nCaseid", "nRoleid", "dModifydt")
+  SELECT x.m, 'R', x.c, x.r, now() FROM (VALUES (8, c6, pr), (15, c6, pr), (5, c8, ca), (15, c8, ca)) x(m, c, r)
+  UNION ALL
+  SELECT pd."nPMid", 'R', c.id, pd."nRoleid", now()
+    FROM public."PermissionDefault" pd JOIN public."GlobalRole" g ON g."nRoleid" = pd."nRoleid" JOIN public."RoleMaster" m ON m."nRoleid" = g."nRoleid"
+   CROSS JOIN (VALUES (c6), (c8)) c(id)
+   WHERE pd."bStatus" = false AND m."cRStatus" = 'A';
+  IF NOT public.et_case_seeded(c6) OR NOT public.et_case_seeded(c8) OR EXISTS (SELECT 1 FROM public."CaseRoleSeed" k WHERE k."nCaseid" IN (c6, c8))
+     OR pg_temp.denials(c6, ca) <> '{}' THEN
+    RAISE EXCEPTION 'FAIL T18 setup c6 / c8';
+  END IF;
+  SELECT md5(string_agg(m."nRoleid"::text || ':' || pg_temp.denials(c6, m."nRoleid")::text, ';' ORDER BY m."nRoleid")) INTO others
+    FROM public."RoleMaster" m WHERE m."nRoleid" <> pr;
+  pv := pg_temp.ok('T18 preview', 'et_global_role_apply_preview', a || jsonb_build_object('nRoleid', pr), 'Preview');
+  IF (pv->>'nCases')::int <> 6 OR (pv->>'nPeople')::int <> 0 OR (pv->>'nPeopleDisabled')::int <> 0 OR (pv->>'nSkipped')::int <> 0 OR pv->'jDenied' <> '[]' THEN
+    RAISE EXCEPTION 'FAIL T18 preview % (expected 6 cases: c1, c2, c3, c5, c6, c7)', pv;
+  END IF;
+  ap := pg_temp.ok('T18 apply', 'et_global_role_apply', a || pg_temp.tok(pv), 'Applied');
+  IF NOT EXISTS (SELECT 1 FROM public."CaseRoleSeed" k WHERE k."nCaseid" = c6) OR NOT public.et_case_seeded(c6) OR pg_temp.rp(c6, pr) <> '{}'
+     OR EXISTS (SELECT 1 FROM public."RolePermission" rp JOIN public."RoleMaster" m ON m."nRoleid" = rp."nRoleid" WHERE rp."nCaseid" = c6 AND m."nSrno" IS NOT NULL) THEN
+    RAISE EXCEPTION 'FAIL T18 c6 after the apply: marked %, seeded %, Presenter rows %', EXISTS (SELECT 1 FROM public."CaseRoleSeed" k WHERE k."nCaseid" = c6),
+      public.et_case_seeded(c6), pg_temp.rp(c6, pr);
+  END IF;
+  IF (SELECT md5(string_agg(m."nRoleid"::text || ':' || pg_temp.denials(c6, m."nRoleid")::text, ';' ORDER BY m."nRoleid")) FROM public."RoleMaster" m WHERE m."nRoleid" <> pr) <> others THEN
+    RAISE EXCEPTION 'FAIL T18 another role''s setting in c6 changed (Case Admin now %)', pg_temp.denials(c6, ca);
+  END IF;
+  IF EXISTS (SELECT 1 FROM public."CaseRoleSeed" k WHERE k."nCaseid" = c8) OR pg_temp.rp(c8, ca) IS DISTINCT FROM ARRAY[5, 15] THEN
+    RAISE EXCEPTION 'FAIL T18 the apply marked or changed c8, which it does not change';
+  END IF;
+  r := pg_temp.ok('T18 create', 'et_global_rolebuilder', a || jsonb_build_object('permission', 'N', 'cRole', 'Reviewer', 'nCopyRoleid', ca, 'jDenied', '[7]'::jsonb), 'Created');
+  g6 := (r->>'nRoleid')::uuid;
+  IF NOT EXISTS (SELECT 1 FROM public."CaseRoleSeed" k WHERE k."nCaseid" = c8) OR pg_temp.rp(c8, g6) IS DISTINCT FROM ARRAY[7] THEN
+    RAISE EXCEPTION 'FAIL T18 the create did not mark c8 (rows %)', pg_temp.rp(c8, g6);
+  END IF;
+  INSERT INTO t_role VALUES ('c6', c6), ('c7', c7), ('c8', c8), ('g6', g6);
+  RAISE NOTICE 'PASS T18 every write marks first: the template change marked c7, the apply for Presenter marked c6 (its last default-role rows gone, every other role''s setting there unchanged), the create marked c8; the apply left c8 alone';
+END $test$;
+
+-- T20 the apply is checked against its preview under the global key. Given back the preview's nVersion and counts it
+--     refuses with msg -1 'Changed since preview' (with the fresh nVersion, jDenied and counts; nothing written) when
+--     the role's template changed in between (the version moves), the role was renamed in between (only the version
+--     moves) or a case was edited in between (the counts move),
+--     and applies when they still match (nVersion also as a string: node-postgres returns a bigint as one). Missing or
+--     malformed fields: 'Invalid request'. Trainee (template 1, 2) matches its template in all 8 cases at the start.
+DO $test$
+DECLARE
+  c1 uuid := '20000000-0000-4000-8000-000000000001'; c3 uuid := '20000000-0000-4000-8000-000000000003';
+  a jsonb := jsonb_build_object('nMasterid', pg_temp.u(0)); g2 uuid := pg_temp.r('g2'); pv jsonb; r jsonb; ap jsonb;
+BEGIN
+  pv := pg_temp.ok('T20 preview 1', 'et_global_role_apply_preview', a || jsonb_build_object('nRoleid', g2), 'Preview');
+  IF (pv->>'nCases')::int <> 0 OR (SELECT count(*) FROM public."CaseMaster") <> 8 THEN RAISE EXCEPTION 'FAIL T20 setup %', pv; END IF;
+  PERFORM pg_temp.ok('T20 template', 'et_global_role_template', a || jsonb_build_object('nRoleid', g2, 'jDenied', '[1, 2, 3]'::jsonb), 'Updated');
+  r := pg_temp.refused('T20 template changed', 'et_global_role_apply', a || pg_temp.tok(pv), 'Changed since preview');
+  IF r IS DISTINCT FROM jsonb_build_object('msg', -1, 'value', 'Changed since preview', 'nRoleid', g2, 'nCases', 8, 'nPeople', 1, 'nPeopleDisabled', 0,
+                                          'nSkipped', 0, 'nVersion', pg_temp.ver(g2), 'jDenied', '[1, 2, 3]'::jsonb)
+     OR pg_temp.ver(g2) <= (pv->>'nVersion')::bigint THEN
+    RAISE EXCEPTION 'FAIL T20 template changed: % (preview was %)', r, pv;
+  END IF;
+  pv := pg_temp.ok('T20 preview 2', 'et_global_role_apply_preview', a || jsonb_build_object('nRoleid', g2), 'Preview');
+  r := pg_temp.call('et_pm_update_modules', a || jsonb_build_object('nCaseid', c1, 'nRoleid', g2, 'nPMid', 3, 'bValue', false));
+  IF r IS DISTINCT FROM '[{"msg": 1, "value": "Updated"}]'::jsonb OR pg_temp.rp(c1, g2) IS DISTINCT FROM ARRAY[1, 2, 3] THEN RAISE EXCEPTION 'FAIL T20 case edit %', r; END IF;
+  r := pg_temp.refused('T20 case edited', 'et_global_role_apply', a || pg_temp.tok(pv), 'Changed since preview');
+  IF (r->>'nCases')::int IS DISTINCT FROM 7 OR (pv->>'nCases')::int IS DISTINCT FROM 8 OR r->'nVersion' IS DISTINCT FROM pv->'nVersion' THEN
+    RAISE EXCEPTION 'FAIL T20 case edited: % (preview was %)', r, pv;
+  END IF;
+  PERFORM pg_temp.refused('T20 one count off', 'et_global_role_apply', a || pg_temp.tok(r) || '{"nPeople": 5}', 'Changed since preview');
+  PERFORM pg_temp.refused('T20 no version', 'et_global_role_apply', a || pg_temp.tok(r) - 'nVersion', 'Invalid request');
+  PERFORM pg_temp.refused('T20 text version', 'et_global_role_apply', a || pg_temp.tok(r) || '{"nVersion": "abc"}', 'Invalid request');
+  PERFORM pg_temp.refused('T20 fraction version', 'et_global_role_apply', a || pg_temp.tok(r) || '{"nVersion": 1.5}', 'Invalid request');
+  PERFORM pg_temp.refused('T20 no nCases', 'et_global_role_apply', a || pg_temp.tok(r) - 'nCases', 'Invalid request');
+  PERFORM pg_temp.refused('T20 null nPeople', 'et_global_role_apply', a || pg_temp.tok(r) || '{"nPeople": null}', 'Invalid request');
+  PERFORM pg_temp.refused('T20 text nPeopleDisabled', 'et_global_role_apply', a || pg_temp.tok(r) || '{"nPeopleDisabled": "x"}', 'Invalid request');
+  PERFORM pg_temp.refused('T20 huge nCases', 'et_global_role_apply', a || pg_temp.tok(r) || '{"nCases": 99999999999}', 'Invalid request');
+  PERFORM pg_temp.refused('T20 no preview fields', 'et_global_role_apply', a || jsonb_build_object('nRoleid', g2), 'Invalid request');
+  pv := pg_temp.ok('T20 preview 3', 'et_global_role_apply_preview', a || jsonb_build_object('nRoleid', g2), 'Preview');
+  -- A change that moves the version only (a rename: every count stays) is refused too.
+  PERFORM pg_temp.ok('T20 rename', 'et_global_rolebuilder', a || jsonb_build_object('permission', 'E', 'nRoleid', g2, 'cRole', 'Trainee T20'), 'Renamed');
+  r := pg_temp.refused('T20 renamed in between', 'et_global_role_apply', a || pg_temp.tok(pv), 'Changed since preview');
+  IF r - 'msg' - 'value' - 'nVersion' IS DISTINCT FROM pv - 'msg' - 'value' - 'nVersion' OR (r->>'nVersion')::bigint <= (pv->>'nVersion')::bigint THEN
+    RAISE EXCEPTION 'FAIL T20 renamed in between: % (preview was %)', r, pv;
+  END IF;
+  PERFORM pg_temp.ok('T20 rename back', 'et_global_rolebuilder', a || jsonb_build_object('permission', 'E', 'nRoleid', g2, 'cRole', 'Trainee'), 'Renamed');
+  pv := pg_temp.ok('T20 preview 4', 'et_global_role_apply_preview', a || jsonb_build_object('nRoleid', g2), 'Preview');
+  ap := pg_temp.ok('T20 apply', 'et_global_role_apply', a || pg_temp.tok(pv) || jsonb_build_object('nVersion', pv->>'nVersion'), 'Applied');
+  IF ap - 'value' - 'nVersion' IS DISTINCT FROM pv - 'value' - 'nVersion' OR (ap->>'nCases')::int <> 7 OR (ap->>'nPeople')::int <> 1
+     OR pg_temp.rp(c3, g2) IS DISTINCT FROM ARRAY[1, 2, 3] OR pg_temp.up_all(c3, pg_temp.u(12)) IS DISTINCT FROM ARRAY[1, 2, 3] THEN
+    RAISE EXCEPTION 'FAIL T20 matching apply % (preview %), c3 %, u12 %', ap, pv, pg_temp.rp(c3, g2), pg_temp.up_all(c3, pg_temp.u(12));
+  END IF;
+  RAISE NOTICE 'PASS T20 apply checked against its preview: template changed in between -> Changed since preview (fresh version, 8 cases); case edited in between -> refused (8 -> 7 cases); a count off -> refused; renamed in between (version only) -> refused; 8 malformed / missing fields -> Invalid request; matching (nVersion as a string) -> Applied, 7 cases, 1 person';
+END $test$;
+
+-- T21 the apply changes a holder's UserPermission only when every active membership of that person in the case holds
+--     this role. Someone who also holds another role there actively (u19: Lead Paralegal and Default User in c4) keeps
+--     their UserPermission (the other role shapes it too) and is counted in nSkipped; an INACTIVE membership of another
+--     role does not skip (u20 also has one, for Default User, and is changed). A Case Admin denies Upload (7) to
+--     Lead Paralegal in c4 (B's et_pm_update_modules adds 7 to every holder: u18 (inactive membership), u19, u20); the
+--     apply (template 5, 8, 15) allows it again: u20 and u18 lose 7, u19 keeps it. Preview: 1 case, nPeople 1 (u20; u18's
+--     membership is inactive), nSkipped 1 (u19).
+-- T19 the apply's log row is an undo trail: per case aDeny, aAllow, aUsers (whose UserPermission it changed), aSkipped
+--     and the UserPermission rows it removed (jRemoved: each deleted row whole, every column) and added (jAdded: each
+--     inserted row whole). Undoing c4 from the log alone (in a subtransaction that is rolled back afterwards) gives back
+--     c4's RolePermission modules per role and every UserPermission row of c4 exactly (ids, dates and cType too) as
+--     they were before the apply.
+DO $test$
+DECLARE
+  du uuid := 'acbac68b-0921-457d-8a6a-543197cfa312';
+  c4 uuid := pg_temp.r('c4'); g3 uuid := pg_temp.r('g3'); u18 uuid := pg_temp.u(18); u19 uuid := pg_temp.u(19); u20 uuid := pg_temp.u(20);
+  a jsonb := jsonb_build_object('nMasterid', pg_temp.u(0)); pv jsonb; ap jsonb; r jsonb; lg jsonb; e jsonb;
+  u19_rows text; rp_pre text[]; up_pre text; rp_undo text[]; up_undo text; rm_pre jsonb;
+BEGIN
+  INSERT INTO public."TeamRelation" ("nCaseid", "nTeamid", "nUserid", "nRoleid", "cStatus") VALUES
+    (c4, NULL, u19, g3, 'A'), (c4, NULL, u19, du, 'A'), (c4, NULL, u20, g3, 'A'), (c4, NULL, u20, du, 'I');
+  INSERT INTO public."UserPermission" ("nPMid", "cType", "nCaseid", "nUserid", "dCreateDt")
+  SELECT m, 'R', c4, x.u, now() FROM (VALUES (u18), (u19), (u20)) x(u) CROSS JOIN unnest(ARRAY[5, 8, 15]) m
+  UNION ALL SELECT 16, 'U', c4, u19, now();
+  r := pg_temp.call('et_pm_update_modules', a || jsonb_build_object('nCaseid', c4, 'nRoleid', g3, 'nPMid', 7, 'bValue', false));
+  IF r IS DISTINCT FROM '[{"msg": 1, "value": "Updated"}]'::jsonb OR pg_temp.rp(c4, g3) IS DISTINCT FROM ARRAY[5, 7, 8, 15]
+     OR pg_temp.up_all(c4, u18) IS DISTINCT FROM ARRAY[5, 7, 8, 15] OR pg_temp.up_all(c4, u19) IS DISTINCT FROM ARRAY[5, 7, 8, 15, 16]
+     OR pg_temp.up_all(c4, u20) IS DISTINCT FROM ARRAY[5, 7, 8, 15] THEN
+    RAISE EXCEPTION 'FAIL T21 setup: %, rows %, u18 %, u19 %', r, pg_temp.rp(c4, g3), pg_temp.up_all(c4, u18), pg_temp.up_all(c4, u19);
+  END IF;
+  u19_rows := pg_temp.up_rows(c4, u19);
+  SELECT array_agg(x ORDER BY x) INTO rp_pre FROM (SELECT rp."nRoleid"::text || ':' || rp."nPMid" AS x FROM public."RolePermission" rp WHERE rp."nCaseid" = c4) s;
+  up_pre := pg_temp.tmd5('UserPermission', format('"nCaseid" = %L', c4));
+  SELECT jsonb_agg(to_jsonb(up) ORDER BY up."nUserid", up."nPMid") INTO rm_pre
+    FROM public."UserPermission" up WHERE up."nCaseid" = c4 AND up."nPMid" = 7 AND up."nUserid" IN (u18, u20);
+  pv := pg_temp.ok('T21 preview', 'et_global_role_apply_preview', a || jsonb_build_object('nRoleid', g3), 'Preview');
+  IF (pv->>'nCases')::int IS DISTINCT FROM 1 OR (pv->>'nPeople')::int IS DISTINCT FROM 1 OR (pv->>'nPeopleDisabled')::int IS DISTINCT FROM 0
+     OR (pv->>'nSkipped')::int IS DISTINCT FROM 1 THEN
+    RAISE EXCEPTION 'FAIL T21 preview %', pv;
+  END IF;
+  ap := pg_temp.ok('T21 apply', 'et_global_role_apply', a || pg_temp.tok(pv), 'Applied');
+  IF ap - 'value' - 'nVersion' IS DISTINCT FROM pv - 'value' - 'nVersion' THEN RAISE EXCEPTION 'FAIL T21 apply % (preview %)', ap, pv; END IF;
+  IF pg_temp.rp(c4, g3) IS DISTINCT FROM ARRAY[5, 8, 15] OR pg_temp.up_rows(c4, u19) <> u19_rows
+     OR pg_temp.up_all(c4, u20) IS DISTINCT FROM ARRAY[5, 8, 15] OR pg_temp.up_all(c4, u18) IS DISTINCT FROM ARRAY[5, 8, 15] THEN
+    RAISE EXCEPTION 'FAIL T21 after the apply: Lead Paralegal %, u18 %, u19 % (rows kept: %), u20 %', pg_temp.rp(c4, g3), pg_temp.up_all(c4, u18),
+      pg_temp.up_all(c4, u19), pg_temp.up_rows(c4, u19) = u19_rows, pg_temp.up_all(c4, u20);
+  END IF;
+  RAISE NOTICE 'PASS T21 apply for Lead Paralegal in c4: u20 (an inactive Default User membership does not skip) and u18 lose Upload, u19 (also Default User there, active) untouched and counted in nSkipped; preview = apply = 1 case / 1 person / 1 skipped';
+
+  SELECT l."jDetail" INTO lg FROM public."GlobalRoleLog" l WHERE l."nLogid" = (ap->>'nVersion')::bigint AND l."cAction" = 'A' AND l."nRoleid" = g3;
+  IF lg IS NULL OR jsonb_array_length(lg->'jCases') IS DISTINCT FROM 1 OR (lg->>'nSkipped')::int IS DISTINCT FROM 1 THEN RAISE EXCEPTION 'FAIL T19 log %', lg; END IF;
+  e := lg->'jCases'->0;
+  IF e IS DISTINCT FROM jsonb_build_object('nCaseid', c4, 'aDeny', '[]'::jsonb, 'aAllow', '[7]'::jsonb,
+                                          'aUsers', to_jsonb(ARRAY(SELECT x FROM unnest(ARRAY[u18, u20]) x ORDER BY x)), 'aSkipped', jsonb_build_array(u19),
+                                          'jRemoved', rm_pre, 'jAdded', '[]'::jsonb)
+     OR jsonb_array_length(rm_pre) IS DISTINCT FROM 2 THEN
+    RAISE EXCEPTION 'FAIL T19 log entry % (removed rows before the apply: %)', e, rm_pre;
+  END IF;
+  BEGIN
+    DELETE FROM public."RolePermission" rp
+     WHERE rp."nCaseid" = c4 AND rp."nRoleid" = g3 AND rp."nPMid" IN (SELECT (v #>> '{}')::int FROM jsonb_array_elements(e->'aDeny') v);
+    INSERT INTO public."RolePermission" ("nPMid", "cType", "nCaseid", "nRoleid", "dModifydt")
+      SELECT (v #>> '{}')::int, 'R', c4, g3, now() FROM jsonb_array_elements(e->'aAllow') v;
+    DELETE FROM public."UserPermission" up WHERE up."nUPid" IN (SELECT (x->>'nUPid')::uuid FROM jsonb_array_elements(e->'jAdded') x);
+    INSERT INTO public."UserPermission" SELECT * FROM jsonb_populate_recordset(NULL::public."UserPermission", e->'jRemoved');
+    SELECT array_agg(x ORDER BY x) INTO rp_undo FROM (SELECT rp."nRoleid"::text || ':' || rp."nPMid" AS x FROM public."RolePermission" rp WHERE rp."nCaseid" = c4) s;
+    up_undo := pg_temp.tmd5('UserPermission', format('"nCaseid" = %L', c4));
+    RAISE EXCEPTION USING ERRCODE = 'T1901', MESSAGE = 'T19 undo rolled back';
+  EXCEPTION WHEN SQLSTATE 'T1901' THEN NULL;
+  END;
+  IF rp_undo IS DISTINCT FROM rp_pre OR up_undo IS DISTINCT FROM up_pre THEN
+    RAISE EXCEPTION 'FAIL T19 undo from the log: RolePermission % (before %), UserPermission % (before %)', rp_undo, rp_pre, up_undo, up_pre;
+  END IF;
+  IF pg_temp.rp(c4, g3) IS DISTINCT FROM ARRAY[5, 8, 15] OR pg_temp.up_all(c4, u20) IS DISTINCT FROM ARRAY[5, 8, 15] THEN
+    RAISE EXCEPTION 'FAIL T19 the undo check was not rolled back';
+  END IF;
+  RAISE NOTICE 'PASS T19 the apply log for c4 (aAllow [7], aUsers u18/u20, aSkipped u19, jRemoved = the 2 deleted UserPermission rows, every column; jAdded none) undoes c4: % RolePermission modules back, every UserPermission row of c4 back exactly (ids, dates, cType)',
+    cardinality(rp_pre);
+END $test$;
+
+-- T22 rows of cases that no longer exist (no CaseMaster row; scratch rows here) do not count: a membership of a deleted
+--     case does not hold a global role (rename counts nobody, remove is allowed), and a case role of a deleted case does
+--     not take its name.
+DO $test$
+DECLARE
+  du uuid := 'acbac68b-0921-457d-8a6a-543197cfa312';
+  gone uuid := '20000000-0000-4000-8000-000000000099'; ghost uuid := '40000000-0000-4000-8000-000000000001';
+  a jsonb := jsonb_build_object('nMasterid', pg_temp.u(0)); g5 uuid := pg_temp.r('g5'); r jsonb;
+BEGIN
+  INSERT INTO public."TeamRelation" ("nCaseid", "nTeamid", "nUserid", "nRoleid", "cStatus") VALUES (gone, NULL, pg_temp.u(18), g5, 'A');
+  INSERT INTO public."RoleMaster" ("nRoleid", "cRole", "cRStatus", "nSrno") VALUES (ghost, 'Ghost Role', 'A', NULL);
+  INSERT INTO public."CaseRole" ("nRoleid", "nCaseid", "nBaseRoleid", "nCreateid") VALUES (ghost, gone, du, pg_temp.u(0));
+  r := pg_temp.ok('T22 rename', 'et_global_rolebuilder', a || jsonb_build_object('permission', 'E', 'nRoleid', g5, 'cRole', 'Archivist'), 'Renamed');
+  IF (r->>'nUsers')::int IS DISTINCT FROM 0 THEN RAISE EXCEPTION 'FAIL T22 rename counted the membership of a deleted case: %', r; END IF;
+  r := pg_temp.ok('T22 remove', 'et_global_rolebuilder', a || jsonb_build_object('permission', 'D', 'nRoleid', g5), 'Removed');
+  IF (r->>'nUsers')::int IS DISTINCT FROM 0 THEN RAISE EXCEPTION 'FAIL T22 remove %', r; END IF;
+  PERFORM pg_temp.ok('T22 ghost name', 'et_global_rolebuilder', a || jsonb_build_object('permission', 'N', 'cRole', 'ghost role', 'nCopyRoleid', du), 'Created');
+  RAISE NOTICE 'PASS T22 a membership of a deleted case: rename counts 0, remove allowed; the name of a case role of a deleted case is free for a global role';
+END $test$;
+
+-- T23 bounded waits on the global key. While another session holds it (a long global change: here a second session on
+--     this scratch database, through dblink), every function that needs it gives up after about two seconds instead of
+--     waiting: et_case_rolebuilder, a new case (et_admin_insertupdate_case) and A's role reset answer { msg -1, value
+--     'Roles are being updated, try again' } and write nothing; B's et_pm_update_modules, which cannot answer for
+--     itself, fails with that message and SQLSTATE 55P03 (lock_not_available) and writes nothing; the global apply,
+--     template and create answer the same refusal. The preview takes no lock and still answers. Once the other session
+--     ends, a case role change works at once. lock_timeout 10s only so that a blocking wait (a fault) fails the test
+--     instead of hanging it.
+CREATE EXTENSION IF NOT EXISTS dblink;
+DO $test$
+DECLARE
+  c2 uuid := '20000000-0000-4000-8000-000000000002'; du uuid := 'acbac68b-0921-457d-8a6a-543197cfa312';
+  a jsonb := jsonb_build_object('nMasterid', pg_temp.u(0)); g2 uuid := pg_temp.r('g2');
+  busy text := 'Roles are being updated, try again'; t0 timestamptz; secs numeric; pv jsonb; before text;
+BEGIN
+  PERFORM set_config('lock_timeout', '10s', true);
+  PERFORM dblink_connect('t23', format('host=127.0.0.1 port=25433 dbname=%s user=postgres', current_database()));
+  PERFORM dblink_exec('t23', 'BEGIN');
+  PERFORM * FROM dblink('t23', 'SELECT 1 FROM (SELECT pg_advisory_xact_lock(hashtextextended(''et_global_roles'', 0))) s') AS t(x int);
+  t0 := clock_timestamp();
+  PERFORM pg_temp.refused('T23 case role', 'et_case_rolebuilder', a || jsonb_build_object('nCaseid', c2, 'permission', 'N', 'cRole', 'T23 Clerk', 'nCopyRoleid', du), busy);
+  secs := extract(epoch FROM clock_timestamp() - t0);
+  IF secs < 1.5 OR secs > 6 THEN RAISE EXCEPTION 'FAIL T23 gave up after % s (expected about 2)', secs; END IF;
+  PERFORM pg_temp.refused('T23 new case', 'et_admin_insertupdate_case', jsonb_build_object('nMasterid', pg_temp.u(0), 'permission', 'N', 'cCasename', 'c9 busy', 'cCaseno', 'C9'), busy);
+  PERFORM pg_temp.refused('T23 role reset', 'et_pm_reset_permission', a || jsonb_build_object('nCaseid', c2, 'nRoleid', du), busy);
+  before := pg_temp.snap();
+  BEGIN
+    PERFORM pg_temp.call('et_pm_update_modules', a || jsonb_build_object('nCaseid', c2, 'nRoleid', du, 'nPMid', 7, 'bValue', false));
+    RAISE EXCEPTION 'FAIL T23 et_pm_update_modules did not give up';
+  EXCEPTION WHEN lock_not_available THEN
+    IF SQLERRM IS DISTINCT FROM busy THEN RAISE EXCEPTION 'FAIL T23 et_pm_update_modules failed with %', SQLERRM; END IF;
+  END;
+  IF pg_temp.snap() <> before THEN RAISE EXCEPTION 'FAIL T23 et_pm_update_modules wrote a row'; END IF;
+  pv := pg_temp.ok('T23 preview', 'et_global_role_apply_preview', a || jsonb_build_object('nRoleid', g2), 'Preview');
+  PERFORM pg_temp.refused('T23 apply', 'et_global_role_apply', a || pg_temp.tok(pv), busy);
+  PERFORM pg_temp.refused('T23 template', 'et_global_role_template', a || jsonb_build_object('nRoleid', g2, 'jDenied', '[1]'::jsonb), busy);
+  PERFORM pg_temp.refused('T23 create', 'et_global_rolebuilder', a || jsonb_build_object('permission', 'N', 'cRole', 'T23 Role', 'nCopyRoleid', du), busy);
+  PERFORM dblink_exec('t23', 'ROLLBACK');
+  PERFORM dblink_disconnect('t23');
+  t0 := clock_timestamp();
+  PERFORM pg_temp.ok('T23 free again', 'et_case_rolebuilder', a || jsonb_build_object('nCaseid', c2, 'permission', 'N', 'cRole', 'T23 Clerk', 'nCopyRoleid', du), 'Created');
+  secs := extract(epoch FROM clock_timestamp() - t0);
+  IF secs > 1 THEN RAISE EXCEPTION 'FAIL T23 the case role change waited % s after the other session ended', secs; END IF;
+  RAISE NOTICE 'PASS T23 while another session holds the global key: case role change, new case, role reset, apply, template, create give up after about 2 s with "%" and write nothing; et_pm_update_modules fails with 55P03; the preview still answers; free again at once afterwards', busy;
 END $test$;
 
 -- U1 the up script loaded a second time changes no row and no body.
@@ -1294,13 +1664,13 @@ CALL pg_temp.mark('G4');
 \set ON_ERROR_STOP on
 CALL pg_temp.same('G4', 'rollback with et_case_rolebuilder missing: refused, nothing changed');
 ALTER FUNCTION public.et_case_rolebuilder_g4(json, refcursor) RENAME TO et_case_rolebuilder;
-ALTER FUNCTION public.et_global_role_people(uuid) RENAME TO et_global_role_people_g4;
+ALTER FUNCTION public.et_global_role_plan(uuid) RENAME TO et_global_role_plan_g4;
 CALL pg_temp.mark('G4n');
 \set ON_ERROR_STOP off
 \ir 2026-12-04d_global_roles.down.sql
 \set ON_ERROR_STOP on
-CALL pg_temp.same('G4n', 'rollback with et_global_role_people (a new function) missing: refused, nothing changed');
-ALTER FUNCTION public.et_global_role_people_g4(uuid) RENAME TO et_global_role_people;
+CALL pg_temp.same('G4n', 'rollback with et_global_role_plan (a new function) missing: refused, nothing changed');
+ALTER FUNCTION public.et_global_role_plan_g4(uuid) RENAME TO et_global_role_plan;
 \echo 'G4: end of the expected ERROR lines.'
 
 -- RO release order: while a function outside this migration still uses what the rollback drops (here a stand-in that
@@ -1328,7 +1698,7 @@ CALL pg_temp.mark('D1');
 CALL pg_temp.same('D1', 'rollback without etabella.drop_global_roles = yes while GlobalRole holds rows: refused, nothing changed');
 
 -- D2 the rollback with the confirmation: A's eight and B's one body are back character for character (and hash to A's /
---    B's own), the ten new functions and the three tables are gone, no other row changed, the other A/B/C functions
+--    B's own), the twelve new functions and the three tables are gone, no other row changed, the other A/B/C functions
 --    untouched.
 SELECT set_config('etabella.drop_global_roles', 'yes', false) AS drop_global_roles;
 \ir 2026-12-04d_global_roles.down.sql
@@ -1343,7 +1713,7 @@ BEGIN
     RAISE EXCEPTION 'FAIL D2 a table is still there';
   END IF;
   IF pg_temp.snap(false) <> (SELECT core FROM t_mid) THEN RAISE EXCEPTION 'FAIL D2 the rollback changed a row'; END IF;
-  RAISE NOTICE 'PASS D2 rollback: the 9 functions are A''s / B''s bodies again (exact text and hash), the 10 new functions and 3 tables gone, no other row changed';
+  RAISE NOTICE 'PASS D2 rollback: the 9 functions are A''s / B''s bodies again (exact text and hash), the 12 new functions and 3 tables gone, no other row changed';
 END $$;
 
 -- D2b B's rollback is accepted again once this migration is rolled back (release order), and B's up script after it.

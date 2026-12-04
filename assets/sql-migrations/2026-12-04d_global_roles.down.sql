@@ -10,15 +10,20 @@
 -- !!! they cannot be rebuilt from the other tables. Do NOT run it without the owner's separate, explicit approval of this
 -- !!! exact operation (Golden Rule 1). When any of the three tables holds a row the script refuses to run unless the
 -- !!! session setting etabella.drop_global_roles is 'yes'.
+-- !!! In practice a rollback ALWAYS needs that setting, i.e. the owner's approval of a destructive drop: CaseRoleSeed gets
+-- !!! a row from every case seed (every new case, and the first role-level change a Case Admin makes in an old case),
+-- !!! every template change (it marks every case), every global role create and every apply. So the tables hold rows
+-- !!! as soon as the migration has been in use for any time at all. Plan the rollback as a destructive operation from
+-- !!! the start; the empty-table path exists for a rollback straight after a failed release.
 --
 -- What it does
 --   1. Restores the nine functions the up script replaced to the bodies 2026-12-04_case_roles.up.sql (A) and
 --      2026-12-04b_role_team_independent.up.sql (B) wrote, copied verbatim (LF line ends, as committed) from those files:
 --      A: et_role_valid_for_case, et_role_base, et_role_denials, et_case_seed_default_roles, et_case_rolebuilder,
 --         et_rolelist, et_pm_rolepermission, et_pm_reset_permission; B: et_admin_insertupdate_case.
---   2. Drops the ten functions the up script created: et_global_role_apply, et_global_role_apply_preview,
---      et_global_role_template, et_global_rolebuilder, et_global_rolelist, et_global_role_people, et_global_role_changes,
---      et_global_denied_arg, et_role_template, et_case_seeded.
+--   2. Drops the twelve functions the up script created: et_global_role_apply, et_global_role_apply_preview,
+--      et_global_role_template, et_global_rolebuilder, et_global_rolelist, et_global_role_plan, et_global_role_changes,
+--      et_seeded_cases, et_global_roles_lock, et_global_denied_arg, et_role_template, et_case_seeded.
 --   3. Drops tables public."GlobalRoleLog", public."CaseRoleSeed" and public."GlobalRole".
 -- What it does NOT do
 --   * It deletes and changes no row of RoleMaster, PermissionDefault, RolePermission, UserPermission or TeamRelation.
@@ -34,14 +39,16 @@
 --
 -- Safety: one transaction; the same database guard as the up script (etabella_tech_uuid only, unless the session
 -- setting etabella.expected_database names another database). Then, before changing anything, in this order:
---   1. Drift guard: the live body of each of the nineteen functions is hashed as
+--   1. Drift guard: the live body of each of the twenty-one functions is hashed as
 --      md5(btrim(regexp_replace(prosrc, '\s+', ' ', 'g'))), by exact signature, and the script runs only when every one
 --      is the body the up script wrote (the "this script's own" column of its header). Any other body (a later
 --      migration's version, a hand edit) or a missing function stops with "Drift" and nothing is changed, so the
---      rollback never puts A's or B's body over a version it did not write.
+--      rollback never puts A's or B's body over a version it did not write. A database holding the first version of the
+--      up script (commit e9f18414, before fix round 1, never released) is refused here too: roll it back with that
+--      commit's own .down.sql.
 --   2. Release order: roll back anything built on this migration first. Exactly what is checked: the script refuses while
---      the body text (pg_proc.prosrc) of any function other than this migration's nineteen, in any schema except pg_*
---      and information_schema, contains one of the ten new function names as a whole word, or "GlobalRole",
+--      the body text (pg_proc.prosrc) of any function other than this migration's twenty-one, in any schema except pg_*
+--      and information_schema, contains one of the twelve new function names as a whole word, or "GlobalRole",
 --      "CaseRoleSeed" or "GlobalRoleLog" with their double quotes, in any letter case (PostgreSQL folds an unquoted
 --      PUBLIC.ET_GLOBAL_ROLE_CHANGES to et_global_role_changes). Dropping those functions or tables would break such a
 --      function. Not checked here: a name built at run time (dynamic SQL), and callers outside the database (coreapi,
@@ -63,7 +70,7 @@ BEGIN
   IF current_database() <> COALESCE(NULLIF(current_setting('etabella.expected_database', true), ''), 'etabella_tech_uuid') THEN
     RAISE EXCEPTION 'Wrong database for the global roles rollback';
   END IF;
-  -- Drift guard (see the header): only over the up script's own bodies of the nineteen functions.
+  -- Drift guard (see the header): only over the up script's own bodies of the twenty-one functions.
   SELECT string_agg(v.fn || CASE WHEN v.live IS NULL THEN ' does not exist' ELSE ' has md5 ' || v.live END, '; ' ORDER BY v.n)
     INTO bad
     FROM (SELECT t.n, t.fn, t.own,
@@ -72,23 +79,25 @@ BEGIN
             FROM (VALUES
               (1,  'et_rolelist(json, refcursor)',                     '7ce0fef111e71d5a7ef300ea643d5a29'),
               (2,  'et_pm_rolepermission(json, refcursor, refcursor)', 'd5b9a2d683cd2af731f2f56e0486e9ac'),
-              (3,  'et_pm_reset_permission(json, refcursor)',          '294ab9a0dd6155a363a78871e2d3bffc'),
+              (3,  'et_pm_reset_permission(json, refcursor)',          'd915bc8b37ba4f210601fabdcd4f36d4'),
               (4,  'et_role_valid_for_case(uuid, uuid)',               '4884c915bfd50f6de4b11036058e0416'),
               (5,  'et_role_base(uuid)',                               'b67b22c48ddead4c5b698c42e95048bf'),
               (6,  'et_role_denials(uuid, uuid)',                      '05e7521bb7c8346e63084500f0922072'),
-              (7,  'et_case_seed_default_roles(uuid)',                 'b3f3d2a6c5a2bb9ffeac28ffb2ff9e33'),
-              (8,  'et_case_rolebuilder(json, refcursor)',             '6f046e82d49ae8aac4dffedfe21ad3ad'),
-              (9,  'et_admin_insertupdate_case(json, refcursor)',      '0535eb3ba928c3e6b6b61d8aed690093'),
+              (7,  'et_case_seed_default_roles(uuid)',                 '1966d79c9177a33df850a150c9c643e2'),
+              (8,  'et_case_rolebuilder(json, refcursor)',             '4b229368460624227e1643c5971fbdf8'),
+              (9,  'et_admin_insertupdate_case(json, refcursor)',      '7a11b646f3820f4f79f6b854bd3d8cb9'),
               (10, 'et_case_seeded(uuid)',                             'b6b54c776bae7807244a5e00377a4ff5'),
               (11, 'et_role_template(uuid)',                           'a3e235caae07cbdee58562448c74d1f0'),
               (12, 'et_global_denied_arg(jsonb)',                      'b743bf8bbaab066f63fc0f6ab21e35c9'),
-              (13, 'et_global_role_changes(uuid)',                     '211348a15d0c8ab97e1cc6d023c1604a'),
-              (14, 'et_global_role_people(uuid)',                      '43278c6626f8c3ebd0bbe410848b2fcf'),
-              (15, 'et_global_rolelist(json, refcursor)',              '0f00d21877a8e91327589175251ac656'),
-              (16, 'et_global_rolebuilder(json, refcursor)',           'c0a4fd2cc60c1b7c143b3808991a42b3'),
-              (17, 'et_global_role_template(json, refcursor)',         'f028a2ea50b57ff51e757065af97afd8'),
-              (18, 'et_global_role_apply_preview(json, refcursor)',    'f120a598ca8d035a6b298dc9d347cc89'),
-              (19, 'et_global_role_apply(json, refcursor)',            'c8de66feb05a003145fc372077ea18a5')
+              (13, 'et_global_roles_lock(boolean)',                    '861a75274116d9cf0f55d29b92abb11b'),
+              (14, 'et_seeded_cases()',                                '6f407d11c242c5ca313fd11ec8b8801a'),
+              (15, 'et_global_role_changes(uuid[])',                   'b50573fd9c7ab9c97bb7fef135fbc27d'),
+              (16, 'et_global_role_plan(uuid)',                        '2d38e3d28cefe3bafca4ef7bb49f65bf'),
+              (17, 'et_global_rolelist(json, refcursor)',              'e347c1c14f5390fd93ee630326137e10'),
+              (18, 'et_global_rolebuilder(json, refcursor)',           '983006668c84cfb61e2059ec2b144a71'),
+              (19, 'et_global_role_template(json, refcursor)',         'd81955e66d5e08f7cbe4b601db2a5fa5'),
+              (20, 'et_global_role_apply_preview(json, refcursor)',    '18f834e5698d8452c1e44cbc747c52e9'),
+              (21, 'et_global_role_apply(json, refcursor)',            'ab39f0afe00acd65587c9421f06936a1')
             ) t(n, fn, own)) v
    WHERE v.live IS DISTINCT FROM v.own;
   IF bad IS NOT NULL THEN
@@ -99,13 +108,14 @@ BEGIN
     INTO bad
     FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
    WHERE n.nspname NOT LIKE 'pg\_%' AND n.nspname <> 'information_schema'
-     AND p.prosrc ~* '\m(et_case_seeded|et_role_template|et_global_denied_arg|et_global_role_changes|et_global_role_people|et_global_rolelist|et_global_rolebuilder|et_global_role_template|et_global_role_apply_preview|et_global_role_apply)\M|"GlobalRole"|"CaseRoleSeed"|"GlobalRoleLog"'
+     AND p.prosrc ~* '\m(et_case_seeded|et_role_template|et_global_denied_arg|et_global_roles_lock|et_seeded_cases|et_global_role_changes|et_global_role_plan|et_global_rolelist|et_global_rolebuilder|et_global_role_template|et_global_role_apply_preview|et_global_role_apply)\M|"GlobalRole"|"CaseRoleSeed"|"GlobalRoleLog"'
      AND p.oid NOT IN (SELECT r.oid FROM (SELECT to_regprocedure(s) AS oid FROM unnest(ARRAY[
            'public.et_rolelist(json, refcursor)', 'public.et_pm_rolepermission(json, refcursor, refcursor)',
            'public.et_pm_reset_permission(json, refcursor)', 'public.et_role_valid_for_case(uuid, uuid)', 'public.et_role_base(uuid)',
            'public.et_role_denials(uuid, uuid)', 'public.et_case_seed_default_roles(uuid)', 'public.et_case_rolebuilder(json, refcursor)',
            'public.et_admin_insertupdate_case(json, refcursor)', 'public.et_case_seeded(uuid)', 'public.et_role_template(uuid)',
-           'public.et_global_denied_arg(jsonb)', 'public.et_global_role_changes(uuid)', 'public.et_global_role_people(uuid)',
+           'public.et_global_denied_arg(jsonb)', 'public.et_global_roles_lock(boolean)', 'public.et_seeded_cases()',
+           'public.et_global_role_changes(uuid[])', 'public.et_global_role_plan(uuid)',
            'public.et_global_rolelist(json, refcursor)', 'public.et_global_rolebuilder(json, refcursor)',
            'public.et_global_role_template(json, refcursor)', 'public.et_global_role_apply_preview(json, refcursor)',
            'public.et_global_role_apply(json, refcursor)']) s) r
@@ -668,14 +678,16 @@ BEGIN
 END;
 $function$;
 
--- 2. The ten new functions (no CASCADE: anything still depending on them stops the rollback).
+-- 2. The twelve new functions (no CASCADE: anything still depending on them stops the rollback).
 DROP FUNCTION public.et_global_role_apply(json, refcursor);
 DROP FUNCTION public.et_global_role_apply_preview(json, refcursor);
 DROP FUNCTION public.et_global_role_template(json, refcursor);
 DROP FUNCTION public.et_global_rolebuilder(json, refcursor);
 DROP FUNCTION public.et_global_rolelist(json, refcursor);
-DROP FUNCTION public.et_global_role_people(uuid);
-DROP FUNCTION public.et_global_role_changes(uuid);
+DROP FUNCTION public.et_global_role_plan(uuid);
+DROP FUNCTION public.et_global_role_changes(uuid[]);
+DROP FUNCTION public.et_seeded_cases();
+DROP FUNCTION public.et_global_roles_lock(boolean);
 DROP FUNCTION public.et_global_denied_arg(jsonb);
 DROP FUNCTION public.et_role_template(uuid);
 DROP FUNCTION public.et_case_seeded(uuid);
