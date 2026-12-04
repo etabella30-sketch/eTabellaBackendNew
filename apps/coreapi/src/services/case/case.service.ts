@@ -3,6 +3,7 @@ import { Injectable } from '@nestjs/common';
 import { CaseCreationResonce, CaseDeleteReq, CaseDeleteRes, CaseDetailReq, CaseDetailResponce, CaseModal, NotificationDelete, NotificationReq } from '../../interfaces/case.interface';
 import { FilesystemService } from '@app/global/utility/filesystem/filesystem.service';
 import { withHearingWallClock } from './hearing-wall-clock';
+import { isRolesBusy, rolesBusy } from '../permission/roles-busy';
 
 @Injectable()
 export class CaseService {
@@ -15,8 +16,10 @@ export class CaseService {
     async casebuilder(body: CaseModal): Promise<CaseCreationResonce> {
         let res = await this.db.executeRef('admin_insertupdate_case', body);
         if (res.success) {
-            if (body.permission == 'N') {
-                const nCaseid = res.data[0][0]["nCaseid"];
+            const nCaseid = res.data[0][0]["nCaseid"];
+            // Only a case that was created gets its folder and Unassigned issue: a refusal row ('Admin rights required',
+            // or migration D's 'Roles are being updated, try again') has no nCaseid and is passed on as it came.
+            if (body.permission == 'N' && nCaseid) {
                 await this.fs.createDirectoryHierarchy('doc/case' + nCaseid);
                 // Seed the default Unassigned issue (cColor='FFFF00') under
                 // the case's Unassigned claim so QFact captures with no
@@ -33,6 +36,9 @@ export class CaseService {
                 }
             }
             return res.data[0][0];
+        } else if (isRolesBusy(res.error)) {
+            // Migration D: the new case's seed found the global roles key busy (55P03); nothing was written.
+            return rolesBusy();
         } else {
             return { msg: -1, value: 'Creation failed', error: res.error }
         }

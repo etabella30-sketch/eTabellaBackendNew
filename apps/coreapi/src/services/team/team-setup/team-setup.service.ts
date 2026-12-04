@@ -7,6 +7,7 @@ import { isCaseAdmin } from '@app/global/middleware/case.admin.middleware';
 import { Request } from 'express';
 import { HighlightPrefsQuery, HighlightPrefsReq, HighlightPrefsRes, UiModeQuery } from '../../../interfaces/team-setup.interface';
 import { caseUserRow, sameId } from '../team-access';
+import { isDeadlock, rolesBusy } from '../../permission/roles-busy';
 import { TeamBuilderReq, TeamBuilderRes, UserBuilderReq, UserBuilderRes, teamSetup, teamSetupRes, UserDeleteReq, UserDeleteRes, TeamDeleteReq, TeamDeleteRes, UiModeReq, UiModeRes } from 'apps/coreapi/src/interfaces/team-setup.interface';
 
 /** What a userbuilder caller may do; null = nothing. */
@@ -63,7 +64,13 @@ export class TeamSetupService {
             if (res.success) {
                 if (body.nTeamid) {
                     let teamObj = Object.assign(body, { nUserid: res.data[0][0]["nUserid"] });
-                    await this.db.executeRef('user_team_management', teamObj);
+                    const team = await this.db.executeRef('user_team_management', teamObj);
+                    // Migration E review E1: the team step can deadlock with a role change from the global page on
+                    // the same person and case (40P01; PostgreSQL rolled the team step back). The profile save above
+                    // stands; the admin is told to try again. No automatic retry.
+                    if (!team?.success && isDeadlock(team?.error)) {
+                        return rolesBusy();
+                    }
                 }
                 return res.data[0][0];
             } else {
@@ -127,6 +134,10 @@ export class TeamSetupService {
         const res = await this.db.executeRef('user_team_management', { nUserid, nTeamid, nRoleid, nCaseid, nMasterid });
         if (res.success) {
             return { ...res.data[0][0], nUserid, nTeamid };
+        }
+        if (isDeadlock(res.error)) {
+            // Migration E review E1: a deadlock with a role change from the global page (40P01): nothing was written.
+            return rolesBusy();
         }
         return { msg: -1, value: 'Update failed', error: res.error };
     }
