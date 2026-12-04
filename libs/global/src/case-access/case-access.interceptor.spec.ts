@@ -2,7 +2,7 @@ import { ForbiddenException, Logger, Module, ServiceUnavailableException } from 
 import { Test } from '@nestjs/testing';
 import { lastValueFrom, of, throwError } from 'rxjs';
 import { DbService } from '../db/pg/db.service';
-import { CaseAccessGateService } from './case-access-gate';
+import { CaseAccessGate, CaseAccessGateService } from './case-access-gate';
 import {
   CASE_ACCESS_ENFORCE_ENV,
   CASE_ACCESS_EXEMPT_PATHS,
@@ -120,6 +120,8 @@ describe('CaseAccessInterceptor', () => {
     expect(isCaseAccessExempt('/:a/endedcases')).toBe(false);
     expect(isCaseAccessExempt('/admin-dashboard*')).toBe(false);
     expect(isCaseAccessExempt('/(admin-dashboard)/x')).toBe(false);
+    expect(isCaseAccessExempt('/admin-dashboardx/users')).toBe(false);
+    expect(isCaseAccessExempt('/user-dashboard/endedcasesx')).toBe(false);
     expect(isCaseAccessExempt(undefined)).toBe(false);
   });
 
@@ -168,6 +170,17 @@ describe('CaseAccessInterceptor', () => {
     expect(req).toEqual(before);
     await run(req, { kind: 'ended', nCaseid: C }).result.catch(() => undefined);
     expect(req).toEqual(before);
+  });
+});
+
+describe('CaseAccessInterceptor with a real gate', () => {
+  it('an array over 500 elements is refused with the 503 body', async () => {
+    const gate = new CaseAccessGate({ now: () => 1, query: async () => [{ bMember: true, bEnded: false }] });
+    const body = { jCaseids: [...Array.from({ length: 500 }, () => C), U] };
+    const ctx: any = { getType: () => 'http', switchToHttp: () => ({ getRequest: () => jwtReq({ body }) }) };
+    const err: any = await lastValueFrom(new CaseAccessInterceptor(gate as any, { enforced: () => true }).intercept(ctx, { handle: () => of('ok') } as any)).catch(e => e);
+    expect(err).toBeInstanceOf(ServiceUnavailableException);
+    expect(err.getResponse()).toEqual({ message: 'Access check unavailable.', cCode: 'check_unavailable' });
   });
 });
 

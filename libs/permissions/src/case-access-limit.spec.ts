@@ -6,6 +6,7 @@ import {
   CASE_OF_REF_SQL,
   CASE_REF_KEYS,
   collectCaseRefs,
+  scanCaseRefs,
 } from './case-access-limit';
 
 const A = '11111111-1111-4111-8111-111111111111';
@@ -118,9 +119,17 @@ describe('collectCaseRefs canonical forms', () => {
   it('reads every element of an array on a child key', () => {
     expect(collectCaseRefs({ nSesid: [A, B] })).toEqual([{ kind: 'session', id: A }, { kind: 'session', id: B }]);
   });
-  it('reads at most 500 elements per key', () => {
-    const ids = Array.from({ length: 501 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`);
-    expect(collectCaseRefs({ jCaseids: ids })).toHaveLength(500);
+  const many = (n: number) => Array.from({ length: n }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`);
+  it('reports overflow for 501 elements (array or JSON text), never silently cutting', () => {
+    expect(scanCaseRefs({ jCaseids: many(501) }).overflow).toBe(true);
+    expect(scanCaseRefs({ jCaseids: JSON.stringify(many(501)) }).overflow).toBe(true);
+    expect(scanCaseRefs({ nSesid: many(501) }).overflow).toBe(true);
+  });
+  it('reads exactly 500 elements in full with no overflow', () => {
+    const scan = scanCaseRefs({ jCaseids: many(500) });
+    expect(scan.overflow).toBe(false);
+    expect(scan.refs).toHaveLength(500);
+    expect(collectCaseRefs({ jCaseids: many(500) })).toHaveLength(500);
   });
   it.each([[''], ['null'], ['0'], [0], ['abc'], ['{}'], [[['x']]]])('still ignores %p', value => {
     expect(collectCaseRefs({ nCaseid: value })).toEqual([]);

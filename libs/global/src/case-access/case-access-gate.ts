@@ -2,7 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import {
   CASE_ACCESS_STATE_SQL,
   CASE_OF_REF_SQL,
-  collectCaseRefs,
+  scanCaseRefs,
   CaseRef,
 } from '@app/permissions';
 import { ModuleRef } from '@nestjs/core';
@@ -63,7 +63,9 @@ export class CaseAccessGate {
     const refs: CaseRef[] = [];
     const seenRef = new Set<string>();
     for (const source of sources) {
-      for (const ref of collectCaseRefs(source)) {
+      const scan = scanCaseRefs(source);
+      if (scan.overflow) return { kind: 'unavailable' }; // an array too long to read in full is never cut
+      for (const ref of scan.refs) {
         const key = `${ref.kind}:${ref.id}`;
         if (seenRef.has(key)) continue;
         seenRef.add(key);
@@ -85,6 +87,11 @@ export class CaseAccessGate {
       if (state.bMember && state.bEnded) return { kind: 'ended', nCaseid };
     }
     return { kind: 'pass' };
+  }
+
+  /** Entries held per cache (read-only, for tests and diagnostics). */
+  get size(): { state: number; child: number } {
+    return { state: this.stateCache.size, child: this.childCache.size };
   }
 
   /** Forget the cached answer for one person and case. */

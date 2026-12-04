@@ -25,7 +25,7 @@ export const CASE_REF_KEYS: Readonly<Record<string, CaseRefKind>> = Object.freez
   nUPid: 'upload',
 });
 
-/** Elements read per key; a longer array is cut, not refused. */
+/** Longest array read per key. A longer one is not cut: it is reported as overflow and the gate refuses the request. */
 export const CASE_REF_MAX_ELEMENTS = 500;
 
 /**
@@ -43,22 +43,29 @@ function canonicalUuid(value: unknown): string | null {
 }
 
 /** The candidate values of one key: an array's elements, JSON text read as an array (case keys), or the value itself. */
-function candidates(key: string, kind: CaseRefKind, value: unknown): readonly unknown[] {
+function candidates(key: string, kind: CaseRefKind, value: unknown): { items: readonly unknown[]; overflow: boolean } {
   let v = value;
   if (typeof v === 'string' && (key === 'jCaseids' || kind === 'case') && v.trim().startsWith('[')) {
-    try { v = JSON.parse(v); } catch { return []; }
+    try { v = JSON.parse(v); } catch { return { items: [], overflow: false }; }
   }
-  return Array.isArray(v) ? v.slice(0, CASE_REF_MAX_ELEMENTS) : [v];
+  if (!Array.isArray(v)) return { items: [v], overflow: false };
+  return { items: v.slice(0, CASE_REF_MAX_ELEMENTS), overflow: v.length > CASE_REF_MAX_ELEMENTS };
 }
 
-/** Every case reference in a query or body object. Only own, top-level keys; UUID text in any form Postgres accepts; duplicates removed. */
-export function collectCaseRefs(source: unknown): readonly CaseRef[] {
-  if (source === null || typeof source !== 'object' || Array.isArray(source)) return [];
+/** What a query or body names. `overflow` is true when any key held an array longer than CASE_REF_MAX_ELEMENTS. */
+export interface CaseRefScan { refs: readonly CaseRef[]; overflow: boolean }
+
+/** Every case reference in a query or body object, and whether any key's array was too long to read in full. */
+export function scanCaseRefs(source: unknown): CaseRefScan {
   const out: CaseRef[] = [];
+  let overflow = false;
+  if (source === null || typeof source !== 'object' || Array.isArray(source)) return { refs: out, overflow };
   const seen = new Set<string>();
   for (const [key, kind] of Object.entries(CASE_REF_KEYS)) {
     if (!Object.prototype.hasOwnProperty.call(source, key)) continue;
-    for (const item of candidates(key, kind, (source as Record<string, unknown>)[key])) {
+    const found = candidates(key, kind, (source as Record<string, unknown>)[key]);
+    if (found.overflow) overflow = true;
+    for (const item of found.items) {
       const id = canonicalUuid(item);
       if (id === null) continue;
       const dedupe = `${kind}:${id}`;
@@ -67,7 +74,12 @@ export function collectCaseRefs(source: unknown): readonly CaseRef[] {
       out.push({ kind, id });
     }
   }
-  return out;
+  return { refs: out, overflow };
+}
+
+/** Every case reference in a query or body object (UUID text in any form Postgres accepts; duplicates removed). Callers that must fail closed use scanCaseRefs. */
+export function collectCaseRefs(source: unknown): readonly CaseRef[] {
+  return scanCaseRefs(source).refs;
 }
 
 /** $1 = id. One row { nCaseid } or none. One constant per non-'case' kind. */

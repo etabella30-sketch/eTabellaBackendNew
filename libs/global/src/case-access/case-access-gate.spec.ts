@@ -144,16 +144,24 @@ describe('CaseAccessGate', () => {
     expect(stateCalls(m.calls)).toBe(before + 1); // gone
   });
 
-  it('at the cap sweeps expired entries first, so a fresh one is not evicted', async () => {
+  it('at the cap sweeps expired entries first (map size drops)', async () => {
     const m = make();
     for (let i = 0; i < CASE_ACCESS_CACHE_MAX - 1; i++) await m.gate.check(user, [{ nCaseid: uuid(i) }]);
     m.advance(59_000);
-    await m.gate.check(user, [{ nCaseid: uuid(50_000) }]); // fresh, last of the 10 000
-    m.advance(1_000); // the first 9 999 are now expired, 50 000 is 1 s old
-    await m.gate.check(user, [{ nCaseid: uuid(50_001) }]); // at the cap: sweep, no eviction needed
-    const before = stateCalls(m.calls);
-    await m.gate.check(user, [{ nCaseid: uuid(50_000) }]);
-    expect(stateCalls(m.calls)).toBe(before);
+    await m.gate.check(user, [{ nCaseid: uuid(50_000) }]); // fresh, the 10 000th
+    expect(m.gate.size.state).toBe(CASE_ACCESS_CACHE_MAX);
+    m.advance(1_000); // the first 9 999 are expired, 50 000 is 1 s old
+    await m.gate.check(user, [{ nCaseid: uuid(50_001) }]);
+    expect(m.gate.size.state).toBe(2);
+  });
+
+  it('an array over 500 elements is unavailable with no query, even with an ended case last', async () => {
+    const m = make({ [C2]: { bMember: true, bEnded: true } });
+    const ok = Array.from({ length: 500 }, () => C1);
+    expect(await m.gate.check(user, [{ jCaseids: [...ok, C2] }])).toEqual({ kind: 'unavailable' });
+    expect(await m.gate.check(user, [{ jCaseids: JSON.stringify([...ok, C2]) }])).toEqual({ kind: 'unavailable' });
+    expect(m.calls).toHaveLength(0);
+    expect(await m.gate.check({ userId: U, isAdmin: true }, [{ jCaseids: [...ok, C2] }])).toEqual({ kind: 'pass' });
   });
 
   it('more than 200 distinct refs is unavailable with no query; exactly 200 is checked', async () => {
