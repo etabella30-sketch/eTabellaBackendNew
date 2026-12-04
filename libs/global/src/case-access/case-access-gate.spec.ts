@@ -1,5 +1,5 @@
 import { CASE_ACCESS_STATE_SQL, CASE_OF_REF_SQL } from '@app/permissions';
-import { CaseAccessGate } from './case-access-gate';
+import { CaseAccessGate, CASE_ACCESS_CACHE_MAX } from './case-access-gate';
 
 const U = '10000000-0000-4000-8000-000000000001';
 const C1 = '20000000-0000-4000-8000-000000000001';
@@ -62,9 +62,35 @@ describe('CaseAccessGate', () => {
     expect(m.calls).toHaveLength(2);
   });
 
-  it('first ended case wins across two cases', async () => {
-    const m = make({ [C2]: { bMember: true, bEnded: true } });
-    expect(await m.gate.check(user, [{ nCaseid: C1 }, { jCaseids: [C2] }])).toEqual({ kind: 'ended', nCaseid: C2 });
+  it('first ended case in ref order wins when two are ended', async () => {
+    const m = make({ [C1]: { bMember: true, bEnded: true }, [C2]: { bMember: true, bEnded: true } });
+    expect(await m.gate.check(user, [{ jCaseids: [C1, C2] }])).toEqual({ kind: 'ended', nCaseid: C1 });
+    expect(await m.gate.check(user, [{ jCaseids: [C2, C1] }])).toEqual({ kind: 'ended', nCaseid: C2 });
+  });
+
+  it('a case in an array, braced or JSON text is gated like a plain one', async () => {
+    const m = make({ [C1]: { bMember: true, bEnded: true } });
+    expect(await m.gate.check(user, [{ nCaseid: [C1] }])).toEqual({ kind: 'ended', nCaseid: C1 });
+    expect(await m.gate.check(user, [{ nCaseid: `{${C1.toUpperCase()}}` }])).toEqual({ kind: 'ended', nCaseid: C1 });
+    expect(await m.gate.check(user, [{ jCaseids: JSON.stringify([C1]) }])).toEqual({ kind: 'ended', nCaseid: C1 });
+  });
+
+  it('an upper-case id hits the cache of the lower-case one; forget takes upper-case input', async () => {
+    const m = make();
+    await m.gate.check(user, [{ nCaseid: C1 }]);
+    await m.gate.check({ userId: U.toUpperCase(), isAdmin: false }, [{ nCaseid: C1.toUpperCase() }]);
+    expect(stateCalls(m.calls)).toBe(1);
+    m.gate.forget(U.toUpperCase(), C1.toUpperCase());
+    await m.gate.check(user, [{ nCaseid: C1 }]);
+    expect(stateCalls(m.calls)).toBe(2);
+  });
+
+  it('a clock stepped backwards counts as expired', async () => {
+    const m = make();
+    await m.gate.check(user, [{ nCaseid: C1 }]);
+    m.advance(-1);
+    await m.gate.check(user, [{ nCaseid: C1 }]);
+    expect(stateCalls(m.calls)).toBe(2);
   });
 
   it('caches the state 60 000 ms: 59 999 hit, 60 000 miss', async () => {
@@ -107,10 +133,27 @@ describe('CaseAccessGate', () => {
     expect(await m.gate.check(user, [{ nCaseid: C1 }])).toEqual({ kind: 'ended', nCaseid: C1 });
   });
 
-  it('keeps the state cache at or under 10 000 entries', async () => {
+  it('at the cap evicts the oldest entry and keeps the fresh ones', async () => {
     const m = make();
-    for (let i = 0; i < 10_001; i++) await m.gate.check(user, [{ nCaseid: uuid(i) }]);
-    expect((m.gate as any).stateCache.size).toBeLessThanOrEqual(10_000);
+    for (let i = 0; i < CASE_ACCESS_CACHE_MAX; i++) { await m.gate.check(user, [{ nCaseid: uuid(i) }]); m.advance(1); }
+    await m.gate.check(user, [{ nCaseid: uuid(CASE_ACCESS_CACHE_MAX) }]); // evicts uuid(0)
+    const before = stateCalls(m.calls);
+    await m.gate.check(user, [{ nCaseid: uuid(1) }]);
+    expect(stateCalls(m.calls)).toBe(before); // still cached
+    await m.gate.check(user, [{ nCaseid: uuid(0) }]);
+    expect(stateCalls(m.calls)).toBe(before + 1); // gone
+  });
+
+  it('at the cap sweeps expired entries first, so a fresh one is not evicted', async () => {
+    const m = make();
+    for (let i = 0; i < CASE_ACCESS_CACHE_MAX - 1; i++) await m.gate.check(user, [{ nCaseid: uuid(i) }]);
+    m.advance(59_000);
+    await m.gate.check(user, [{ nCaseid: uuid(50_000) }]); // fresh, last of the 10 000
+    m.advance(1_000); // the first 9 999 are now expired, 50 000 is 1 s old
+    await m.gate.check(user, [{ nCaseid: uuid(50_001) }]); // at the cap: sweep, no eviction needed
+    const before = stateCalls(m.calls);
+    await m.gate.check(user, [{ nCaseid: uuid(50_000) }]);
+    expect(stateCalls(m.calls)).toBe(before);
   });
 
   it('more than 200 distinct refs is unavailable with no query; exactly 200 is checked', async () => {

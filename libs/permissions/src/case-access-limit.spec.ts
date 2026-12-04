@@ -31,7 +31,7 @@ describe('collectCaseRefs', () => {
     ]);
   });
 
-  it.each([[''], ['null'], ['undefined'], ['0'], [0], [null], ['not-a-uuid'], [{ id: A }], [[A]]])(
+  it.each([[''], ['null'], ['undefined'], ['0'], [0], [null], ['not-a-uuid'], [{ id: A }]])(
     'ignores the value %p on nCaseid',
     value => {
       expect(collectCaseRefs({ nCaseid: value })).toEqual([]);
@@ -95,5 +95,34 @@ describe('CASE_REF_KEYS and SQL constants', () => {
     expect(CASE_ACCESS_ENDED_CODE).toBe('case_access_ended');
     expect(CASE_ACCESS_ENDED_MESSAGE).toBe('Your access to this case has ended.');
     expect(CASE_ACCESS_CHECK_UNAVAILABLE_CODE).toBe('check_unavailable');
+  });
+});
+
+describe('collectCaseRefs canonical forms', () => {
+  const U = A.toUpperCase();
+  const plain = [{ kind: 'case', id: A }];
+  it('reads an array value (nCaseid[]=...)', () => {
+    expect(collectCaseRefs({ nCaseid: [A] })).toEqual(plain);
+  });
+  it('reads braced, hyphen-less, upper-case and padded text', () => {
+    expect(collectCaseRefs({ nCaseid: `{${A}}` })).toEqual(plain);
+    expect(collectCaseRefs({ nCaseid: A.replace(/-/g, '') })).toEqual(plain);
+    expect(collectCaseRefs({ nCaseid: U })).toEqual(plain);
+    expect(collectCaseRefs({ nCaseid: ` {${U.replace(/-/g, '')}} ` })).toEqual(plain);
+  });
+  it('reads jCaseids sent as JSON text, and a JSON array on nCaseid', () => {
+    expect(collectCaseRefs({ jCaseids: JSON.stringify([A, A2]) })).toEqual([{ kind: 'case', id: A }, { kind: 'case', id: A2 }]);
+    expect(collectCaseRefs({ nCaseid: JSON.stringify([A]) })).toEqual(plain);
+    expect(collectCaseRefs({ jCaseids: '[not json' })).toEqual([]);
+  });
+  it('reads every element of an array on a child key', () => {
+    expect(collectCaseRefs({ nSesid: [A, B] })).toEqual([{ kind: 'session', id: A }, { kind: 'session', id: B }]);
+  });
+  it('reads at most 500 elements per key', () => {
+    const ids = Array.from({ length: 501 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`);
+    expect(collectCaseRefs({ jCaseids: ids })).toHaveLength(500);
+  });
+  it.each([[''], ['null'], ['0'], [0], ['abc'], ['{}'], [[['x']]]])('still ignores %p', value => {
+    expect(collectCaseRefs({ nCaseid: value })).toEqual([]);
   });
 });

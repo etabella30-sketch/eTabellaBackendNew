@@ -5,6 +5,7 @@ import {
   collectCaseRefs,
   CaseRef,
 } from '@app/permissions';
+import { ModuleRef } from '@nestjs/core';
 import { DbService } from '../db/pg/db.service';
 
 export type CaseAccessVerdict =
@@ -28,9 +29,15 @@ export const CASE_ACCESS_MAX_REFS = 200;
 
 interface Entry<T> { value: T; atMs: number }
 
+/** Younger than ttl; a negative age (clock stepped backwards) is not fresh. */
+function fresh(now: number, atMs: number, ttl: number): boolean {
+  const age = now - atMs;
+  return age >= 0 && age < ttl;
+}
+
 function remember<T>(map: Map<string, Entry<T>>, key: string, value: T, now: number, ttl: number): void {
   if (map.size >= CASE_ACCESS_CACHE_MAX && !map.has(key)) {
-    for (const [k, v] of map) if (now - v.atMs >= ttl) map.delete(k);
+    for (const [k, v] of map) if (!fresh(now, v.atMs, ttl)) map.delete(k);
     if (map.size >= CASE_ACCESS_CACHE_MAX) {
       const oldest = map.keys().next();
       if (!oldest.done) map.delete(oldest.value);
@@ -90,7 +97,7 @@ export class CaseAccessGate {
     const key = `${ref.kind}:${ref.id}`;
     const now = this.deps.now();
     const hit = this.childCache.get(key);
-    if (hit && now - hit.atMs < CASE_ACCESS_CHILD_CACHE_MS) return hit.value;
+    if (hit && fresh(now, hit.atMs, CASE_ACCESS_CHILD_CACHE_MS)) return hit.value;
     const sql = CASE_OF_REF_SQL[ref.kind as Exclude<CaseRef['kind'], 'case'>];
     const rows = await this.deps.query(sql, [ref.id]);
     if (rows === null) return undefined;
@@ -106,7 +113,7 @@ export class CaseAccessGate {
     const key = `${userId}:${nCaseid}`;
     const now = this.deps.now();
     const hit = this.stateCache.get(key);
-    if (hit && now - hit.atMs < CASE_ACCESS_STATE_CACHE_MS) return hit.value;
+    if (hit && fresh(now, hit.atMs, CASE_ACCESS_STATE_CACHE_MS)) return hit.value;
     const rows = await this.deps.query(CASE_ACCESS_STATE_SQL, [userId, nCaseid]);
     if (rows === null || rows.length !== 1) return null;
     const state = { bMember: rows[0].bMember === true, bEnded: rows[0].bEnded === true };
@@ -119,12 +126,18 @@ export class CaseAccessGate {
 export class CaseAccessGateService extends CaseAccessGate {
   private static readonly logger = new Logger('CaseAccessGate');
 
-  constructor(db: DbService) {
+  /**
+   * DbService is found at first use, anywhere in the host's container (no live host exports it app-wide; see
+   * libs/platform-cloud/src/host-services.ts), so the module boots in every host.
+   */
+  constructor(ref: ModuleRef) {
+    let found: DbService | undefined;
+    const db = (): DbService => (found ??= ref.get(DbService, { strict: false }));
     super({
       now: () => Date.now(),
       query: async (sql, params) => {
         try {
-          const res: any = await db.rowQuery(sql, [...params]);
+          const res: any = await db().rowQuery(sql, [...params]);
           return res?.success && Array.isArray(res.data) ? res.data : null;
         } catch (error) {
           CaseAccessGateService.logger.warn(`case access look-up failed: ${(error as Error)?.message ?? 'error'}`);

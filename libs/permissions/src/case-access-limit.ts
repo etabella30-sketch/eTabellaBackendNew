@@ -2,7 +2,6 @@
  * Per-case access limit, the pure part: which cases a request names (directly or through a child id), and the SQL
  * texts the server gate runs. No database, clock or Nest wiring here; the gate lives with the hosts.
  */
-import { isUuidText } from '@app/api-kernel';
 
 export type CaseRefKind =
   | 'case' | 'bundleDetail' | 'bundle' | 'section' | 'session' | 'fact' | 'task' | 'export' | 'present' | 'upload';
@@ -26,26 +25,46 @@ export const CASE_REF_KEYS: Readonly<Record<string, CaseRefKind>> = Object.freez
   nUPid: 'upload',
 });
 
-/** Every case reference in a query or body object. Only own, top-level keys; only UUID text; duplicates removed. */
+/** Elements read per key; a longer array is cut, not refused. */
+export const CASE_REF_MAX_ELEMENTS = 500;
+
+/**
+ * The lower-case 8-4-4-4-12 form of a value Postgres' ::uuid would read as one: surrounding whitespace, one pair of
+ * braces and hyphens are dropped, then exactly 32 hex digits must remain. Anything else is null (no ref).
+ */
+function canonicalUuid(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  let text = value.trim();
+  if (text.startsWith('{') && text.endsWith('}')) text = text.slice(1, -1);
+  text = text.replace(/-/g, '');
+  if (!/^[0-9a-f]{32}$/i.test(text)) return null;
+  text = text.toLowerCase();
+  return `${text.slice(0, 8)}-${text.slice(8, 12)}-${text.slice(12, 16)}-${text.slice(16, 20)}-${text.slice(20)}`;
+}
+
+/** The candidate values of one key: an array's elements, JSON text read as an array (case keys), or the value itself. */
+function candidates(key: string, kind: CaseRefKind, value: unknown): readonly unknown[] {
+  let v = value;
+  if (typeof v === 'string' && (key === 'jCaseids' || kind === 'case') && v.trim().startsWith('[')) {
+    try { v = JSON.parse(v); } catch { return []; }
+  }
+  return Array.isArray(v) ? v.slice(0, CASE_REF_MAX_ELEMENTS) : [v];
+}
+
+/** Every case reference in a query or body object. Only own, top-level keys; UUID text in any form Postgres accepts; duplicates removed. */
 export function collectCaseRefs(source: unknown): readonly CaseRef[] {
   if (source === null || typeof source !== 'object' || Array.isArray(source)) return [];
   const out: CaseRef[] = [];
   const seen = new Set<string>();
-  const add = (kind: CaseRefKind, value: unknown): void => {
-    if (!isUuidText(value)) return;
-    const id = value.toLowerCase();
-    const key = `${kind}:${id}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    out.push({ kind, id });
-  };
   for (const [key, kind] of Object.entries(CASE_REF_KEYS)) {
     if (!Object.prototype.hasOwnProperty.call(source, key)) continue;
-    const value = (source as Record<string, unknown>)[key];
-    if (key === 'jCaseids') {
-      if (Array.isArray(value)) for (const item of value) add(kind, item);
-    } else {
-      add(kind, value);
+    for (const item of candidates(key, kind, (source as Record<string, unknown>)[key])) {
+      const id = canonicalUuid(item);
+      if (id === null) continue;
+      const dedupe = `${kind}:${id}`;
+      if (seen.has(dedupe)) continue;
+      seen.add(dedupe);
+      out.push({ kind, id });
     }
   }
   return out;
