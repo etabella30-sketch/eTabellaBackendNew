@@ -68,7 +68,8 @@ export interface RowQueryDb {
 export const REALTIME_ACCESS_RECHECK_MS = 60_000;
 
 /** Per-socket cache of sessions this socket has been allowed into (positive results only): session id to the time it was checked. */
-const CACHE_KEY = 'rtSessions';
+export const RT_SESSIONS_CACHE_KEY = 'rtSessions';
+const CACHE_KEY = RT_SESSIONS_CACHE_KEY;
 /** In-flight lookups on this socket, so concurrent checks for one session share a query. */
 const PENDING_KEY = 'rtSessionsPending';
 
@@ -82,8 +83,7 @@ export class RealtimeSessionAccess {
    * no removes the entry. Negative answers are never cached. A clock that moved back counts as expired.
    * There are no timers: the check happens on use. Global admins are never queried.
    */
-  // Known gap (owner decision pending, no eviction in this change): a room already joined is not re-checked here.
-  // A socket connected before the person's access ended keeps that room's broadcasts until it leaves, reloads or disconnects.
+  // A room already joined is re-checked every REALTIME_ACCESS_RECHECK_MS by RealtimeAccessSweep (realtime-access-sweep.ts).
   async canSeeSession(client: { data?: any }, nSesid: unknown): Promise<boolean> {
     const data = client?.data;
     if (!data || data.kind !== 'user' || !isUuid(data.userId) || !isUuid(nSesid)) return false;

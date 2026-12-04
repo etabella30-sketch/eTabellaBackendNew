@@ -481,3 +481,41 @@ describe('EventsGateway — afterInit', () => {
     expect(sync.server).toBe(server);
   });
 });
+
+describe('EventsGateway - access sweep timer', () => {
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  it('starts one unref-ed 60 s interval on init, passes it the local sockets, and clears it on shutdown', () => {
+    const { gateway, server } = makeGateway();
+    const local = new Map<string, any>([['a', { id: 'a' }]]);
+    (server as any).sockets = { sockets: local };
+    gateway.server = server as any;
+    const setSpy = jest.spyOn(global, 'setInterval');
+    const sweepOnce = jest.fn().mockResolvedValue(0);
+    (gateway as any).accessSweep = { sweepOnce };
+    gateway.afterInit(server as any);
+    gateway.afterInit(server as any); // twice: still one timer
+    const sweepCalls = setSpy.mock.calls.filter(c => c[1] === 60_000);
+    expect(sweepCalls).toHaveLength(1);
+    const timer = setSpy.mock.results[setSpy.mock.calls.indexOf(sweepCalls[0])].value as any;
+    expect(typeof timer.hasRef === 'function' ? timer.hasRef() : false).toBe(false);
+    jest.advanceTimersByTime(60_000);
+    expect(sweepOnce).toHaveBeenCalledTimes(1);
+    expect(Array.from(sweepOnce.mock.calls[0][0])).toEqual(Array.from(local.values()));
+    (gateway as any).onModuleDestroy();
+    jest.advanceTimersByTime(180_000);
+    expect(sweepOnce).toHaveBeenCalledTimes(1);
+    setSpy.mockRestore();
+  });
+
+  it('a sweep that rejects does not escape the timer', async () => {
+    const { gateway, server } = makeGateway();
+    gateway.server = server as any;
+    (gateway as any).accessSweep = { sweepOnce: jest.fn().mockRejectedValue(new Error('x')) };
+    gateway.afterInit(server as any);
+    jest.advanceTimersByTime(60_000);
+    await Promise.resolve();
+    (gateway as any).onModuleDestroy();
+  });
+});
