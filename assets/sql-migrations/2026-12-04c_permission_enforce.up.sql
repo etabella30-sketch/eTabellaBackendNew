@@ -14,12 +14,16 @@
 --   * public."PermissionEnforce": one row per permission whose switch was ever set (nPMid, bEnforce, who, when). No
 --     row = off. This script inserts no row, so every switch is off at release.
 --   * public.et_pm_enforcement_list(json, refcursor): in nMasterid. A super admin gets one row per PermissionModule row,
---     in nSerial order: { nPMid int, cModule, cType, bEnforce boolean, nBlocked int }. nBlocked = the number of
---     distinct PEOPLE (users, not memberships: one person denied the module in four cases counts once) who have a
---     UserPermission row for the module in a case that exists in CaseMaster (the rule of et_pm_get_user_permission,
---     which starts from CaseMaster) and where they also have an active TeamRelation row (cStatus 'A'), and whose
---     UserMaster row has isAdmin not true. Anyone else, and a missing, NULL or malformed nMasterid: one row
---     { msg -1, value 'Not allowed' }.
+--     in nSerial order: { nPMid int, cModule, cType, bEnforce boolean, nBlocked int, nBlockedDisabled int }. Both
+--     counts are of distinct PEOPLE (users, not memberships: one person denied the module in four cases counts once)
+--     who have a UserPermission row for the module in a case that exists in CaseMaster (the rule of
+--     et_pm_get_user_permission, which starts from CaseMaster) and where they also have an active TeamRelation row
+--     (cStatus 'A'), and whose UserMaster row has isAdmin not true. nBlocked counts those whose account is enabled,
+--     nBlockedDisabled those whose account is disabled (owner, 2026-12-04); each person is in exactly one of the two,
+--     and both are 0, never NULL, when nobody is denied. Enabled = UserMaster."cStatus" is exactly 'A', the rule sign-in
+--     applies (et_signin returns only "cStatus" = 'A' accounts); anything else, NULL included, is disabled. A disabled
+--     person's denials and role are kept and count in nBlocked again once the account is enabled. Anyone else, and a
+--     missing, NULL or malformed nMasterid: one row { msg -1, value 'Not allowed' }.
 --   * public.et_pm_enforcement_set(json, refcursor): in nMasterid, nPMid, bEnforce (a JSON boolean or the text 'true' /
 --     'false'). One row back: { msg, value }. Checked in this order, and a refusal writes nothing: not a super admin
 --     -> 'Not allowed'; nPMid not an integer or not in PermissionModule -> 'Unknown permission'; bEnforce anything
@@ -91,9 +95,9 @@ CREATE TABLE IF NOT EXISTS public."PermissionEnforce" (
   "nPMid" int PRIMARY KEY, "bEnforce" boolean NOT NULL DEFAULT false,
   "nModifyid" uuid, "dModifyDt" timestamp);
 
--- Super admin: every module in nSerial order, with its switch and the number of people it would limit (see the
--- header; denials in a case missing from CaseMaster are not counted). Anyone else: one row
--- { msg -1, value 'Not allowed' }.
+-- Super admin: every module in nSerial order, with its switch, the number of enabled people it would limit (nBlocked)
+-- and the number of disabled accounts with the same denial (nBlockedDisabled), see the header; denials in a case
+-- missing from CaseMaster are not counted. Anyone else: one row { msg -1, value 'Not allowed' }.
 CREATE OR REPLACE FUNCTION public.et_pm_enforcement_list(parameter json, ref refcursor)
 RETURNS refcursor LANGUAGE plpgsql AS $fn$
 DECLARE v_actor uuid;
@@ -108,10 +112,12 @@ BEGIN
   END IF;
   OPEN ref FOR
     SELECT m."nPMid"::int AS "nPMid", m."cModule", m."cType", COALESCE(e."bEnforce", false) AS "bEnforce",
-           COALESCE(b.n, 0)::int AS "nBlocked"
+           COALESCE(b.n, 0)::int AS "nBlocked", COALESCE(b.n_disabled, 0)::int AS "nBlockedDisabled"
       FROM public."PermissionModule" m
       LEFT JOIN public."PermissionEnforce" e ON e."nPMid" = m."nPMid"
-      LEFT JOIN (SELECT up."nPMid", count(DISTINCT up."nUserid") AS n
+      LEFT JOIN (SELECT up."nPMid",
+                        count(DISTINCT up."nUserid") FILTER (WHERE u."cStatus" = 'A') AS n,
+                        count(DISTINCT up."nUserid") FILTER (WHERE u."cStatus" IS DISTINCT FROM 'A') AS n_disabled
                    FROM public."UserPermission" up
                    JOIN public."CaseMaster" c ON c."nCaseid" = up."nCaseid"
                    JOIN public."UserMaster" u ON u."nUserid" = up."nUserid"

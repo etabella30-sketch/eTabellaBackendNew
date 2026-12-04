@@ -86,6 +86,16 @@ INSERT INTO public."UserMaster" ("nUserid", "cFname", "cLname", "isAdmin") VALUE
   (pg_temp.u(9), 'u9', 'member c1, no denial', false),
   (pg_temp.u(10), 'u10', 'no case', false),
   (pg_temp.u(11), 'u11', 'member of c3, a case missing from CaseMaster', false);
+-- Disabled accounts (owner, 2026-12-04: left out of nBlocked, counted apart in nBlockedDisabled). Disabled = cStatus is
+-- not exactly 'A' (sign-in, et_signin, returns only "cStatus" = 'A' accounts), NULL included. Every user above is 'A'
+-- (the column default).
+INSERT INTO public."UserMaster" ("nUserid", "cFname", "cLname", "isAdmin", "cStatus") VALUES
+  (pg_temp.u(12), 'u12', 'disabled (I), member c1', false, 'I'),
+  (pg_temp.u(13), 'u13', 'disabled (D), member c1 and c2', false, 'D'),
+  (pg_temp.u(14), 'u14', 'disabled super admin, member c1', true, 'I'),
+  (pg_temp.u(15), 'u15', 'disabled, inactive member c1 only', false, 'I'),
+  (pg_temp.u(16), 'u16', 'disabled, member of c3 (missing from CaseMaster) only', false, 'I'),
+  (pg_temp.u(17), 'u17', 'cStatus NULL, member c2', false, NULL);
 -- c3 has members and denials but no CaseMaster row (a case id left behind).
 INSERT INTO public."CaseMaster" ("nCaseid", "cCasename") VALUES (pg_temp.c(1), 'c1'), (pg_temp.c(2), 'c2');
 -- Memberships (cStatus 'A' = active, 'I' = inactive). Teams: 3...11 and 3...12 in c1, 3...21 in c2, 3...31 in c3.
@@ -100,14 +110,24 @@ INSERT INTO public."TeamRelation" ("nCaseid", "nTeamid", "nUserid", "cStatus") V
   (pg_temp.c(1), '30000000-0000-4000-8000-000000000012', pg_temp.u(7), 'I'),
   (pg_temp.c(1), '30000000-0000-4000-8000-000000000011', pg_temp.u(8), 'A'),
   (pg_temp.c(1), '30000000-0000-4000-8000-000000000011', pg_temp.u(9), 'A'),
-  (pg_temp.c(3), '30000000-0000-4000-8000-000000000031', pg_temp.u(11), 'A');
--- Denials (UserPermission). nBlocked counts people, not memberships, in cases that exist. RT (15): 11 rows, 10 distinct
--- (case, user) pairs, 9 distinct users, of whom 4 would be limited:
---   counted   u1 (c1), u2 (c1 AND c2: denied in two cases, an active member of both, counted once), u6 (c2, isAdmin
---             NULL), u7 (c1: two RT rows, one active and one inactive membership row)
---   left out  u3 (c1, inactive membership only), u4 (c1, super admin), u5 (c1, no membership), u8 (c2, a member of c1
---             only), u11 (c3: an active member, but c3 is not in CaseMaster)
--- PT (5): u1 (c1), u2 (c2), u7 (c1) counted, u3 and u4 left out: 3. CT (2): u8 (c1): 1. UM (8): u1 (c1): 1. Others: 0.
+  (pg_temp.c(3), '30000000-0000-4000-8000-000000000031', pg_temp.u(11), 'A'),
+  (pg_temp.c(1), '30000000-0000-4000-8000-000000000011', pg_temp.u(12), 'A'),
+  (pg_temp.c(1), '30000000-0000-4000-8000-000000000011', pg_temp.u(13), 'A'),
+  (pg_temp.c(2), '30000000-0000-4000-8000-000000000021', pg_temp.u(13), 'A'),
+  (pg_temp.c(1), '30000000-0000-4000-8000-000000000011', pg_temp.u(14), 'A'),
+  (pg_temp.c(1), '30000000-0000-4000-8000-000000000011', pg_temp.u(15), 'I'),
+  (pg_temp.c(3), '30000000-0000-4000-8000-000000000031', pg_temp.u(16), 'A'),
+  (pg_temp.c(2), '30000000-0000-4000-8000-000000000021', pg_temp.u(17), 'A');
+-- Denials (UserPermission). Both counts are of people, not memberships, in cases that exist; nBlocked the enabled ones,
+-- nBlockedDisabled the disabled ones. RT (15): 18 rows, 17 distinct (case, user) pairs, 15 distinct users:
+--   nBlocked 4          u1 (c1), u2 (c1 AND c2: denied in two cases, an active member of both, counted once), u6 (c2,
+--                       isAdmin NULL), u7 (c1: two RT rows, one active and one inactive membership row)
+--   nBlockedDisabled 3  u12 (c1), u13 (c1 AND c2, counted once), u17 (c2, cStatus NULL)
+--   in neither          u3 (c1, inactive membership only), u4 (c1, super admin), u5 (c1, no membership), u8 (c2, a
+--                       member of c1 only), u11 (c3: an active member, but c3 is not in CaseMaster), and the disabled
+--                       u14 (super admin), u15 (inactive membership only), u16 (c3 only)
+-- PT (5): u1 (c1), u2 (c2), u7 (c1) counted, u3 and u4 left out: 3. CT (2): u8 (c1): 1. UM (8): u1 (c1): 1.
+-- TS (3): only the disabled u12 (c1): nBlocked 0, nBlockedDisabled 1. Others (SN, ...): nobody denied, both 0.
 -- u1's rows are stored out of nPMid order, so jPermission's order is not the trivial one.
 INSERT INTO public."UserPermission" ("nPMid", "cType", "nCaseid", "nUserid", "dCreateDt") VALUES
   (15, 'R', pg_temp.c(1), pg_temp.u(1), now()), (5, 'R', pg_temp.c(1), pg_temp.u(1), now()), (8, 'R', pg_temp.c(1), pg_temp.u(1), now()),
@@ -118,7 +138,13 @@ INSERT INTO public."UserPermission" ("nPMid", "cType", "nCaseid", "nUserid", "dC
   (15, 'R', pg_temp.c(2), pg_temp.u(6), now()),
   (15, 'R', pg_temp.c(1), pg_temp.u(7), now()), (15, 'U', pg_temp.c(1), pg_temp.u(7), now()), (5, 'R', pg_temp.c(1), pg_temp.u(7), now()),
   (2, 'U', pg_temp.c(1), pg_temp.u(8), now()), (15, 'R', pg_temp.c(2), pg_temp.u(8), now()),
-  (15, 'R', pg_temp.c(3), pg_temp.u(11), now());
+  (15, 'R', pg_temp.c(3), pg_temp.u(11), now()),
+  (15, 'R', pg_temp.c(1), pg_temp.u(12), now()), (3, 'R', pg_temp.c(1), pg_temp.u(12), now()),
+  (15, 'R', pg_temp.c(1), pg_temp.u(13), now()), (15, 'R', pg_temp.c(2), pg_temp.u(13), now()),
+  (15, 'R', pg_temp.c(1), pg_temp.u(14), now()),
+  (15, 'R', pg_temp.c(1), pg_temp.u(15), now()),
+  (15, 'R', pg_temp.c(3), pg_temp.u(16), now()),
+  (15, 'R', pg_temp.c(2), pg_temp.u(17), now());
 
 SELECT set_config('etabella.expected_database',
   CASE WHEN left(current_database(), 23) = 'etabella_scratch_roles_' THEN current_database() ELSE 'not-a-scratch-database' END, false) AS expected_database;
@@ -261,9 +287,20 @@ BEGIN
   FETCH cur INTO rec;
   CLOSE cur;
   BEGIN
-    out := concat_ws(',', pg_typeof(rec."nPMid"), pg_typeof(rec."cModule"), pg_typeof(rec."cType"), pg_typeof(rec."bEnforce"), pg_typeof(rec."nBlocked"));
+    out := concat_ws(',', pg_typeof(rec."nPMid"), pg_typeof(rec."cModule"), pg_typeof(rec."cType"), pg_typeof(rec."bEnforce"), pg_typeof(rec."nBlocked"),
+                     pg_typeof(rec."nBlockedDisabled"));
   EXCEPTION WHEN undefined_column THEN out := SQLERRM;
   END;
+  RETURN out;
+END $$;
+-- The column names of the list's first row, in cursor order (to_json keeps the order of the record's columns).
+CREATE FUNCTION pg_temp.elist_cols(p_actor uuid) RETURNS text LANGUAGE plpgsql AS $$
+DECLARE cur refcursor := 'rt_elc'; rec record; out text;
+BEGIN
+  PERFORM public.et_pm_enforcement_list(jsonb_build_object('nMasterid', p_actor)::json, 'rt_elc');
+  FETCH cur INTO rec;
+  CLOSE cur;
+  SELECT string_agg(j.k, ',' ORDER BY j.o) INTO out FROM json_object_keys(to_json(rec)) WITH ORDINALITY j(k, o);
   RETURN out;
 END $$;
 CREATE FUNCTION pg_temp.gup_types(body jsonb) RETURNS text LANGUAGE plpgsql AS $$
@@ -285,6 +322,9 @@ CREATE FUNCTION pg_temp.on_ids(rows jsonb) RETURNS int[] LANGUAGE sql AS $$
 -- nBlocked of the list rows, as { cType: nBlocked }.
 CREATE FUNCTION pg_temp.blocked(rows jsonb) RETURNS jsonb LANGUAGE sql AS $$
   SELECT jsonb_object_agg(e->>'cType', e->'nBlocked') FROM jsonb_array_elements(rows) e $$;
+-- nBlockedDisabled of the list rows, as { cType: nBlockedDisabled } (a missing key shows as JSON null).
+CREATE FUNCTION pg_temp.blocked_disabled(rows jsonb) RETURNS jsonb LANGUAGE sql AS $$
+  SELECT jsonb_object_agg(e->>'cType', COALESCE(e->'nBlockedDisabled', 'null'::jsonb)) FROM jsonb_array_elements(rows) e $$;
 -- Every "PermissionEnforce" row, all columns, as one text.
 CREATE FUNCTION pg_temp.pe_rows() RETURNS text LANGUAGE sql AS $$
   SELECT COALESCE(string_agg(t::text, '|' ORDER BY t."nPMid"), '') FROM public."PermissionEnforce" t $$;
@@ -329,19 +369,23 @@ DECLARE
   updated jsonb := '[{"msg": 1, "value": "Updated"}]';
   admin jsonb;
   rows jsonb; r jsonb; v jsonb; bad text; before text; keep text; blocked0 jsonb; want jsonb; ck int; pm int;
+  blocked_dis0 jsonb; want_dis jsonb;
 BEGIN
   admin := jsonb_build_object('nMasterid', u0);
 
   -- E01 the list as a super admin: 16 rows in nSerial order (VC first, WS last), each exactly { nPMid, cModule, cType,
-  --     bEnforce, nBlocked } with the module's cModule and cType, typed int / varchar / varchar / boolean / int; every
-  --     switch off; the up script wrote no "PermissionEnforce" row
+  --     bEnforce, nBlocked, nBlockedDisabled }, columns in that order, with the module's cModule and cType, typed int /
+  --     varchar / varchar / boolean / int / int; every switch off; the up script wrote no "PermissionEnforce" row
   rows := pg_temp.elist(admin);
   bad := NULL;
   IF jsonb_array_length(rows) <> 16 THEN bad := concat_ws('; ', bad, format('%s rows', jsonb_array_length(rows))); END IF;
   IF EXISTS (SELECT 1 FROM jsonb_array_elements(rows) e
-              WHERE jsonb_typeof(e) <> 'object' OR NOT (e ?& ARRAY['nPMid', 'cModule', 'cType', 'bEnforce', 'nBlocked'])
-                 OR (SELECT count(*) FROM jsonb_object_keys(e)) <> 5) THEN
-    bad := concat_ws('; ', bad, 'a row is not { nPMid, cModule, cType, bEnforce, nBlocked }');
+              WHERE jsonb_typeof(e) <> 'object' OR NOT (e ?& ARRAY['nPMid', 'cModule', 'cType', 'bEnforce', 'nBlocked', 'nBlockedDisabled'])
+                 OR (SELECT count(*) FROM jsonb_object_keys(e)) <> 6) THEN
+    bad := concat_ws('; ', bad, 'a row is not { nPMid, cModule, cType, bEnforce, nBlocked, nBlockedDisabled }');
+  END IF;
+  IF pg_temp.elist_cols(u0) IS DISTINCT FROM 'nPMid,cModule,cType,bEnforce,nBlocked,nBlockedDisabled' THEN
+    bad := concat_ws('; ', bad, format('column order %s', pg_temp.elist_cols(u0)));
   END IF;
   IF (SELECT array_agg(e->>'nPMid' ORDER BY o) FROM jsonb_array_elements(rows) WITH ORDINALITY q(e, o))
      IS DISTINCT FROM ARRAY['16', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '1'] THEN
@@ -354,23 +398,28 @@ BEGIN
   IF EXISTS (SELECT 1 FROM jsonb_array_elements(rows) e WHERE e->'bEnforce' IS DISTINCT FROM 'false'::jsonb) THEN
     bad := concat_ws('; ', bad, 'a switch is not off');
   END IF;
-  IF pg_temp.elist_types(u0) IS DISTINCT FROM 'integer,character varying,character varying,boolean,integer' THEN
+  IF pg_temp.elist_types(u0) IS DISTINCT FROM 'integer,character varying,character varying,boolean,integer,integer' THEN
     bad := concat_ws('; ', bad, format('column types %s', pg_temp.elist_types(u0)));
   END IF;
   IF (SELECT count(*) FROM public."PermissionEnforce") <> 0 THEN bad := concat_ws('; ', bad, 'PermissionEnforce has rows after the up script'); END IF;
   IF bad IS NOT NULL THEN RAISE EXCEPTION 'FAIL E01 %: %', bad, rows; END IF;
-  RAISE NOTICE 'PASS E01 list as a super admin: 16 rows in nSerial order, { nPMid int, cModule, cType, bEnforce boolean, nBlocked int }, every switch off, no PermissionEnforce row';
+  RAISE NOTICE 'PASS E01 list as a super admin: 16 rows in nSerial order, { nPMid int, cModule, cType, bEnforce boolean, nBlocked int, nBlockedDisabled int } in that column order, every switch off, no PermissionEnforce row';
 
   -- E02 nBlocked = the number of distinct USERS (people, not memberships) who have a UserPermission row for the module
-  --     in a case that exists in CaseMaster and where they also have an active membership, and who are not super
-  --     admins. RT: 4 of 11 rows / 10 pairs / 9 users. u2 is denied RT in two cases, an active member of both, and
+  --     in a case that exists in CaseMaster and where they also have an active membership, who are not super admins,
+  --     and whose account is ENABLED (cStatus exactly 'A'). nBlockedDisabled = the same rule for DISABLED accounts
+  --     (cStatus anything else, NULL included; owner, 2026-12-04); each person is in exactly one of the two.
+  --     RT: 18 rows / 17 pairs / 15 users. nBlocked 4: u2 is denied RT in two cases, an active member of both, and
   --     counts once (counting (case, user) pairs would give 5). An inactive membership (u3), a super admin (u4), a user
   --     with no membership (u5), a member of another case only (u8) and an active member of a case missing from
-  --     CaseMaster (u11, review finding F2: would give 5) are left out; two rows of one member (u7) count once. PT 3,
-  --     CT 1, UM 1, every other module 0.
-  IF (SELECT count(*) FROM public."UserPermission" WHERE "nPMid" = 15) <> 11
-     OR (SELECT count(DISTINCT ("nCaseid", "nUserid")) FROM public."UserPermission" WHERE "nPMid" = 15) <> 10
-     OR (SELECT count(DISTINCT "nUserid") FROM public."UserPermission" WHERE "nPMid" = 15) <> 9
+  --     CaseMaster (u11, review finding F2: would give 5) are left out; two rows of one member (u7) count once; the
+  --     disabled u12, u13 and u17 are not in it (would give 7). nBlockedDisabled 3: u12, u13 (denied in two cases,
+  --     counts once; pairs would give 4) and u17 (cStatus NULL); the disabled super admin u14, the disabled inactive
+  --     member u15 and the disabled member of the missing case c3 u16 are in neither (each would give 4).
+  --     PT 3 / 0, CT 1 / 0, UM 1 / 0, TS 0 / 1 (only the disabled u12), every other module 0 / 0 (numbers, not null).
+  IF (SELECT count(*) FROM public."UserPermission" WHERE "nPMid" = 15) <> 18
+     OR (SELECT count(DISTINCT ("nCaseid", "nUserid")) FROM public."UserPermission" WHERE "nPMid" = 15) <> 17
+     OR (SELECT count(DISTINCT "nUserid") FROM public."UserPermission" WHERE "nPMid" = 15) <> 15
      OR (SELECT count(DISTINCT up."nCaseid") FROM public."UserPermission" up
            JOIN public."TeamRelation" tr ON tr."nCaseid" = up."nCaseid" AND tr."nUserid" = up."nUserid" AND tr."cStatus" = 'A'
           WHERE up."nPMid" = 15 AND up."nUserid" = pg_temp.u(2)) <> 2
@@ -379,13 +428,49 @@ BEGIN
                       JOIN public."UserMaster" u ON u."nUserid" = up."nUserid" AND u."isAdmin" IS NOT TRUE
                      WHERE up."nPMid" = 15 AND up."nUserid" = pg_temp.u(11) AND up."nCaseid" = pg_temp.c(3))
      OR EXISTS (SELECT 1 FROM public."CaseMaster" WHERE "nCaseid" = pg_temp.c(3)) THEN
-    RAISE EXCEPTION 'FAIL E02 setup: the fixture''s RT rows are not 11 rows / 10 pairs / 9 users, or u2 is not denied RT in two cases where u2 is an active member, or u11 is not an active, non-admin member denied RT in c3, or c3 is in CaseMaster';
+    RAISE EXCEPTION 'FAIL E02 setup: the fixture''s RT rows are not 18 rows / 17 pairs / 15 users, or u2 is not denied RT in two cases where u2 is an active member, or u11 is not an active, non-admin member denied RT in c3, or c3 is in CaseMaster';
+  END IF;
+  -- The disabled fixture: exactly u12-u17 are not 'A'; u13 is denied RT in two cases where u13 is an active member; u14
+  -- is a super admin and an active member of c1 denied RT; u15 has no active membership; u16's only active membership is
+  -- in c3; u12, u13 and u17 are active, non-admin members denied RT in a case that exists.
+  IF (SELECT string_agg(u."cFname" || '=' || COALESCE(u."cStatus", 'NULL'), ',' ORDER BY u."nUserid") FROM public."UserMaster" u
+       WHERE u."cStatus" IS DISTINCT FROM 'A') IS DISTINCT FROM 'u12=I,u13=D,u14=I,u15=I,u16=I,u17=NULL'
+     OR (SELECT count(DISTINCT up."nCaseid") FROM public."UserPermission" up
+           JOIN public."TeamRelation" tr ON tr."nCaseid" = up."nCaseid" AND tr."nUserid" = up."nUserid" AND tr."cStatus" = 'A'
+           JOIN public."CaseMaster" c ON c."nCaseid" = up."nCaseid"
+          WHERE up."nPMid" = 15 AND up."nUserid" = pg_temp.u(13)) <> 2
+     OR NOT EXISTS (SELECT 1 FROM public."UserPermission" up
+                      JOIN public."TeamRelation" tr ON tr."nCaseid" = up."nCaseid" AND tr."nUserid" = up."nUserid" AND tr."cStatus" = 'A'
+                      JOIN public."CaseMaster" c ON c."nCaseid" = up."nCaseid"
+                      JOIN public."UserMaster" u ON u."nUserid" = up."nUserid" AND u."isAdmin"
+                     WHERE up."nPMid" = 15 AND up."nUserid" = pg_temp.u(14))
+     OR EXISTS (SELECT 1 FROM public."TeamRelation" tr WHERE tr."nUserid" = pg_temp.u(15) AND tr."cStatus" = 'A')
+     OR NOT EXISTS (SELECT 1 FROM public."UserPermission" up WHERE up."nPMid" = 15 AND up."nUserid" = pg_temp.u(15))
+     OR (SELECT string_agg(tr."nCaseid"::text, ',') FROM public."TeamRelation" tr WHERE tr."nUserid" = pg_temp.u(16) AND tr."cStatus" = 'A')
+        IS DISTINCT FROM pg_temp.c(3)::text
+     OR NOT EXISTS (SELECT 1 FROM public."UserPermission" up WHERE up."nPMid" = 15 AND up."nUserid" = pg_temp.u(16))
+     OR (SELECT count(DISTINCT up."nUserid") FROM public."UserPermission" up
+           JOIN public."TeamRelation" tr ON tr."nCaseid" = up."nCaseid" AND tr."nUserid" = up."nUserid" AND tr."cStatus" = 'A'
+           JOIN public."CaseMaster" c ON c."nCaseid" = up."nCaseid"
+           JOIN public."UserMaster" u ON u."nUserid" = up."nUserid" AND u."isAdmin" IS NOT TRUE
+          WHERE up."nPMid" = 15 AND up."nUserid" IN (pg_temp.u(12), pg_temp.u(13), pg_temp.u(17))) <> 3 THEN
+    RAISE EXCEPTION 'FAIL E02 setup: the disabled fixture (u12-u17) is not as described';
   END IF;
   SELECT jsonb_object_agg(m."cType", COALESCE(w.n, 0)) INTO want
     FROM public."PermissionModule" m LEFT JOIN (VALUES ('RT', 4), ('PT', 3), ('CT', 1), ('UM', 1)) w(t, n) ON w.t = m."cType";
+  SELECT jsonb_object_agg(m."cType", COALESCE(w.n, 0)) INTO want_dis
+    FROM public."PermissionModule" m LEFT JOIN (VALUES ('RT', 3), ('TS', 1)) w(t, n) ON w.t = m."cType";
   blocked0 := pg_temp.blocked(rows);
-  IF blocked0 IS DISTINCT FROM want THEN RAISE EXCEPTION 'FAIL E02 nBlocked %, expected % (people, not (case, user) pairs; only cases in CaseMaster)', blocked0, want; END IF;
-  RAISE NOTICE 'PASS E02 nBlocked counts people in existing cases: RT 4 (u2, denied in two cases, counts once; inactive membership, super admin, no membership, another case only and a case missing from CaseMaster left out; two rows of one member count once), PT 3, CT 1, UM 1, others 0';
+  blocked_dis0 := pg_temp.blocked_disabled(rows);
+  bad := NULL;
+  IF blocked0 IS DISTINCT FROM want THEN
+    bad := concat_ws('; ', bad, format('nBlocked %s, expected %s (enabled people only, not (case, user) pairs; only cases in CaseMaster)', blocked0, want));
+  END IF;
+  IF blocked_dis0 IS DISTINCT FROM want_dis THEN
+    bad := concat_ws('; ', bad, format('nBlockedDisabled %s, expected %s (disabled people only, once each; not super admins, inactive members or cases missing from CaseMaster)', blocked_dis0, want_dis));
+  END IF;
+  IF bad IS NOT NULL THEN RAISE EXCEPTION 'FAIL E02 %', bad; END IF;
+  RAISE NOTICE 'PASS E02 nBlocked counts enabled people in existing cases: RT 4 (u2, denied in two cases, counts once; inactive membership, super admin, no membership, another case only, a case missing from CaseMaster and disabled accounts left out; two rows of one member count once), PT 3, CT 1, UM 1, others 0. nBlockedDisabled counts disabled people apart: RT 3 (u13, denied in two cases, counts once; cStatus NULL counts; disabled super admin, inactive member and missing case left out), TS 1, others 0 (SN: 0 and 0, not null)';
 
   -- E03 anyone but a super admin is refused by the list and by the set with one row { msg -1, value 'Not allowed' },
   --     no error and nothing written: members (u1, u9), an inactive member (u3), isAdmin NULL (u6), a non-member (u10),
@@ -430,6 +515,7 @@ BEGIN
   r := pg_temp.eset(admin || '{"nPMid": 15, "bEnforce": true}');
   rows := pg_temp.elist(admin);
   IF r IS DISTINCT FROM updated OR pg_temp.on_ids(rows) IS DISTINCT FROM ARRAY[15] OR pg_temp.blocked(rows) IS DISTINCT FROM blocked0
+     OR pg_temp.blocked_disabled(rows) IS DISTINCT FROM blocked_dis0
      OR (SELECT count(*) FROM public."PermissionEnforce") <> 1
      OR NOT EXISTS (SELECT 1 FROM public."PermissionEnforce" e WHERE e."nPMid" = 15 AND e."bEnforce" AND e."nModifyid" = u0
                        AND e."dModifyDt" = now()::timestamp) THEN
@@ -466,13 +552,14 @@ BEGIN
   r := pg_temp.eset(admin || '{"nPMid": 1, "bEnforce": false}');
   rows := pg_temp.elist(admin);
   IF r IS DISTINCT FROM updated OR pg_temp.on_ids(rows) IS DISTINCT FROM ARRAY[15] OR pg_temp.blocked(rows) IS DISTINCT FROM blocked0
+     OR pg_temp.blocked_disabled(rows) IS DISTINCT FROM blocked_dis0
      OR (SELECT count(*) FROM public."PermissionEnforce") <> 2
      OR (SELECT e::text FROM public."PermissionEnforce" e WHERE e."nPMid" = 15) IS DISTINCT FROM keep
      OR NOT EXISTS (SELECT 1 FROM public."PermissionEnforce" e WHERE e."nPMid" = 1 AND NOT e."bEnforce") THEN
     bad := concat_ws('; ', bad, format('WS off: reply %s, switches on %s, rows %s', r, pg_temp.on_ids(rows), pg_temp.pe_rows()));
   END IF;
   IF bad IS NOT NULL THEN RAISE EXCEPTION 'FAIL E04 %', bad; END IF;
-  RAISE NOTICE 'PASS E04 RT on (boolean), on again by another super admin (text), off (text), on again: Updated each time, one row with who and when; WS on/off leaves the RT row alone; nBlocked unchanged';
+  RAISE NOTICE 'PASS E04 RT on (boolean), on again by another super admin (text), off (text), on again: Updated each time, one row with who and when; WS on/off leaves the RT row alone; nBlocked and nBlockedDisabled unchanged';
 
   -- E05 an nPMid that is not a module, or not an integer, is refused as Unknown permission, no error, nothing written
   before := pg_temp.pe_rows() || pg_temp.snap_other();
