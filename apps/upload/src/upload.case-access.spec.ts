@@ -557,6 +557,14 @@ describe('upload app: case rule, image types, token nMasterid, Object-named iden
             expect(tree(work)).toEqual([]);
         });
 
+        it('a non-ended member is answered with the switch on, and the gate was asked', async () => {
+            gate.check.mockImplementation(async () => ({ kind: 'pass' }));
+            const res = await status('upload', MEMBER, statusQuery(ID));
+            expect(res.status).toBe(200);
+            expect(res.body).toEqual({ max: 0, msg: 1 });
+            expect(gate.check).toHaveBeenCalled();
+        });
+
         it('a global admin is not asked and is still answered', async () => {
             const res = await status('upload', ADMIN, statusQuery(`${ID}-admin`));
             expect(res.status).toBe(200);
