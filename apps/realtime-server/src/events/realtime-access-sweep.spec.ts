@@ -219,6 +219,66 @@ describe('RealtimeAccessSweep', () => {
     expect(s.leave).toHaveBeenCalledWith(`S${last}`);
   });
 
+  describe('robustness (task 14 H3)', () => {
+    it.each([
+      ['no nCaseid', { nSesid: SES_A }],
+      ['a null nCaseid', { nSesid: SES_A, nCaseid: null }],
+      ['a numeric nCaseid', { nSesid: SES_A, nCaseid: 7 }],
+      ['an empty nCaseid', { nSesid: SES_A, nCaseid: '' }],
+    ])('a row with %s is skipped: no leave, no event', async (_n, row) => {
+      const { sweep } = make(jest.fn().mockResolvedValue({ success: true, data: [row] }));
+      const s = sock({ rooms: [`S${SES_A}`], data: withCache(SES_A) });
+      expect(await sweep.sweepOnce([s])).toBe(0);
+      expect(s.leave).not.toHaveBeenCalled();
+      expect(s.emit).not.toHaveBeenCalled();
+      expect(s.rooms.has(`S${SES_A}`)).toBe(true);
+    });
+
+    it('a skipped row does not stop a good row for another session', async () => {
+      const { sweep } = make(jest.fn().mockResolvedValue({ success: true, data: [{ nSesid: SES_A }, { nSesid: SES_B, nCaseid: CASE_A }] }));
+      const s = sock({ rooms: [`S${SES_A}`, `S${SES_B}`] });
+      expect(await sweep.sweepOnce([s])).toBe(1);
+      expect(s.leave.mock.calls).toEqual([[`S${SES_B}`]]);
+      expect(s.emit.mock.calls).toEqual([[SESSION_ACCESS_ENDED_EVENT, { nSesid: SES_B, nCaseid: CASE_A }]]);
+    });
+
+    it('a database that is down: ONE warn line for the pass, with the count of sockets that failed', async () => {
+      const rowQuery = jest.fn().mockRejectedValue(new Error('db down'));
+      const { sweep, warn } = make(rowQuery);
+      const many = Array.from({ length: 201 }, (_, i) => `S00000000-0000-4000-8000-${String(i).padStart(12, '0')}`);
+      const list = [
+        sock({ rooms: many }), // two batches, both fail
+        sock({ rooms: [`S${SES_A}`] }),
+        sock({ rooms: [`S${SES_B}`], data: { kind: 'user', userId: OTHER, isAdmin: false } }),
+      ];
+      expect(await sweep.sweepOnce(list)).toBe(0);
+      expect(rowQuery).toHaveBeenCalledTimes(4);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0][0]).toMatch(/\b3 socket/);
+      expect(warn.mock.calls[0][0]).not.toContain(SES_A);
+      list.forEach(s => expect(s.leave).not.toHaveBeenCalled());
+    });
+
+    it('a throw, success false and odd data are counted together; a good socket still evicts; the next clean pass warns nothing', async () => {
+      const rowQuery = jest.fn()
+        .mockRejectedValueOnce(new Error('db down'))
+        .mockResolvedValueOnce({ success: false })
+        .mockResolvedValueOnce({ success: true, data: null })
+        .mockResolvedValueOnce({ success: true, data: [{ nSesid: SES_B, nCaseid: CASE_A }] });
+      const { sweep, warn } = make(rowQuery);
+      const bad = [sock({ rooms: [`S${SES_A}`] }), sock({ rooms: [`S${SES_A}`] }), sock({ rooms: [`S${SES_A}`] })];
+      const good = sock({ rooms: [`S${SES_B}`] });
+      expect(await sweep.sweepOnce([...bad, good])).toBe(1);
+      expect(good.leave).toHaveBeenCalledWith(`S${SES_B}`);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0][0]).toMatch(/\b3 socket/);
+
+      rowQuery.mockResolvedValue({ success: true, data: [] });
+      expect(await sweep.sweepOnce([...bad, good])).toBe(0);
+      expect(warn).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('SQL binds ids as parameters', () => {
     expect(ENDED_SESSIONS_SQL).toContain('public.et_case_access_ended($2, r."nCaseid")');
     expect(ENDED_SESSIONS_SQL).toContain('ANY($1::uuid[])');

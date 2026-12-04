@@ -1,3 +1,4 @@
+import { setImmediate as realSetImmediate } from 'timers';
 import { EventsGateway } from './events.gateway';
 import { UsersService } from '../services/users/users.service';
 import { SESSION_ACCESS_SQL } from './realtime-socket-access';
@@ -581,13 +582,21 @@ describe('EventsGateway - access sweep timer', () => {
     setSpy.mockRestore();
   });
 
-  it('a sweep that rejects does not escape the timer', async () => {
+  it('a sweep that rejects does not escape the timer: the rejection is handled and the next tick sweeps again', async () => {
     const { gateway, server } = makeGateway();
     gateway.server = server as any;
-    (gateway as any).accessSweep = { sweepOnce: jest.fn().mockRejectedValue(new Error('x')) };
+    const sweepOnce = jest.fn().mockImplementation(() => Promise.reject(new Error('x')));
+    (gateway as any).accessSweep = { sweepOnce };
     gateway.afterInit(server as any);
+    // A real turn of the event loop after each tick: an unhandled rejection is reported by Node there, and jest fails
+    // this test with it (checked by removing the timer's catch: the test then fails with "x").
+    const realTurn = () => new Promise<void>(resolve => realSetImmediate(resolve));
     jest.advanceTimersByTime(60_000);
-    await Promise.resolve();
+    await realTurn();
+    expect(sweepOnce).toHaveBeenCalledTimes(1);
+    jest.advanceTimersByTime(60_000);
+    await realTurn();
+    expect(sweepOnce).toHaveBeenCalledTimes(2);
     (gateway as any).onModuleDestroy();
   });
 });
