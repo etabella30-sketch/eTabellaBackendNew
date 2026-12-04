@@ -48,38 +48,52 @@ export const sameId = (a: unknown, b: unknown): boolean =>
  *   frontend lists every session of an open case via et_realtime_combo_sessionlist), or
  * - a global admin (checked before the query).
  * Soft-deleted sessions (dDelDt) are excluded, as every session list excludes them.
+ * Per-case access limit: both the assignment and the membership branch also require that the person's
+ * access to the session's case has not ended (public.et_case_access_ended), so an assigned person is
+ * limited the same way a team member is.
  */
 export const SESSION_ACCESS_SQL = `SELECT 1 FROM "RSessionMaster" r
  WHERE r."nSesid" = $1 AND r."dDelDt" IS NULL
-   AND (EXISTS (SELECT 1 FROM "RSessionDetail" d WHERE d."nSesid" = r."nSesid" AND d."nUserid" = $2)
-     OR EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = r."nCaseid" AND t."nUserid" = $2))
+   AND (EXISTS (SELECT 1 FROM "RSessionDetail" d WHERE d."nSesid" = r."nSesid" AND d."nUserid" = $2
+                  AND NOT public.et_case_access_ended($2, r."nCaseid"))
+     OR EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = r."nCaseid" AND t."nUserid" = $2
+                  AND NOT public.et_case_access_ended($2, r."nCaseid")))
  LIMIT 1`;
 
 export interface RowQueryDb {
   rowQuery(text: string, params?: any[]): Promise<any>;
 }
 
-/** Per-socket cache of sessions this socket has already been allowed into (positive results only). */
+/** How long a positive answer is trusted on one connection before it is asked again (the access limit can end meanwhile). */
+export const REALTIME_ACCESS_RECHECK_MS = 60_000;
+
+/** Per-socket cache of sessions this socket has been allowed into (positive results only): session id to the time it was checked. */
 const CACHE_KEY = 'rtSessions';
 /** In-flight lookups on this socket, so concurrent checks for one session share a query. */
 const PENDING_KEY = 'rtSessionsPending';
 
 export class RealtimeSessionAccess {
-  constructor(private readonly db: RowQueryDb) { }
+  constructor(private readonly db: RowQueryDb, private readonly now: () => number = Date.now) { }
 
   /**
    * True when the verified user on `client` may see session `nSesid`. Fails closed: a non-UUID id,
    * a socket without a verified user, or a lookup error all return false. Positive answers are cached
-   * on `client.data` for the life of the socket, so a session costs one query per connection.
+   * on `client.data` and trusted for REALTIME_ACCESS_RECHECK_MS; after that the next use asks again, and a
+   * no removes the entry. Negative answers are never cached. A clock that moved back counts as expired.
+   * There are no timers: the check happens on use. Global admins are never queried.
    */
   async canSeeSession(client: { data?: any }, nSesid: unknown): Promise<boolean> {
     const data = client?.data;
     if (!data || data.kind !== 'user' || !isUuid(data.userId) || !isUuid(nSesid)) return false;
     const key = nSesid.toLowerCase();
-    const cache: Set<string> = data[CACHE_KEY] instanceof Set ? data[CACHE_KEY] : (data[CACHE_KEY] = new Set<string>());
-    if (cache.has(key)) return true;
+    const cache: Map<string, number> = data[CACHE_KEY] instanceof Map ? data[CACHE_KEY] : (data[CACHE_KEY] = new Map<string, number>());
+    const checked = cache.get(key);
+    if (checked !== undefined) {
+      const age = this.now() - checked;
+      if (age >= 0 && age < REALTIME_ACCESS_RECHECK_MS) return true;
+    }
     if (data.isAdmin === true) {
-      cache.add(key);
+      cache.set(key, this.now());
       return true;
     }
     // Clients send join-room and fetch-data back to back; share one lookup between them.
@@ -90,7 +104,8 @@ export class RealtimeSessionAccess {
       pending.set(key, lookup);
     }
     const allowed = await lookup;
-    if (allowed) cache.add(key);
+    if (allowed) cache.set(key, this.now());
+    else cache.delete(key);
     return allowed;
   }
 

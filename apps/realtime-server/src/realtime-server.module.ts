@@ -1,6 +1,7 @@
 import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
 import { APP_INTERCEPTOR } from '@nestjs/core';
 import { CaseSaveTransactionInterceptor } from '@app/global/interceptor/case-save-transaction.interceptor';
+import { CaseAccessInterceptor, CaseAccessModule } from '@app/global/case-access';
 
 import { RealtimeServerController } from './realtime-server.controller';
 import { CaseModeController } from './controllers/case-mode/case-mode.controller';
@@ -93,6 +94,8 @@ import {
 @Module({
   imports: [
     GlobalModule,
+    // Per-case access limit: the cached gate CaseAccessInterceptor asks (inert unless CASE_ACCESS_ENFORCE is 'true').
+    CaseAccessModule,
     // The kernel ports of the shared features (@app/rt-features) over this app's DbService; failures of a moved
     // route keep its old body through the legacy shapes (shared-libraries plan Phase 5, D7).
     CloudPlatformModule.forRoot({ envelope: new LegacyEnvelope({ legacyShape: { ...TEAM_USERS_LEGACY_SHAPES, ...FACTSHEET_LEGACY_SHAPES, ...DOCLINK_LEGACY_SHAPES, ...CODE_TABLE_LEGACY_SHAPES, ...COMMENTS_LEGACY_SHAPES, ...DOCUMENTS_LEGACY_SHAPES } }) }),
@@ -138,7 +141,10 @@ import {
     MarkEventsModule,
   ],
   controllers: [RealtimeEntryController, CaseModeController, CaseParticipantsController, FeedController,RealtimeServerController, SessionController, IssueController, SyncController, UploadController, MarknavController, MarkNavNeedsReviewController, FactController, CaseTupleController, AuthEventsController],
-  providers: [{ provide: APP_INTERCEPTOR, useClass: CaseSaveTransactionInterceptor }, RealtimeServerService, DbService, QueryBuilderService, ConfigService, EventsGateway,
+  providers: [
+    // The access check goes first: a refused request must not open a transaction or do any work.
+    { provide: APP_INTERCEPTOR, useClass: CaseAccessInterceptor },
+    { provide: APP_INTERCEPTOR, useClass: CaseSaveTransactionInterceptor }, RealtimeServerService, DbService, QueryBuilderService, ConfigService, EventsGateway,
     // Venue-box state for cloud viewers (edge-status, snapshot rev, D14 alerts); see events/edge-viewer.provider.ts.
     EDGE_VIEWER_PROVIDER,
     RealtimeEntryService, SessionService, EclipseSessionService, EclipseTcpIngestService, DateTimeService, SchedulerService, SocketService, StreamDataService, SavedataService, FirebaseService,
