@@ -35,15 +35,24 @@ function fresh(now: number, atMs: number, ttl: number): boolean {
   return age >= 0 && age < ttl;
 }
 
+/**
+ * Stores one answer. Map order is insertion order, oldest first. At the cap, expired entries are dropped from the
+ * front up to the first fresh one, then the oldest entry goes if the map is still full: each entry is dropped at most
+ * once, so an insert never walks the fresh entries (no full scan). An expired entry left behind a fresh one (a clock
+ * stepped back) is never served: every read checks freshness.
+ */
 function remember<T>(map: Map<string, Entry<T>>, key: string, value: T, now: number, ttl: number): void {
-  if (map.size >= CASE_ACCESS_CACHE_MAX && !map.has(key)) {
-    for (const [k, v] of map) if (!fresh(now, v.atMs, ttl)) map.delete(k);
+  map.delete(key); // re-insert so insertion order follows age
+  if (map.size >= CASE_ACCESS_CACHE_MAX) {
+    for (const [k, v] of map) {
+      if (fresh(now, v.atMs, ttl)) break;
+      map.delete(k);
+    }
     if (map.size >= CASE_ACCESS_CACHE_MAX) {
       const oldest = map.keys().next();
       if (!oldest.done) map.delete(oldest.value);
     }
   }
-  map.delete(key); // re-insert so insertion order follows age
   map.set(key, { value, atMs: now });
 }
 
@@ -115,7 +124,11 @@ export class CaseAccessGate {
     return nCaseid;
   }
 
-  /** The person's state in the case; null when the look-up failed (nothing is cached then). */
+  /**
+   * The person's state in the case; null when the look-up failed (nothing is cached then). Only a member's answer
+   * (pass or ended) is cached: a not-a-member answer is asked again next time, so case ids anyone can make up never
+   * push real answers out of the cache.
+   */
   private async stateOf(userId: string, nCaseid: string): Promise<{ bMember: boolean; bEnded: boolean } | null> {
     const key = `${userId}:${nCaseid}`;
     const now = this.deps.now();
@@ -124,7 +137,7 @@ export class CaseAccessGate {
     const rows = await this.deps.query(CASE_ACCESS_STATE_SQL, [userId, nCaseid]);
     if (rows === null || rows.length !== 1) return null;
     const state = { bMember: rows[0].bMember === true, bEnded: rows[0].bEnded === true };
-    remember(this.stateCache, key, state, now, CASE_ACCESS_STATE_CACHE_MS);
+    if (state.bMember) remember(this.stateCache, key, state, now, CASE_ACCESS_STATE_CACHE_MS);
     return state;
   }
 }

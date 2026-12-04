@@ -172,4 +172,54 @@ describe('CaseAccessGate', () => {
     expect(await m.gate.check(user, [{ jCaseids: many.slice(0, 200) }])).toEqual({ kind: 'pass' });
     expect(stateCalls(m.calls)).toBe(200);
   });
+
+  describe('cache churn (security review S3)', () => {
+    it('a not-a-member answer is not kept (the next request asks again); pass and ended are kept for the TTL', async () => {
+      const m = make({ [C1]: { bMember: true, bEnded: true }, [C2]: { bMember: false, bEnded: false }, [uuid(7)]: { bMember: false, bEnded: true } });
+      const LIVE = uuid(8); // default: member, not ended
+      for (let round = 0; round < 2; round++) {
+        expect(await m.gate.check(user, [{ nCaseid: C2 }])).toEqual({ kind: 'pass' });
+        expect(await m.gate.check(user, [{ nCaseid: uuid(7) }])).toEqual({ kind: 'pass' });
+        expect(await m.gate.check(user, [{ nCaseid: C1 }])).toEqual({ kind: 'ended', nCaseid: C1 });
+        expect(await m.gate.check(user, [{ nCaseid: LIVE }])).toEqual({ kind: 'pass' });
+      }
+      const asked = (id: string) => m.calls.filter(c => c.sql === CASE_ACCESS_STATE_SQL && c.params[1] === id).length;
+      expect([asked(C2), asked(uuid(7)), asked(C1), asked(LIVE)]).toEqual([2, 2, 1, 1]);
+      expect(m.gate.size.state).toBe(2);
+    });
+
+    it('random case ids of a non-member do not push real answers out of a full cache', async () => {
+      const m = make();
+      for (let i = 0; i < CASE_ACCESS_CACHE_MAX; i++) await m.gate.check(user, [{ nCaseid: uuid(i) }]);
+      for (let i = 0; i < 50; i++) {
+        const stranger = uuid(100_000 + i);
+        m.state[stranger] = { bMember: false, bEnded: false };
+        await m.gate.check(user, [{ nCaseid: stranger }]);
+      }
+      expect(m.gate.size.state).toBe(CASE_ACCESS_CACHE_MAX);
+      const before = stateCalls(m.calls);
+      await m.gate.check(user, [{ jCaseids: [uuid(0), uuid(1), uuid(49)] }]);
+      expect(stateCalls(m.calls)).toBe(before); // the oldest real answers are still served
+    });
+
+    it('at the cap one more entry evicts exactly the oldest, without a scan of the rest; expired entries are never served', async () => {
+      const m = make();
+      m.advance(100);
+      await m.gate.check(user, [{ nCaseid: uuid(0) }]); // the oldest inserted entry
+      m.advance(-100); // the clock steps back, so every later entry is older by the clock than the first
+      for (let i = 1; i < CASE_ACCESS_CACHE_MAX; i++) await m.gate.check(user, [{ nCaseid: uuid(i) }]);
+      expect(m.gate.size.state).toBe(CASE_ACCESS_CACHE_MAX);
+      m.advance(100 + 59_999); // uuid(0) is 59 999 ms old (fresh); every other entry has expired
+
+      await m.gate.check(user, [{ nCaseid: uuid(CASE_ACCESS_CACHE_MAX) }]);
+      expect(m.gate.size.state).toBe(CASE_ACCESS_CACHE_MAX); // one out, one in: the expired entries behind a fresh head were not visited
+      const before = stateCalls(m.calls);
+      await m.gate.check(user, [{ nCaseid: uuid(CASE_ACCESS_CACHE_MAX) }]);
+      expect(stateCalls(m.calls)).toBe(before); // the new entry is served
+      await m.gate.check(user, [{ nCaseid: uuid(0) }]);
+      expect(stateCalls(m.calls)).toBe(before + 1); // the oldest inserted is the one that went
+      await m.gate.check(user, [{ nCaseid: uuid(5_000) }]);
+      expect(stateCalls(m.calls)).toBe(before + 2); // expired: asked again, never served
+    });
+  });
 });
