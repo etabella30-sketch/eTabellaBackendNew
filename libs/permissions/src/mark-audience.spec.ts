@@ -38,6 +38,22 @@ describe('mark audience (live mark sync), the rule once', () => {
     expect(w.calls).toEqual([[MARK_AUDIENCE_SQL[kind], [MARK]]]);
   });
 
+  describe('an author whose access to the session case has ended (security review S6)', () => {
+    it.each(KINDS)('%s: bOwnerOpen false leaves the author out and keeps the recipients; true keeps the author', async (kind) => {
+      const shut = world([{ nSesid: SES, nOwner: OWNER, aShared: [FRIEND], bOwnerOpen: false }]);
+      await expect(readMarkAudience(shut.db, kind, MARK)).resolves.toEqual({ nSesid: SES, users: [FRIEND] });
+      const open = world([{ nSesid: SES, nOwner: OWNER, aShared: [FRIEND], bOwnerOpen: true }]);
+      await expect(readMarkAudience(open.db, kind, MARK)).resolves.toEqual({ nSesid: SES, users: [OWNER, FRIEND] });
+    });
+
+    it('fails closed: a bOwnerOpen that is there but not true leaves the author out', async () => {
+      for (const odd of [null, undefined, 'true', 1, {}]) {
+        const w = world([{ nSesid: SES, nOwner: OWNER, aShared: [], bOwnerOpen: odd }]);
+        await expect(readMarkAudience(w.db, 'Q', MARK)).resolves.toEqual({ nSesid: SES, users: [] });
+      }
+    });
+  });
+
   it('a mark with no session (a Document Reader PDF mark) keeps its audience with nSesid null', async () => {
     await expect(readMarkAudience(world([{ nSesid: null, nOwner: OWNER, aShared: [] }]).db, 'F', MARK)).resolves.toEqual({ nSesid: null, users: [OWNER] });
   });
