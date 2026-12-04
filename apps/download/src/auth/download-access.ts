@@ -1,5 +1,7 @@
-import { ForbiddenException, InternalServerErrorException, Logger } from '@nestjs/common';
+import { ForbiddenException, InternalServerErrorException, Logger, ServiceUnavailableException } from '@nestjs/common';
+import { CASE_ACCESS_CHECK_UNAVAILABLE_CODE } from '@app/permissions';
 import { DbService } from '@app/global/db/pg/db.service';
+import { assertCaseAccessLimit, CaseAccessGateService, isCaseAccessEnforced } from '@app/global/case-access';
 
 const logger = new Logger('DownloadAccess');
 
@@ -193,4 +195,58 @@ export function presentReportCase(params: unknown): string | null {
     } catch {
         return null;
     }
+}
+
+/**
+ * Every case a document key can belong to, for the access limit ($1 caller, $2 uuid case or null, $3 legacy integer
+ * case or null, $4 key): the case the key names, and the cases the caller is a team member of that hold a document
+ * stored under exactly this key (the case rule's second chance: a document can sit under another case's folder).
+ * BundleDetail.cPath has no index, so this scans it; it runs only while the access limit is switched on.
+ */
+export const KEY_LIMIT_CASES_SQL = `
+SELECT c."nCaseid"::text AS "nCaseid" FROM "CaseMaster" c WHERE c."nCaseid" = $2::uuid OR c."ZnCaseid" = $3::int
+UNION
+SELECT s."nCaseid"::text AS "nCaseid"
+FROM "BundleDetail" bd
+LEFT JOIN "BundleMaster" bm ON bm."nBundleid" = bd."nBundleid"
+JOIN "SectionMaster" s ON s."nSectionid" = COALESCE(bd."nSectionid", bm."nSectionid")
+JOIN "TeamRelation" tr ON tr."nCaseid" = s."nCaseid" AND tr."nUserid" = $1::uuid
+WHERE bd."cPath" = $4
+`;
+
+/** Rows of nCaseid for a look-up; throws when it failed (the helpers turn that into 503). */
+export async function caseIdsOf(db: RowDb, sql: string, params: unknown[]): Promise<string[]> {
+    let res: any;
+    try {
+        res = await db.rowQuery(sql, params);
+    } catch (error) {
+        res = { success: false, error };
+    }
+    if (!res?.success || !Array.isArray(res.data)) {
+        logger.error(`case look-up for the access limit failed: ${res?.error?.message ?? res?.error}`);
+        throw new ServiceUnavailableException({ message: 'Access check unavailable.', cCode: CASE_ACCESS_CHECK_UNAVAILABLE_CODE });
+    }
+    return res.data.map((row: any) => row?.nCaseid).filter((id: unknown): id is string => typeof id === 'string');
+}
+
+/**
+ * Per-case access limit for the selection routes, after assertCaseAccess: refuses a caller whose access to
+ * `nCaseid` has ended (403, same body as the interceptor), 503 when the check fails. Inert unless CASE_ACCESS_ENFORCE.
+ */
+export async function assertCaseWithinLimit(gate: Pick<CaseAccessGateService, 'check'>, db: RowDb, nMasterid: unknown, nCaseid: unknown): Promise<void> {
+    await assertCaseAccessLimit(gate, db, nMasterid, [{ nCaseid }]);
+}
+
+/**
+ * Per-case access limit for GET /download?cPath, after assertCanReadObject: the key's own case (uuid, or the legacy
+ * integer looked up) and the cases of the caller's that store a document under this key are all checked. A key that
+ * is not a case document names no case here (the existing gate refuses it).
+ */
+export async function assertKeyWithinLimit(gate: Pick<CaseAccessGateService, 'check'>, db: RowDb, nMasterid: unknown, cPath: unknown): Promise<void> {
+    if (!isCaseAccessEnforced()) return;
+    const key = parseDocumentKey(cPath);
+    if (!key || typeof nMasterid !== 'string' || !UUID_RE.test(nMasterid)) return;
+    const ids = await caseIdsOf(db, KEY_LIMIT_CASES_SQL, [nMasterid, key.nCaseid, key.nZnCaseid, cPath]);
+    if (!ids.length) return;
+    await assertCaseAccessLimit(gate, db, nMasterid, ids.map((nCaseid) => ({ nCaseid })));
 }

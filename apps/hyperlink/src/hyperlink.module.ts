@@ -1,4 +1,6 @@
 import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
+import { APP_INTERCEPTOR } from '@nestjs/core';
+import { CaseAccessInterceptor, CaseAccessModule } from '@app/global/case-access';
 import { HyperlinkController } from './hyperlink.controller';
 import { HyperlinkService } from './hyperlink.service';
 import { GlobalModule } from '@app/global';
@@ -24,6 +26,8 @@ import { KafkaModule } from '@app/global/modules/kafka.module';
 @Module({
   imports: [
     GlobalModule,
+    // Per-case access limit: the cached gate CaseAccessInterceptor asks (inert unless CASE_ACCESS_ENFORCE is 'true').
+    CaseAccessModule,
     KafkaModule.register('etabella-hyperlink', 'hyperlink-group'),
    /* ClientsModule.registerAsync([
       {
@@ -101,7 +105,7 @@ import { KafkaModule } from '@app/global/modules/kafka.module';
     }),
     WinstonConfigModule.forRoot('hyperlink')],
   controllers: [HyperlinkController],
-  providers: [HyperlinkService, DbService, QueryBuilderService, ConfigService, RedisDbService, GeneratehyperlinkService,HyperLinkProcessor,HyperLinkIndexProcessor, HyperlinksearchService,LogService,UtilityService,KafkaGlobalService, EventLogService],
+  providers: [HyperlinkService, { provide: APP_INTERCEPTOR, useClass: CaseAccessInterceptor }, DbService, QueryBuilderService, ConfigService, RedisDbService, GeneratehyperlinkService,HyperLinkProcessor,HyperLinkIndexProcessor, HyperlinksearchService,LogService,UtilityService,KafkaGlobalService, EventLogService],
 })
 export class HyperlinkModule implements NestModule {
   configure(consumer: MiddlewareConsumer) {

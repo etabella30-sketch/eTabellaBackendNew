@@ -5,7 +5,8 @@ import { convertFileMulti, convertQueue, fileConvertReq, fileURLReq } from '../.
 import { ConvertService } from '../../services/convert/convert.service';
 import { EmailService } from '../../services/convert/email/email.service';
 import { DbService } from '@app/global/db/pg/db.service';
-import { AuthCaller, UploadCaller, assertCanReadObjectKey, assertUploadCaseAccess } from '../../auth/upload-access';
+import { CaseAccessGateService } from '@app/global/case-access';
+import { AuthCaller, UploadCaller, assertCanReadObjectKey, assertUploadCaseAccess, assertUploadWithinLimit, caseOfObjectKey } from '../../auth/upload-access';
 
 // Every route acts on a case: the caller must be a global admin or an active member of it, and the
 // document / section named must be in it (get_filedata and convert_files_byids read any id).
@@ -15,12 +16,14 @@ export class FileconvertController {
     constructor(private readonly ncfService: ConvertService,
         private readonly emailS: EmailService,
         private readonly db: DbService,
+        private readonly gate: CaseAccessGateService,
     ) { }
 
 
     @Post('convertfile')
     async postExportfile(@Body() body: fileConvertReq, @AuthCaller() caller: UploadCaller): Promise<any> {
         await assertUploadCaseAccess(this.db, caller.userId, { nCaseid: body.nCaseid, nBundledetailids: [body.nBundledetailid] });
+        await assertUploadWithinLimit(this.gate, this.db, caller.userId, { nCaseid: body.nCaseid });
         return await this.ncfService.fileConvert(body);
     }
 
@@ -29,6 +32,7 @@ export class FileconvertController {
     @Post('email_parse')
     async emailParse(@Body() body: fileConvertReq, @AuthCaller() caller: UploadCaller): Promise<any> {
         await assertUploadCaseAccess(this.db, caller.userId, { nCaseid: body.nCaseid, nBundledetailids: [body.nBundledetailid] });
+        await assertUploadWithinLimit(this.gate, this.db, caller.userId, { nCaseid: body.nCaseid });
         return await this.emailS.emailParse(body);
     }
 
@@ -37,6 +41,7 @@ export class FileconvertController {
     @Get('get-file-url')
     async getfileurl(@Query() body: fileURLReq, @AuthCaller() caller: UploadCaller): Promise<any> {
         await assertCanReadObjectKey(this.db, caller.userId, body.cPath);
+        await assertUploadWithinLimit(this.gate, this.db, caller.userId, { nCaseid: caseOfObjectKey(body.cPath) });
         const url = await this.emailS.getSignedUrl(body.cPath);
         return { url };
     }
@@ -45,12 +50,14 @@ export class FileconvertController {
     @Post('convertfile_multi')
     async convertfile_multi(@Body() body: convertFileMulti, @AuthCaller() caller: UploadCaller): Promise<any> {
         await assertUploadCaseAccess(this.db, caller.userId, { nCaseid: body.nCaseid, nSectionid: body.nSectionid });
+        await assertUploadWithinLimit(this.gate, this.db, caller.userId, { nCaseid: body.nCaseid });
         return await this.ncfService.convertfile_multi(body);
     }
 
     @Get('convertlength')
     async getQueueLength(@Query() query: convertQueue, @AuthCaller() caller: UploadCaller): Promise<{ queueLength: number }> {
         await assertUploadCaseAccess(this.db, caller.userId, { nCaseid: query.nCaseid });
+        await assertUploadWithinLimit(this.gate, this.db, caller.userId, { nCaseid: query.nCaseid });
         const queueLength = await this.ncfService.getQueueLength(query.nCaseid);
         return { queueLength };
     }

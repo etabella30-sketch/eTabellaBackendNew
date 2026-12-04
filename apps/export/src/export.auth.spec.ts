@@ -5,6 +5,7 @@ import * as cookieParser from 'cookie-parser';
 import * as jwt from 'jsonwebtoken';
 import * as request from 'supertest';
 import { DbService } from '@app/global/db/pg/db.service';
+import { CaseAccessGateService } from '@app/global/case-access';
 import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
 import { HttpErrorFilter } from '@app/global/middleware/exception';
 import { CASE_ACCESS_SQL, FILES_IN_CASE_SQL } from 'apps/download/src/auth/download-access';
@@ -119,6 +120,7 @@ const dataExportService = {
         { provide: ExportFileService, useValue: exportFileService },
         { provide: DataExportService, useValue: dataExportService },
         { provide: DbService, useValue: db },
+        { provide: CaseAccessGateService, useValue: { check: jest.fn(async () => ({ kind: 'pass' })) } },
         { provide: RedisDbService, useValue: rds },
         { provide: ConfigService, useValue: { get: (k: string) => (k === 'JWT_SECRET' ? SECRET : undefined) } },
     ],

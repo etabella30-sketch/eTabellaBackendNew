@@ -1,4 +1,6 @@
 import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
+import { APP_INTERCEPTOR } from '@nestjs/core';
+import { CaseAccessInterceptor, CaseAccessModule } from '@app/global/case-access';
 import { BatchfileController } from './batchfile.controller';
 import { BatchfileService } from './batchfile.service';
 import { DbService } from '@app/global/db/pg/db.service';
@@ -18,6 +20,8 @@ import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
 
 @Module({
   imports: [GlobalModule,
+    // Per-case access limit: the cached gate CaseAccessInterceptor asks (inert unless CASE_ACCESS_ENFORCE is 'true').
+    CaseAccessModule,
     //  KafkaSharedModule,
     KafkaModule.register('etabella-batch', 'batch-group'),
     BatchModule,
@@ -48,7 +52,7 @@ import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
     WinstonConfigModule.forRoot('indexing')
   ],
   controllers: [BatchfileController],
-  providers: [BatchfileService],
+  providers: [BatchfileService, { provide: APP_INTERCEPTOR, useClass: CaseAccessInterceptor }],
 })
 export class BatchfileModule {
 }

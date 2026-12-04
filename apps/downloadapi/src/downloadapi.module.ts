@@ -1,4 +1,6 @@
 import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
+import { APP_INTERCEPTOR } from '@nestjs/core';
+import { CaseAccessInterceptor, CaseAccessModule } from '@app/global/case-access';
 import { DownloadapiController } from './downloadapi.controller';
 import { DownloadapiService } from './downloadapi.service';
 import { KafkaModule } from '@app/global/modules/kafka.module';
@@ -60,6 +62,8 @@ import { DataExportRenderer } from '@app/global/utility/data-export/renderers.se
     }),
     KafkaModule.register('etabella-download-v2', 'download-group-v2'),
     GlobalModule,
+    // Per-case access limit: the cached gate CaseAccessInterceptor asks (inert unless CASE_ACCESS_ENFORCE is 'true').
+    CaseAccessModule,
     WinstonConfigModule.forRoot('download'),
     BullModule.forRootAsync({
       imports: [ConfigModule],
@@ -143,7 +147,7 @@ import { DataExportRenderer } from '@app/global/utility/data-export/renderers.se
     ScheduleModule.forRoot(),
   ],
   controllers: [DownloadapiController],
-  providers: [DownloadapiService,
+  providers: [DownloadapiService, { provide: APP_INTERCEPTOR, useClass: CaseAccessInterceptor },
      KafkaGlobalService, 
     LogService,
     DbService, QueryBuilderService, RedisDbService, ProcessStatusService, DownloadProcessor,

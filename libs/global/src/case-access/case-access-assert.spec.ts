@@ -1,0 +1,91 @@
+import { ForbiddenException, Logger, ServiceUnavailableException } from '@nestjs/common';
+import { assertCaseAccessLimit } from './case-access-assert';
+import { CASE_ACCESS_ENFORCE_ENV, caseAccessException, isCaseAccessEnforced } from './case-access.interceptor';
+
+const U = '10000000-0000-4000-8000-000000000001';
+const C = '20000000-0000-4000-8000-000000000001';
+
+const adminDb = (isAdmin: boolean) => ({ rowQuery: jest.fn(async () => ({ success: true, data: [{ bAdmin: isAdmin }] })) });
+const gateAnswering = (verdict: any) => ({ check: jest.fn(async () => verdict) });
+
+describe('isCaseAccessEnforced', () => {
+  const saved = process.env[CASE_ACCESS_ENFORCE_ENV];
+  afterEach(() => { if (saved === undefined) delete process.env[CASE_ACCESS_ENFORCE_ENV]; else process.env[CASE_ACCESS_ENFORCE_ENV] = saved; });
+
+  it('is true only for the exact text true', () => {
+    delete process.env[CASE_ACCESS_ENFORCE_ENV];
+    expect(isCaseAccessEnforced()).toBe(false);
+    for (const v of ['', '1', 'TRUE', 'yes', 'false']) { process.env[CASE_ACCESS_ENFORCE_ENV] = v; expect(isCaseAccessEnforced()).toBe(false); }
+    process.env[CASE_ACCESS_ENFORCE_ENV] = 'true';
+    expect(isCaseAccessEnforced()).toBe(true);
+  });
+});
+
+describe('caseAccessException', () => {
+  it('builds the exact 403 and 503 bodies, and nothing for a pass', () => {
+    const ended: any = caseAccessException({ kind: 'ended', nCaseid: C });
+    expect(ended).toBeInstanceOf(ForbiddenException);
+    expect(ended.getResponse()).toEqual({ message: 'Your access to this case has ended.', cCode: 'case_access_ended', nCaseid: C });
+    const down: any = caseAccessException({ kind: 'unavailable' });
+    expect(down).toBeInstanceOf(ServiceUnavailableException);
+    expect(down.getResponse()).toEqual({ message: 'Access check unavailable.', cCode: 'check_unavailable' });
+    expect(caseAccessException({ kind: 'pass' })).toBeNull();
+  });
+});
+
+describe('assertCaseAccessLimit', () => {
+  const on = () => true;
+  beforeAll(() => jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined));
+  afterAll(() => jest.restoreAllMocks());
+
+  it('does nothing, and asks nothing, while the switch is off', async () => {
+    const gate = gateAnswering({ kind: 'ended', nCaseid: C });
+    const db = adminDb(false);
+    await expect(assertCaseAccessLimit(gate as any, db as any, U, [{ nCaseid: C }], () => false)).resolves.toBeUndefined();
+    expect(gate.check).not.toHaveBeenCalled();
+    expect(db.rowQuery).not.toHaveBeenCalled();
+  });
+
+  it('passes a caller with no person id (service key) without asking', async () => {
+    const gate = gateAnswering({ kind: 'ended', nCaseid: C });
+    for (const who of [undefined, null, '', 'not-a-uuid', 7]) {
+      await expect(assertCaseAccessLimit(gate as any, adminDb(false) as any, who, [{ nCaseid: C }], on)).resolves.toBeUndefined();
+    }
+    expect(gate.check).not.toHaveBeenCalled();
+  });
+
+  it('a platform admin passes, even when the gate would say ended', async () => {
+    const gate = gateAnswering({ kind: 'ended', nCaseid: C });
+    await expect(assertCaseAccessLimit(gate as any, adminDb(true) as any, U, [{ nCaseid: C }], on)).resolves.toBeUndefined();
+    expect(gate.check).not.toHaveBeenCalled();
+  });
+
+  it('a non-ended caller passes; the gate is asked with the caller and the sources', async () => {
+    const gate = gateAnswering({ kind: 'pass' });
+    await assertCaseAccessLimit(gate as any, adminDb(false) as any, U.toUpperCase(), [{ nCaseid: C }], on);
+    expect(gate.check).toHaveBeenCalledWith({ userId: U.toUpperCase(), isAdmin: false }, [{ nCaseid: C }]);
+  });
+
+  it('an ended caller is refused with the 403 body', async () => {
+    const gate = gateAnswering({ kind: 'ended', nCaseid: C });
+    const err: any = await assertCaseAccessLimit(gate as any, adminDb(false) as any, U, [{ nCaseid: C }], on).catch(e => e);
+    expect(err).toBeInstanceOf(ForbiddenException);
+    expect(err.getResponse()).toEqual({ message: 'Your access to this case has ended.', cCode: 'case_access_ended', nCaseid: C });
+  });
+
+  it('a failed check, a thrown gate, a failed or odd admin look-up all give 503', async () => {
+    const down = { message: 'Access check unavailable.', cCode: 'check_unavailable' };
+    const cases: Array<[any, any]> = [
+      [gateAnswering({ kind: 'unavailable' }), adminDb(false)],
+      [{ check: jest.fn(async () => { throw new Error('boom'); }) }, adminDb(false)],
+      [gateAnswering({ kind: 'pass' }), { rowQuery: jest.fn(async () => ({ success: false })) }],
+      [gateAnswering({ kind: 'pass' }), { rowQuery: jest.fn(async () => { throw new Error('db down'); }) }],
+      [gateAnswering({ kind: 'pass' }), { rowQuery: jest.fn(async () => ({ success: true, data: [] })) }],
+    ];
+    for (const [gate, db] of cases) {
+      const err: any = await assertCaseAccessLimit(gate, db, U, [{ nCaseid: C }], on).catch(e => e);
+      expect(err).toBeInstanceOf(ServiceUnavailableException);
+      expect(err.getResponse()).toEqual(down);
+    }
+  });
+});

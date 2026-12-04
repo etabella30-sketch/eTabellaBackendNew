@@ -10,6 +10,7 @@ import * as os from 'os';
 import * as path from 'path';
 import * as request from 'supertest';
 import { DbService } from '@app/global/db/pg/db.service';
+import { CaseAccessGateService } from '@app/global/case-access';
 import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
 import { LogService } from '@app/global/utility/log/log.service';
 import { UploadModule } from './upload.module';
@@ -115,6 +116,7 @@ const multerImport = (Reflect.getMetadata('imports', UploadModule) as any[]).fin
         { provide: ConfigService, useValue: { get: (key: string) => CONFIG[key] } },
         { provide: RedisDbService, useValue: rds },
         { provide: DbService, useValue: db },
+        { provide: CaseAccessGateService, useValue: { check: jest.fn(async () => ({ kind: 'pass' })) } },
         { provide: LogService, useValue: logs },
         { provide: UtilityService, useValue: { emit: jest.fn(), getUploadUser: jest.fn(async () => []) } },
         { provide: QueueManageService, useValue: {} },

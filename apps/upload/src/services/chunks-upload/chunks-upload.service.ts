@@ -13,7 +13,8 @@ import { DbService } from '@app/global/db/pg/db.service';
 // import { AlphaQueueService } from '@app/alpha-queue';
 import { QueueManageService } from '../queue-manage/queue-manage.service';
 import { isChunkNumber, isOptionalIdSegment, isSafeChunkIdentifier, isSafeIdSegment, isUploadFileType, isUploadName, resolveUploadDocPath } from '../../utility/upload-paths';
-import { UploadCaller, assertUploadCaseAccess } from '../../auth/upload-access';
+import { CaseAccessGateService } from '@app/global/case-access';
+import { UploadCaller, assertUploadCaseAccess, assertUploadWithinLimit } from '../../auth/upload-access';
 
 /**
  * Who opened an upload with /status, and the document path it merges into: Redis
@@ -44,6 +45,7 @@ export class ChunksUploadService {
         // , private db: DbService
         , private queueManage: QueueManageService
         , private readonly db: DbService
+        , private readonly gate: CaseAccessGateService
     ) {
         this.fileMergeQueue.on('error', (error) => {
             // throw new Error('Error in file merge queue: ' + error);
@@ -98,6 +100,7 @@ export class ChunksUploadService {
         // case, and the upload job (nUPid) must be one of its jobs. Then the caller owns the identifier:
         // only they may add chunks to it or complete it, and only into this path.
         await assertUploadCaseAccess(this.db, caller?.userId, { nCaseid, nUPids: [nUPid] });
+        await assertUploadWithinLimit(this.gate, this.db, caller?.userId, { nCaseid });
         await this.claimUpload(caller, identifier, nCaseid, cPath);
         let MaxChunks = -1;
         try {
@@ -315,6 +318,7 @@ export class ChunksUploadService {
             nCaseid: body.nCaseid, nSectionid: body.nSectionid, nBundleid: body.nBundleid,
             nBundledetailids: [body.nBundledetailid], nUPids: [body.nUPid], nUDids: [body.nUDid],
         });
+        await assertUploadWithinLimit(this.gate, this.db, caller?.userId, { nCaseid: body.nCaseid });
         // Only the caller who opened the identifier, and only into the path it was opened for (the
         // chunks were appended there; the final merge verifies and stores the path built above).
         const owner = await this.uploadOwner(body.identifier);

@@ -3,6 +3,7 @@ import {
   ExecutionContext,
   ForbiddenException,
   Global,
+  HttpException,
   Inject,
   Injectable,
   Logger,
@@ -21,6 +22,29 @@ import { CaseAccessGateService, CaseAccessVerdict } from './case-access-gate';
 
 /** Environment switch: the interceptor enforces only when this is exactly 'true' (ships dark until the migration is in). */
 export const CASE_ACCESS_ENFORCE_ENV = 'CASE_ACCESS_ENFORCE';
+
+/** The release switch: true only for the exact text 'true'. The interceptor and the download / export / upload helpers share it. */
+export function isCaseAccessEnforced(): boolean {
+  return process.env[CASE_ACCESS_ENFORCE_ENV] === 'true';
+}
+
+/** The refusal a verdict stands for (403 ended, 503 unavailable), or null for a pass. Shared by the interceptor and the helpers. */
+export function caseAccessException(verdict: CaseAccessVerdict): HttpException | null {
+  if (verdict.kind === 'ended') {
+    return new ForbiddenException({
+      message: CASE_ACCESS_ENDED_MESSAGE,
+      cCode: CASE_ACCESS_ENDED_CODE,
+      nCaseid: verdict.nCaseid,
+    });
+  }
+  if (verdict.kind === 'unavailable') {
+    return new ServiceUnavailableException({
+      message: 'Access check unavailable.',
+      cCode: CASE_ACCESS_CHECK_UNAVAILABLE_CODE,
+    });
+  }
+  return null;
+}
 
 /**
  * Route patterns the interceptor never checks, matched by anchored prefix on static segments. Sign-in is not here: it
@@ -69,7 +93,7 @@ export class CaseAccessInterceptor implements NestInterceptor {
     private readonly gate: CaseAccessGateService,
     @Optional() @Inject(CASE_ACCESS_OPTIONS) options?: CaseAccessInterceptorOptions,
   ) {
-    this.enforced = options?.enforced ?? (() => process.env[CASE_ACCESS_ENFORCE_ENV] === 'true');
+    this.enforced = options?.enforced ?? isCaseAccessEnforced;
     this.routePrefix = options?.routePrefix ?? [];
   }
 
@@ -97,18 +121,9 @@ export class CaseAccessInterceptor implements NestInterceptor {
       mergeMap(verdict => {
         if (verdict.kind === 'ended') {
           this.logger.warn(`case access ended: user=${userId} case=${verdict.nCaseid} route=${typeof pattern === 'string' ? pattern : '-'}`);
-          throw new ForbiddenException({
-            message: CASE_ACCESS_ENDED_MESSAGE,
-            cCode: CASE_ACCESS_ENDED_CODE,
-            nCaseid: verdict.nCaseid,
-          });
         }
-        if (verdict.kind === 'unavailable') {
-          throw new ServiceUnavailableException({
-            message: 'Access check unavailable.',
-            cCode: CASE_ACCESS_CHECK_UNAVAILABLE_CODE,
-          });
-        }
+        const refusal = caseAccessException(verdict);
+        if (refusal) throw refusal;
         return next.handle();
       }),
     );
