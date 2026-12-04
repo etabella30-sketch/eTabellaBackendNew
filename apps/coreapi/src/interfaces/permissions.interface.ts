@@ -1,6 +1,6 @@
 import { ApiProperty } from "@nestjs/swagger";
 import { Transform } from "class-transformer";
-import { ArrayMaxSize, ArrayUnique, IsArray, IsBoolean, IsIn, IsInt, IsNumber, IsOptional, IsString, IsUUID, Length, Max, MaxLength, Min, isBoolean } from "class-validator";
+import { ArrayMaxSize, ArrayUnique, IsArray, IsBoolean, IsIn, IsInt, IsNumber, IsOptional, IsString, IsUUID, Length, Max, MaxLength, Min, ValidateBy, ValidationArguments, isBoolean } from "class-validator";
 import { IsItUUID } from "@app/global/decorator/is-uuid-nullable.decorator";
 
 
@@ -495,7 +495,7 @@ export class globalRoleTemplateRes {
   nCasesDiffer?: number | null;
 }
 
-/** GET permission/globalrole/apply-preview and POST permission/globalrole/apply: one default or active global role. */
+/** GET permission/globalrole/apply-preview: one default or active global role. */
 export class globalRoleApplyReq {
 
   @ApiProperty({ description: 'A default or an active global role', required: true })
@@ -508,7 +508,85 @@ export class globalRoleApplyReq {
   nMasterid?: string;
 }
 
-/** The row of et_global_role_apply_preview ('Preview') / et_global_role_apply ('Applied'), or a refusal (counts null). */
+/** The largest bigint (et_global_role_apply reads nVersion as bigint), as text: 19 digits. */
+const BIGINT_MAX_TEXT = '9223372036854775807';
+/** The largest int (et_global_role_apply reads the counts as int). */
+const INT_MAX = 2147483647;
+/**
+ * The preview's nVersion as given back: a whole number 0..2^53-1 becomes its digits; anything else stays as it came,
+ * for the validators (a number past 2^53 has already lost digits: the client must send the text it got).
+ */
+const versionText = ({ value }: { value: unknown }) =>
+  (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? String(value) : value);
+/** A count given back: 1 to 10 digits become a number (range checked by Max); anything else stays, for IsInt to refuse. */
+const countValue = ({ value }: { value: unknown }) =>
+  (typeof value === 'string' && /^[0-9]{1,10}$/.test(value) ? Number(value) : value);
+
+/** Text of 1 to 19 digits within the bigint range (leading zeros allowed: '007' is 7). */
+function IsBigintText(): PropertyDecorator {
+  return ValidateBy({
+    name: 'isBigintText',
+    validator: {
+      validate: (value: unknown) => typeof value === 'string' && /^[0-9]{1,19}$/.test(value)
+        && (value.length < 19 || value <= BIGINT_MAX_TEXT),
+      defaultMessage: (args: ValidationArguments) => `${args.property} must be a whole number 0 to ${BIGINT_MAX_TEXT}, as digits or a number`,
+    },
+  });
+}
+
+/** One of the preview's counts given back: a whole number 0..2147483647, or its digits. */
+function PreviewCount(): PropertyDecorator {
+  return (target: object, key: string | symbol) => {
+    const name = key as string;
+    Transform(countValue)(target, name);
+    IsInt()(target, name);
+    Min(0)(target, name);
+    Max(INT_MAX)(target, name);
+  };
+}
+
+/**
+ * POST permission/globalrole/apply (et_global_role_apply): the role and what its preview showed. The apply recomputes
+ * the change set under the global roles key and refuses with 'Changed since preview' (and the fresh values) when
+ * nVersion or a count no longer matches; nothing is written then.
+ */
+export class globalRoleApplyCheckedReq {
+
+  @ApiProperty({ description: 'A default or an active global role', required: true })
+  @IsUUID()
+  nRoleid: string;
+
+  @ApiProperty({ type: String, pattern: '^[0-9]{1,19}$', example: '42', required: true,
+    description: "The preview's nVersion as it came (text: a bigint); a whole number is accepted too" })
+  @Transform(versionText)
+  @IsBigintText()
+  nVersion: string;
+
+  @ApiProperty({ type: 'integer', minimum: 0, maximum: INT_MAX, example: 3, required: true,
+    description: "The preview's nCases (a text of digits is accepted too)" })
+  @PreviewCount()
+  nCases: number;
+
+  @ApiProperty({ type: 'integer', minimum: 0, maximum: INT_MAX, example: 7, required: true,
+    description: "The preview's nPeople (a text of digits is accepted too)" })
+  @PreviewCount()
+  nPeople: number;
+
+  @ApiProperty({ type: 'integer', minimum: 0, maximum: INT_MAX, example: 1, required: true,
+    description: "The preview's nPeopleDisabled (a text of digits is accepted too)" })
+  @PreviewCount()
+  nPeopleDisabled: number;
+
+  /** Injected from the JWT by the middleware, never trusted from the client. */
+  @IsOptional()
+  @IsItUUID()
+  nMasterid?: string;
+}
+
+/**
+ * The row of et_global_role_apply_preview ('Preview') / et_global_role_apply ('Applied', or 'Changed since preview'
+ * with the fresh values), or another refusal (the rest null), e.g. 'Roles are being updated, try again'.
+ */
 export class globalRoleApplyRes {
   msg: number;
   value: string;
@@ -518,6 +596,12 @@ export class globalRoleApplyRes {
   /** Enabled people whose permissions the apply changes (each counted once); disabled ones apart. */
   nPeople?: number | null;
   nPeopleDisabled?: number | null;
+  /** People whose permissions are left alone because they also hold another role actively in that case. */
+  nSkipped?: number | null;
+  /** The role's latest GlobalRoleLog id (0 when none; 'Applied': the apply's own): a bigint, always sent as text. */
+  nVersion?: string | null;
+  /** The role's template: the denied module ids. */
+  jDenied?: number[] | null;
 }
 
 /** GET permission/userroles (et_global_userroles): every filter optional; an empty value = no filter / the default. */

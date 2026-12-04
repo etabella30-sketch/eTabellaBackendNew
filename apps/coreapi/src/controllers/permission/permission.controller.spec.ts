@@ -17,6 +17,8 @@ const CASE = '33333333-3333-4333-8333-333333333333';
 const ROLE = '44444444-4444-4444-8444-444444444444';
 const COPY = '55555555-5555-4555-8555-555555555555';
 const TARGET = '66666666-6666-4666-8666-666666666666';
+/** Migration D: the answer while a global role change holds the global roles key (a normal answer, not an error). */
+const BUSY = { msg: -1, value: 'Roles are being updated, try again' };
 
 @Module({ imports: [ConfigModule.forRoot({ isGlobal: true, ignoreEnvFile: true }), PermissionModule] })
 class ProductionPermissionHarness {}
@@ -155,6 +157,51 @@ describe('production PermissionModule access control', () => {
       db.executeRef.mockResolvedValueOnce({ success: false, error: 'down' });
       expect((await post(create)).body).toEqual({ msg: -1, value: 'Failed', error: 'down' });
     });
+
+    it('passes the busy row on as a normal 201 answer, and answers a thrown 55P03 the same way without database text', async () => {
+      caseAdmin = true;
+      db.executeRef.mockResolvedValueOnce({ success: true, data: [[{ ...BUSY }]] });
+      const busy = await post(create);
+      expect(busy.status).toBe(201);
+      expect(busy.body).toEqual(BUSY);
+      db.executeRef.mockResolvedValueOnce({ success: false, error: { code: '55P03', message: 'could not obtain lock on row in relation "RoleMaster"' } });
+      const thrown = await post(create);
+      expect(thrown.status).toBe(201);
+      expect(thrown.body).toEqual(BUSY);
+      expect(thrown.text).not.toContain('RoleMaster');
+    });
+  });
+
+  describe('POST permission/resetpermission and permission/updatemodule (case admin): the busy answer', () => {
+    const reset = { nCaseid: CASE, nRoleid: ROLE };
+    const toggle = { nCaseid: CASE, nRoleid: ROLE, nPMid: 3, bValue: true };
+    const post = (path: string, body: object) => request(app.getHttpServer()).post(path)
+      .set('Cookie', `access_token=${token()}`).send(body);
+
+    it("resetpermission passes et_pm_reset_permission's busy row on as a normal 201 answer", async () => {
+      caseAdmin = true;
+      db.executeRef.mockResolvedValueOnce({ success: true, data: [[{ ...BUSY }]] });
+      const res = await post('/permission/resetpermission', reset);
+      expect(res.status).toBe(201);
+      expect(res.body).toEqual(BUSY);
+    });
+
+    it.each([
+      ['/permission/resetpermission', reset, 'pm_reset_permission'],
+      ['/permission/updatemodule', toggle, 'pm_update_modules'],
+    ])("%s answers the seed's 55P03 (its message, or the error object) as the busy answer, never database text", async (path, body, fn) => {
+      caseAdmin = true;
+      db.executeRef.mockResolvedValueOnce({ success: false, error: 'Roles are being updated, try again' });
+      const message = await post(path, body);
+      expect(message.status).toBe(201);
+      expect(message.body).toEqual(BUSY);
+      db.executeRef.mockResolvedValueOnce({ success: false, error: { code: '55P03', message: 'Roles are being updated, try again', where: 'PL/pgSQL function et_case_seed_default_roles(uuid)' } });
+      const thrown = await post(path, body);
+      expect(thrown.status).toBe(201);
+      expect(thrown.body).toEqual(BUSY);
+      expect(thrown.text).not.toContain('et_case_seed_default_roles');
+      expect(db.executeRef).toHaveBeenCalledWith(fn, expect.objectContaining({ nCaseid: CASE, nMasterid: USER }));
+    });
   });
 
   describe('GET / POST permission/enforcement (super admin only)', () => {
@@ -245,7 +292,7 @@ describe('production PermissionModule access control', () => {
       { method: 'post', path: '/permission/globalrole', input: { permission: 'N', cRole: 'Paralegal', nCopyRoleid: COPY, jDenied: [5, 15] } },
       { method: 'post', path: '/permission/globalrole/template', input: { nRoleid: ROLE, jDenied: [1, 16] } },
       { method: 'get', path: '/permission/globalrole/apply-preview', input: { nRoleid: ROLE } },
-      { method: 'post', path: '/permission/globalrole/apply', input: { nRoleid: ROLE } },
+      { method: 'post', path: '/permission/globalrole/apply', input: { nRoleid: ROLE, nVersion: '42', nCases: 3, nPeople: 7, nPeopleDisabled: 1 } },
       { method: 'get', path: '/permission/userroles', input: { cSearch: 'ada', pageNumber: '1', pageSize: '20' } },
       { method: 'post', path: '/permission/userrole', input: { nUserid: TARGET, nCaseid: CASE, nRoleid: ROLE } },
     ];
@@ -300,6 +347,19 @@ describe('production PermissionModule access control', () => {
         expect(res.text).not.toContain('error');
       });
 
+      it('answers a busy global roles key (a 55P03, thrown or as its message) as the normal "try again" answer, no database text', async () => {
+        superAdmin = true;
+        db.executeRef.mockResolvedValueOnce({ success: false, error: 'Roles are being updated, try again' });
+        const res = await call(r);
+        expect([200, 201]).toContain(res.status);
+        expect(res.body).toEqual(BUSY);
+        db.executeRef.mockResolvedValueOnce({ success: false, error: { code: '55P03', message: 'could not obtain lock on row in relation "GlobalRole"' } });
+        const thrown = await call(r);
+        expect([200, 201]).toContain(thrown.status);
+        expect(thrown.body).toEqual(BUSY);
+        expect(thrown.text).not.toContain('GlobalRole');
+      });
+
       it('refuses a key the route does not know with a 400 before the database', async () => {
         superAdmin = true;
         // A team id: no route here takes one (POST permission/userrole changes the role only, never the team).
@@ -322,6 +382,15 @@ describe('production PermissionModule access control', () => {
       expect(listParams).toEqual(expect.arrayContaining(['cSearch', 'nCaseid', 'nRoleid', 'pageNumber', 'pageSize']));
       expect(schemas.globalUserRoleSetReq.required).toEqual(expect.arrayContaining(['nUserid', 'nCaseid', 'nRoleid']));
       expect(Object.keys(schemas.globalUserRoleSetReq.properties).sort()).toEqual(['nCaseid', 'nRoleid', 'nUserid']);
+      // The checked apply: the preview's nVersion (text of digits) and counts go back with the role id.
+      const applyRef = (doc.paths['/permission/globalrole/apply'].post.requestBody as any)?.content?.['application/json']?.schema?.$ref as string;
+      const applySchema = schemas[applyRef.split('/').pop()!];
+      expect(Object.keys(applySchema.properties).sort()).toEqual(['nCases', 'nPeople', 'nPeopleDisabled', 'nRoleid', 'nVersion']);
+      expect(applySchema.required).toEqual(expect.arrayContaining(['nRoleid', 'nVersion', 'nCases', 'nPeople', 'nPeopleDisabled']));
+      expect(applySchema.properties.nVersion).toEqual(expect.objectContaining({ type: 'string', pattern: '^[0-9]{1,19}$' }));
+      expect(applySchema.properties.nCases).toEqual(expect.objectContaining({ type: 'integer', minimum: 0 }));
+      const previewParams = (doc.paths['/permission/globalrole/apply-preview'].get.parameters ?? []).map((p: any) => p.name);
+      expect(previewParams).toEqual(['nRoleid']);
     });
 
     describe('GET permission/globalroles', () => {
@@ -444,41 +513,120 @@ describe('production PermissionModule access control', () => {
       });
     });
 
-    describe('GET permission/globalrole/apply-preview and POST permission/globalrole/apply', () => {
-      it('preview reads the counts for nRoleid as the signed-in user', async () => {
+    describe('GET permission/globalrole/apply-preview and POST permission/globalrole/apply (checked against the preview)', () => {
+      const PLAN = { nRoleid: ROLE, nCases: 3, nPeople: 7, nPeopleDisabled: 1, nSkipped: 2, jDenied: [5, 15] };
+      const apply = () => route('/permission/globalrole/apply');
+      const CHECKED = { nRoleid: ROLE, nVersion: '42', nCases: 3, nPeople: 7, nPeopleDisabled: 1 };
+
+      it('preview reads the plan for nRoleid as the signed-in user: counts, nSkipped, nVersion as text (a bigint past 2^53 intact), jDenied', async () => {
         superAdmin = true;
-        const row = { msg: 1, value: 'Preview', nRoleid: ROLE, nCases: 3, nPeople: 7, nPeopleDisabled: 1 };
+        const row = { msg: 1, value: 'Preview', ...PLAN, nVersion: '9007199254740993' };
         db.executeRef.mockResolvedValueOnce({ success: true, data: [[row]] });
         const res = await call(route('/permission/globalrole/apply-preview'), { nRoleid: ROLE, nMasterid: FORGED });
         expect(res.status).toBe(200);
         expect(res.body).toEqual(row);
+        expect(res.text).toContain('"nVersion":"9007199254740993"');
         expect(db.executeRef).toHaveBeenCalledWith('global_role_apply_preview', { nRoleid: ROLE, nMasterid: USER });
       });
 
-      it('apply runs et_global_role_apply once and returns its counts; a refusal comes back as it came', async () => {
+      it('a preview refusal comes back as it came, the other fields null', async () => {
         superAdmin = true;
-        const row = { msg: 1, value: 'Applied', nRoleid: ROLE, nCases: 3, nPeople: 7, nPeopleDisabled: 1 };
+        const refusal = { msg: -1, value: 'Role not found', nRoleid: ROLE, nCases: null, nPeople: null, nPeopleDisabled: null, nSkipped: null, nVersion: null, jDenied: null };
+        db.executeRef.mockResolvedValueOnce({ success: true, data: [[refusal]] });
+        expect((await call(route('/permission/globalrole/apply-preview'))).body).toEqual(refusal);
+      });
+
+      it('apply runs et_global_role_apply once with the preview values and the signed-in user; Applied comes back with nVersion as text', async () => {
+        superAdmin = true;
+        const row = { msg: 1, value: 'Applied', ...PLAN, nVersion: '43' };
         db.executeRef.mockResolvedValueOnce({ success: true, data: [[row]] });
-        const res = await call(route('/permission/globalrole/apply'), { nRoleid: ROLE, nMasterid: FORGED });
+        const res = await call(apply(), { ...CHECKED, nMasterid: FORGED });
         expect(res.status).toBe(201);
         expect(res.body).toEqual(row);
         expect(db.executeRef).toHaveBeenCalledTimes(1);
-        expect(db.executeRef).toHaveBeenCalledWith('global_role_apply', { nRoleid: ROLE, nMasterid: USER });
-        const refusal = { msg: -1, value: 'Role not found', nRoleid: null, nCases: null, nPeople: null, nPeopleDisabled: null };
+        expect(db.executeRef).toHaveBeenCalledWith('global_role_apply', { ...CHECKED, nMasterid: USER });
+      });
+
+      it('apply takes nVersion as a whole number or digits and the counts as whole numbers or digits; it sends nVersion as digits, the counts as numbers', async () => {
+        superAdmin = true;
+        const res = await call(apply(), { nRoleid: ROLE, nVersion: 42, nCases: '3', nPeople: '7', nPeopleDisabled: '0' });
+        expect(res.status).toBe(201);
+        expect(db.executeRef).toHaveBeenLastCalledWith('global_role_apply', { nRoleid: ROLE, nVersion: '42', nCases: 3, nPeople: 7, nPeopleDisabled: 0, nMasterid: USER });
+        expect((await call(apply(), { ...CHECKED, nVersion: '9223372036854775807' })).status).toBe(201);
+        expect(db.executeRef.mock.calls[1][1].nVersion).toBe('9223372036854775807');
+        expect((await call(apply(), { ...CHECKED, nVersion: '0', nCases: 0, nPeople: 0, nPeopleDisabled: 0 })).status).toBe(201);
+        expect((await call(apply(), { ...CHECKED, nVersion: 0, nCases: 2147483647, nPeople: '2147483647', nPeopleDisabled: 2147483647 })).status).toBe(201);
+        expect(db.executeRef.mock.calls[3][1]).toEqual({ nRoleid: ROLE, nVersion: '0', nCases: 2147483647, nPeople: 2147483647, nPeopleDisabled: 2147483647, nMasterid: USER });
+      });
+
+      it("apply: 'Changed since preview' is a normal answer with the fresh values, so the page can ask again", async () => {
+        superAdmin = true;
+        const changed = { msg: -1, value: 'Changed since preview', nRoleid: ROLE, nCases: 4, nPeople: 9, nPeopleDisabled: 0, nSkipped: 1, nVersion: '44', jDenied: [5] };
+        db.executeRef.mockResolvedValueOnce({ success: true, data: [[changed]] });
+        const res = await call(apply());
+        expect(res.status).toBe(201);
+        expect(res.body).toEqual(changed);
+      });
+
+      it('apply: the busy row and another refusal come back as they came', async () => {
+        superAdmin = true;
+        const busy = { ...BUSY, nRoleid: ROLE, nCases: null, nPeople: null, nPeopleDisabled: null, nSkipped: null, nVersion: null, jDenied: null };
+        db.executeRef.mockResolvedValueOnce({ success: true, data: [[busy]] });
+        const res = await call(apply());
+        expect(res.status).toBe(201);
+        expect(res.body).toEqual(busy);
+        const refusal = { msg: -1, value: 'Role not found', nRoleid: ROLE, nCases: null, nPeople: null, nPeopleDisabled: null, nSkipped: null, nVersion: null, jDenied: null };
         db.executeRef.mockResolvedValueOnce({ success: true, data: [[refusal]] });
-        expect((await call(route('/permission/globalrole/apply'))).body).toEqual(refusal);
+        expect((await call(apply())).body).toEqual(refusal);
       });
 
       it.each([
         ['GET', '/permission/globalrole/apply-preview', 'no role id', {}],
         ['GET', '/permission/globalrole/apply-preview', 'an empty role id', { nRoleid: '' }],
         ['GET', '/permission/globalrole/apply-preview', 'a role id that is not a UUID', { nRoleid: "1' OR '1'='1" }],
-        ['POST', '/permission/globalrole/apply', 'no role id', {}],
-        ['POST', '/permission/globalrole/apply', 'a role id that is not a UUID', { nRoleid: 7 }],
-        ['POST', '/permission/globalrole/apply', 'a case id (the route has none)', { nRoleid: ROLE, nCaseid: CASE }],
       ])('%s %s refuses %s with a 400 before the database', async (_m, path, _label, input) => {
         superAdmin = true;
         const res = await call(route(path), input as Record<string, unknown>);
+        expect(res.status).toBe(400);
+        expect(db.executeRef).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['no body', null],
+        ['no role id', { nRoleid: undefined }],
+        ['a role id that is not a UUID', { nRoleid: 7 }],
+        ['a case id (the route has none)', { nCaseid: CASE }],
+        ['no nVersion', { nVersion: undefined }],
+        ['a null nVersion', { nVersion: null }],
+        ['an empty nVersion', { nVersion: '' }],
+        ['a negative nVersion', { nVersion: -1 }],
+        ['a negative nVersion as text', { nVersion: '-1' }],
+        ['a fractional nVersion', { nVersion: 1.5 }],
+        ['a fractional nVersion as text', { nVersion: '1.5' }],
+        ['an nVersion with a letter', { nVersion: '12a' }],
+        ['an nVersion with a space', { nVersion: ' 12' }],
+        ['an nVersion past the bigint range', { nVersion: '9223372036854775808' }],
+        ['an nVersion of 20 digits', { nVersion: '00000000000000000001' }],
+        ['an nVersion number past 2^53 (precision already lost; send the text)', { nVersion: 9007199254740993 }],
+        ['an nVersion as true', { nVersion: true }],
+        ['an nVersion as a list', { nVersion: ['42'] }],
+        ['no nCases', { nCases: undefined }],
+        ['no nPeople', { nPeople: undefined }],
+        ['no nPeopleDisabled', { nPeopleDisabled: undefined }],
+        ['a null nPeople', { nPeople: null }],
+        ['a negative nCases', { nCases: -1 }],
+        ['a negative nCases as text', { nCases: '-1' }],
+        ['a fractional nPeople', { nPeople: 1.5 }],
+        ['a fractional nPeople as text', { nPeople: '1.5' }],
+        ['an nPeopleDisabled past the int range', { nPeopleDisabled: 2147483648 }],
+        ['an nPeopleDisabled past the int range as text', { nPeopleDisabled: '2147483648' }],
+        ['an empty nCases', { nCases: '' }],
+        ['an nCases with a letter', { nCases: '3x' }],
+        ['an nCases as true', { nCases: true }],
+        ['an nPeople as a list', { nPeople: [7] }],
+      ])('POST /permission/globalrole/apply refuses %s with a 400 before the database', async (_label, change) => {
+        superAdmin = true;
+        const res = await call(apply(), change === null ? {} : { ...CHECKED, ...change });
         expect(res.status).toBe(400);
         expect(db.executeRef).not.toHaveBeenCalled();
       });
@@ -580,6 +728,24 @@ describe('production PermissionModule access control', () => {
         const res = await call(r());
         expect(res.status).toBe(201);
         expect(res.body).toEqual(refusal);
+      });
+
+      // Migration E review E1: this change and the team setup (et_user_team_management) can deadlock on the same person
+      // in the same case. PostgreSQL rolls the aborted side back; the page is told to try again. No automatic retry.
+      it('answers a deadlock (40P01, as its message or the error object) with the normal "try again" answer, one call, no database text', async () => {
+        superAdmin = true;
+        db.executeRef.mockResolvedValueOnce({ success: false, error: 'deadlock detected' });
+        const message = await call(r());
+        expect(message.status).toBe(201);
+        expect(message.body).toEqual(BUSY);
+        expect(db.executeRef).toHaveBeenCalledTimes(1);
+        db.executeRef.mockResolvedValueOnce({ success: false, error: { code: '40P01', message: 'deadlock detected', detail: 'Process 1 waits for ShareLock on transaction 2; relation "TeamRelation"' } });
+        const thrown = await call(r());
+        expect(thrown.status).toBe(201);
+        expect(thrown.body).toEqual(BUSY);
+        expect(thrown.text).not.toContain('TeamRelation');
+        expect(thrown.text).not.toContain('deadlock');
+        expect(db.executeRef).toHaveBeenCalledTimes(2);
       });
 
       it.each([

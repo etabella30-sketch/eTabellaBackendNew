@@ -1,10 +1,21 @@
 import { DbService } from '@app/global/db/pg/db.service';
 import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
 import { Injectable } from '@nestjs/common';
-import { enforcementListReq, enforcementRow, enforcementSetReq, enforcementSetRes, globalRoleApplyReq, globalRoleApplyRes, globalRoleBuilderReq, globalRoleBuilderRes, globalRoleListReq, globalRoleRefusal, globalRoleRow, globalRoleTemplateReq, globalRoleTemplateRes, globalUserRoleSetReq, globalUserRoleSetRes, globalUserRolesReq, globalUserRolesRes, roleBuilderReq, roleBuilderRes, roleModuleReq, roleModuleRes, roleModuleResetReq, roleModuleUpdateReq, roleModuleUpdateRes, rolePermissionReq, roleStatusReq, roleStatusRes, userModuleReq, userPermissionListReq, userPermissionReq, userQuotaReq, userQuotaRes, userStatusReq, userStatusRes } from 'apps/coreapi/src/interfaces/permissions.interface';
+import { isDeadlock, isRolesBusy, rolesBusy } from '../roles-busy';
+import { enforcementListReq, enforcementRow, enforcementSetReq, enforcementSetRes, globalRoleApplyCheckedReq, globalRoleApplyReq, globalRoleApplyRes, globalRoleBuilderReq, globalRoleBuilderRes, globalRoleListReq, globalRoleRefusal, globalRoleRow, globalRoleTemplateReq, globalRoleTemplateRes, globalUserRoleSetReq, globalUserRoleSetRes, globalUserRolesReq, globalUserRolesRes, roleBuilderReq, roleBuilderRes, roleModuleReq, roleModuleRes, roleModuleResetReq, roleModuleUpdateReq, roleModuleUpdateRes, rolePermissionReq, roleStatusReq, roleStatusRes, userModuleReq, userPermissionListReq, userPermissionReq, userQuotaReq, userQuotaRes, userStatusReq, userStatusRes } from 'apps/coreapi/src/interfaces/permissions.interface';
 
 /** Global roles: what the client gets when the database call fails. Never the database's own text. */
 const GLOBAL_FAILED: globalRoleRefusal = { msg: -1, value: 'Failed' };
+
+/** A failed global roles call: "try again" when the global roles key was busy (55P03), otherwise GLOBAL_FAILED. */
+const globalFailure = (error: unknown): globalRoleRefusal => (isRolesBusy(error) ? rolesBusy() : { ...GLOBAL_FAILED });
+
+/**
+ * nVersion is a bigint: node-pg hands it over as text and it goes to the client as that text. Should a driver ever
+ * give a number, it is turned into its digits (never the other way round: a bigint past 2^53 would lose digits).
+ */
+const versionAsText = (row: globalRoleApplyRes): globalRoleApplyRes =>
+    (typeof row?.nVersion === 'number' || typeof row?.nVersion === 'bigint' ? { ...row, nVersion: String(row.nVersion) } : row);
 
 @Injectable()
 export class PermissionService {
@@ -70,6 +81,10 @@ export class PermissionService {
         let res = await this.db.executeRef('pm_update_modules', body);
         if (res.success) {
             return res.data[0][0];
+        } else if (isRolesBusy(res.error)) {
+            // Migration D: a role-level toggle seeds the case first; a global role change holding the global roles key
+            // makes the seed raise 55P03. The page gets "try again", never the database text.
+            return rolesBusy();
         } else {
             return { msg: -1, value: 'updation failed', error: res.error }
         }
@@ -123,7 +138,10 @@ export class PermissionService {
     async resetPermission(body: roleModuleResetReq): Promise<roleModuleUpdateRes> {
         let res = await this.db.executeRef('pm_reset_permission', body);
         if (res.success) {
+            // Migration D: a busy global roles key comes back as the row { msg -1, value 'Roles are being updated, ...' }.
             return res.data[0][0];
+        } else if (isRolesBusy(res.error)) {
+            return rolesBusy();
         } else {
             return { msg: -1, value: 'updation failed', error: res.error }
         }
@@ -145,6 +163,9 @@ export class PermissionService {
         const res = await this.db.executeRef('case_rolebuilder', body);
         if (res.success) {
             return res.data?.[0]?.[0] ?? { msg: -1, value: 'Failed' };
+        }
+        if (isRolesBusy(res.error)) {
+            return rolesBusy();
         }
         return { msg: -1, value: 'Failed', error: res.error };
     }
@@ -178,7 +199,7 @@ export class PermissionService {
     async getGlobalRoles(query: globalRoleListReq): Promise<globalRoleRow[] | globalRoleRefusal> {
         const res = await this.db.executeRef('global_rolelist', { nMasterid: query.nMasterid });
         if (!res.success) {
-            return { ...GLOBAL_FAILED };
+            return globalFailure(res.error);
         }
         const rows = res.data?.[0] ?? [];
         const first = rows[0];
@@ -200,16 +221,23 @@ export class PermissionService {
         return this.globalRow('global_role_template', { nRoleid, jDenied, nMasterid });
     }
 
-    /** What applying a role's template to every case would change (et_global_role_apply_preview; writes nothing). */
+    /**
+     * What applying a role's template to every case would change (et_global_role_apply_preview; writes nothing): the
+     * counts, nSkipped, nVersion and jDenied the apply must be given back.
+     */
     async previewGlobalRoleApply(query: globalRoleApplyReq): Promise<globalRoleApplyRes> {
         const { nRoleid, nMasterid } = query;
-        return this.globalRow('global_role_apply_preview', { nRoleid, nMasterid });
+        return versionAsText(await this.globalRow<globalRoleApplyRes>('global_role_apply_preview', { nRoleid, nMasterid }));
     }
 
-    /** Applies a role's template to every case and its holders (et_global_role_apply). */
-    async applyGlobalRole(body: globalRoleApplyReq): Promise<globalRoleApplyRes> {
-        const { nRoleid, nMasterid } = body;
-        return this.globalRow('global_role_apply', { nRoleid, nMasterid });
+    /**
+     * Applies a role's template to every case and its holders (et_global_role_apply), checked against the preview the
+     * page showed: 'Changed since preview' comes back with the fresh values and nothing written.
+     */
+    async applyGlobalRole(body: globalRoleApplyCheckedReq): Promise<globalRoleApplyRes> {
+        const { nRoleid, nVersion, nCases, nPeople, nPeopleDisabled, nMasterid } = body;
+        return versionAsText(await this.globalRow<globalRoleApplyRes>('global_role_apply',
+            { nRoleid, nVersion, nCases, nPeople, nPeopleDisabled, nMasterid }));
     }
 
     /** One page of the people in each case with their role (et_global_userroles, read only). */
@@ -224,16 +252,25 @@ export class PermissionService {
      */
     async setGlobalUserRole(body: globalUserRoleSetReq): Promise<globalUserRoleSetRes> {
         const { nUserid, nCaseid, nRoleid, nMasterid } = body;
-        return this.globalRow('global_userrole_set', { nUserid, nCaseid, nRoleid, nMasterid });
+        // Migration E review E1: this change can deadlock with B's team setup (et_user_team_management) on the same
+        // person in the same case; PostgreSQL rolls the aborted side back and the page is told to try again (no retry).
+        return this.globalRow('global_userrole_set', { nUserid, nCaseid, nRoleid, nMasterid }, true);
     }
 
-    /** The one row of an et_global_* function (a refusal row as it came), or GLOBAL_FAILED. */
-    private async globalRow<T>(fn: string, params: object): Promise<T> {
+    /**
+     * The one row of an et_global_* function (a refusal row, the busy one included, as it came); a failure is the busy
+     * answer when the global roles key was busy (55P03) or, where the caller says so, on a deadlock (40P01); otherwise
+     * GLOBAL_FAILED.
+     */
+    private async globalRow<T>(fn: string, params: object, deadlockIsBusy = false): Promise<T> {
         const res = await this.db.executeRef(fn, params);
         if (res.success) {
             return res.data?.[0]?.[0] ?? { ...GLOBAL_FAILED };
         }
-        return { ...GLOBAL_FAILED } as T;
+        if (deadlockIsBusy && isDeadlock(res.error)) {
+            return rolesBusy() as T;
+        }
+        return globalFailure(res.error) as T;
     }
 
 }

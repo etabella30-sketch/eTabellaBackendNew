@@ -256,33 +256,112 @@ describe('PermissionService', () => {
   });
 
   describe('previewGlobalRoleApply / applyGlobalRole (GET apply-preview, POST apply)', () => {
-    it('preview: calls et_global_role_apply_preview with nRoleid and nMasterid only; returns the counts row', async () => {
-      const row = { msg: 1, value: 'Preview', nRoleid: ROLE, nCases: 3, nPeople: 7, nPeopleDisabled: 1 };
+    // Migration D fix round 1: the preview also returns nSkipped, nVersion (bigint: node-pg hands it over as text, and
+    // it goes to the client as that text, never through Number()) and jDenied; the apply is checked against them.
+    const CHECKED = { nRoleid: ROLE, nVersion: '42', nCases: 3, nPeople: 7, nPeopleDisabled: 0, nMasterid: ADMIN };
+    const PLAN = { nRoleid: ROLE, nCases: 3, nPeople: 7, nPeopleDisabled: 0, nSkipped: 2, jDenied: [5, 15] };
+
+    it('preview: calls et_global_role_apply_preview with nRoleid and nMasterid only; returns the row with nSkipped, nVersion (text) and jDenied', async () => {
+      const row = { msg: 1, value: 'Preview', ...PLAN, nVersion: '9007199254740993' };
       db.executeRef.mockResolvedValue({ success: true, data: [[row]] });
       await expect(service.previewGlobalRoleApply({ nRoleid: ROLE, nMasterid: ADMIN, nCaseid: CASE } as never)).resolves.toEqual(row);
       expect(db.executeRef).toHaveBeenCalledWith('global_role_apply_preview', { nRoleid: ROLE, nMasterid: ADMIN });
       expect(Object.keys(db.executeRef.mock.calls[0][1]).sort()).toEqual(['nMasterid', 'nRoleid']);
     });
 
-    it('apply: calls et_global_role_apply with nRoleid and nMasterid only; returns the counts row', async () => {
-      const row = { msg: 1, value: 'Applied', nRoleid: ROLE, nCases: 3, nPeople: 7, nPeopleDisabled: 1 };
-      db.executeRef.mockResolvedValue({ success: true, data: [[row]] });
-      await expect(service.applyGlobalRole({ nRoleid: ROLE, nMasterid: ADMIN, nCaseid: CASE } as never)).resolves.toEqual(row);
-      expect(db.executeRef).toHaveBeenCalledTimes(1);
-      expect(db.executeRef).toHaveBeenCalledWith('global_role_apply', { nRoleid: ROLE, nMasterid: ADMIN });
-      expect(Object.keys(db.executeRef.mock.calls[0][1]).sort()).toEqual(['nMasterid', 'nRoleid']);
+    it('preview and apply hand nVersion to the client as text even if the driver gave a number; null stays null', async () => {
+      db.executeRef.mockResolvedValue({ success: true, data: [[{ msg: 1, value: 'Preview', ...PLAN, nVersion: 42 }]] });
+      expect((await service.previewGlobalRoleApply({ nRoleid: ROLE, nMasterid: ADMIN })).nVersion).toBe('42');
+      db.executeRef.mockResolvedValue({ success: true, data: [[{ msg: 1, value: 'Applied', ...PLAN, nVersion: 43 }]] });
+      expect((await service.applyGlobalRole(CHECKED)).nVersion).toBe('43');
+      db.executeRef.mockResolvedValue({ success: true, data: [[{ msg: -1, value: 'Role not found', nRoleid: ROLE, nVersion: null }]] });
+      expect((await service.previewGlobalRoleApply({ nRoleid: ROLE, nMasterid: ADMIN })).nVersion).toBeNull();
     });
 
-    it('both return a refusal row as it came and a database failure without the database text', async () => {
-      const refusal = { msg: -1, value: 'Role not found', nRoleid: null, nCases: null, nPeople: null, nPeopleDisabled: null };
+    it('apply: calls et_global_role_apply once with exactly nRoleid, nVersion, nCases, nPeople, nPeopleDisabled and nMasterid', async () => {
+      const row = { msg: 1, value: 'Applied', ...PLAN, nVersion: '43' };
+      db.executeRef.mockResolvedValue({ success: true, data: [[row]] });
+      await expect(service.applyGlobalRole({ ...CHECKED, nCaseid: CASE } as never)).resolves.toEqual(row);
+      expect(db.executeRef).toHaveBeenCalledTimes(1);
+      expect(db.executeRef).toHaveBeenCalledWith('global_role_apply', CHECKED);
+      expect(Object.keys(db.executeRef.mock.calls[0][1]).sort()).toEqual(['nCases', 'nMasterid', 'nPeople', 'nPeopleDisabled', 'nRoleid', 'nVersion']);
+    });
+
+    it("apply: 'Changed since preview' comes back as it came, with the fresh values for the page to show again", async () => {
+      const changed = { msg: -1, value: 'Changed since preview', nRoleid: ROLE, nCases: 4, nPeople: 9, nPeopleDisabled: 1, nSkipped: 0, nVersion: '44', jDenied: [5] };
+      db.executeRef.mockResolvedValue({ success: true, data: [[changed]] });
+      await expect(service.applyGlobalRole(CHECKED)).resolves.toEqual(changed);
+    });
+
+    it('both return a refusal row as it came (the rest null) and a database failure without the database text', async () => {
+      const refusal = { msg: -1, value: 'Role not found', nRoleid: ROLE, nCases: null, nPeople: null, nPeopleDisabled: null, nSkipped: null, nVersion: null, jDenied: null };
       db.executeRef.mockResolvedValue({ success: true, data: [[refusal]] });
       await expect(service.previewGlobalRoleApply({ nRoleid: ROLE, nMasterid: ADMIN })).resolves.toEqual(refusal);
-      await expect(service.applyGlobalRole({ nRoleid: ROLE, nMasterid: ADMIN })).resolves.toEqual(refusal);
+      await expect(service.applyGlobalRole(CHECKED)).resolves.toEqual(refusal);
       db.executeRef.mockResolvedValue({ success: false, error: 'connection terminated' });
       expectNoDbText(await service.previewGlobalRoleApply({ nRoleid: ROLE, nMasterid: ADMIN }));
-      expectNoDbText(await service.applyGlobalRole({ nRoleid: ROLE, nMasterid: ADMIN }));
+      expectNoDbText(await service.applyGlobalRole(CHECKED));
       db.executeRef.mockResolvedValue({ success: true, data: [] });
-      expectNoDbText(await service.applyGlobalRole({ nRoleid: ROLE, nMasterid: ADMIN }));
+      expectNoDbText(await service.applyGlobalRole(CHECKED));
+    });
+  });
+
+  describe('"Roles are being updated, try again" (migration D: the global roles key is busy)', () => {
+    const BUSY = { msg: -1, value: 'Roles are being updated, try again' };
+    const CHECKED = { nRoleid: ROLE, nVersion: '42', nCases: 3, nPeople: 7, nPeopleDisabled: 0, nMasterid: ADMIN };
+    const CALLS: Array<[string, () => Promise<unknown>]> = [
+      ['globalRoleBuilder', () => service.globalRoleBuilder({ permission: 'N', cRole: 'Paralegal', nCopyRoleid: COPY, nMasterid: ADMIN })],
+      ['setGlobalRoleTemplate', () => service.setGlobalRoleTemplate({ nRoleid: ROLE, jDenied: [3], nMasterid: ADMIN })],
+      ['applyGlobalRole', () => service.applyGlobalRole(CHECKED)],
+      ['setGlobalUserRole', () => service.setGlobalUserRole({ nUserid: COPY, nCaseid: CASE, nRoleid: ROLE, nMasterid: ADMIN })],
+      ['roleBuilder (case)', () => service.roleBuilder({ nCaseid: CASE, permission: 'N', cRole: 'Junior Counsel', nCopyRoleid: COPY } as never)],
+      ['resetPermission (case)', () => service.resetPermission({ nCaseid: CASE, nRoleid: ROLE, nMasterid: ADMIN } as never)],
+      ['updateModule (case, role level)', () => service.updateModule({ nCaseid: CASE, nRoleid: ROLE, nPMid: 3, bValue: true, nMasterid: ADMIN } as never)],
+    ];
+
+    it.each(CALLS)('%s passes the function\'s busy row on unchanged', async (_name, run) => {
+      db.executeRef.mockResolvedValue({ success: true, data: [[{ ...BUSY }]] });
+      await expect(run()).resolves.toEqual(BUSY);
+    });
+
+    it.each(CALLS)('%s answers the seed\'s 55P03 (its message, as DbService.query keeps it) as the busy answer, no database text', async (_name, run) => {
+      db.executeRef.mockResolvedValue({ success: false, error: 'Roles are being updated, try again' });
+      const res = await run();
+      expect(res).toEqual(BUSY);
+      expect(res).not.toHaveProperty('error');
+    });
+
+    it.each(CALLS)('%s answers a 55P03 error object (a call inside a save transaction) as the busy answer, no database text', async (_name, run) => {
+      db.executeRef.mockResolvedValue({ success: false, error: { code: '55P03', message: 'could not obtain lock on row in relation "RoleMaster"', detail: 'x' } });
+      const res = await run();
+      expect(res).toEqual(BUSY);
+      expect(JSON.stringify(res)).not.toContain('RoleMaster');
+    });
+
+    // Migration E review E1: a role change from the global page can deadlock with B's team setup on the same person in
+    // the same case (40P01); the aborted request answers "try again", once, never retried here.
+    it('setGlobalUserRole answers a deadlock (its message, or the 40P01 object) as the busy answer, one call, no database text', async () => {
+      const body = { nUserid: COPY, nCaseid: CASE, nRoleid: ROLE, nMasterid: ADMIN };
+      db.executeRef.mockResolvedValue({ success: false, error: 'deadlock detected' });
+      const message = await service.setGlobalUserRole(body);
+      expect(message).toEqual(BUSY);
+      expect(message).not.toHaveProperty('error');
+      db.executeRef.mockResolvedValue({ success: false, error: { code: '40P01', message: 'deadlock detected', detail: 'Process 1 waits for ShareLock on transaction 2; blocked by process 3. relation "TeamRelation"' } });
+      const thrown = await service.setGlobalUserRole(body);
+      expect(thrown).toEqual(BUSY);
+      expect(JSON.stringify(thrown)).not.toContain('TeamRelation');
+      expect(db.executeRef).toHaveBeenCalledTimes(2);
+    });
+
+    it('a deadlock on another global route stays the plain failure (only the role change can meet E1)', async () => {
+      db.executeRef.mockResolvedValue({ success: false, error: 'deadlock detected' });
+      expectNoDbText(await service.setGlobalRoleTemplate({ nRoleid: ROLE, jDenied: [3], nMasterid: ADMIN }));
+    });
+
+    it('updateModule keeps its other failures as they were (not mapped to busy)', async () => {
+      db.executeRef.mockResolvedValue({ success: false, error: 'write failed' });
+      await expect(service.updateModule({ nCaseid: CASE, nRoleid: ROLE, nPMid: 3, bValue: true } as never))
+        .resolves.toEqual({ msg: -1, value: 'updation failed', error: 'write failed' });
     });
   });
 
@@ -379,6 +458,15 @@ describe('executeRef request text for the new functions (real QueryBuilderServic
     const all = builder.buildQuery({ cSearch: "O'Brien", nRoleid: ROLE, nCaseid: CASE, pageNumber: 2, pageSize: 100, nMasterid: ADMIN }, 'global_userroles', 1);
     expect(all).toContain(`"cSearch":"O''Brien"`);
     expect(jsonOf(all)).toEqual({ cSearch: "O'Brien", nRoleid: ROLE, nCaseid: CASE, pageNumber: 2, pageSize: 100, nMasterid: ADMIN });
+  });
+
+  // et_global_role_apply reads nVersion / nCases / nPeople / nPeopleDisabled with NULLIF(x, '')::bigint / ::int: a
+  // zero must arrive as 0 (not '' = NULL = 'Invalid request'), nVersion as the digits it came as.
+  it('sends the checked apply: nVersion as its digits, the counts as numbers, a zero as 0', () => {
+    const sql = builder.buildQuery({ nRoleid: ROLE, nVersion: '9223372036854775807', nCases: 0, nPeople: 7, nPeopleDisabled: 0, nMasterid: ADMIN }, 'global_role_apply', 1);
+    expect(sql.startsWith('select * from public.et_global_role_apply (')).toBe(true);
+    expect(sql).toContain('"nVersion":"9223372036854775807"');
+    expect(jsonOf(sql)).toEqual({ nRoleid: ROLE, nVersion: '9223372036854775807', nCases: 0, nPeople: 7, nPeopleDisabled: 0, nMasterid: ADMIN });
   });
 
   it('sends the role change ids as they are (n keys are kept as sent)', () => {
