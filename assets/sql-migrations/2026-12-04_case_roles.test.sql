@@ -11,7 +11,8 @@
 --     default denials (spec section 2). It loads the CURRENT bodies of et_rolelist, et_pm_rolepermission and
 --     et_pm_reset_permission from sp-audit, so the up script replaces real functions (same names, parameter names and
 --     return types) and the rollback can be compared with them. Then it loads the up script, runs R01-R11 (and the
---     extra checks marked with a letter) and R30a-R30e (fix round 1: a case is seeded for all default roles at once),
+--     extra checks marked with a letter) and R30a-R30f (fix round 1: a case is seeded for all default roles at once,
+--     under the per-case advisory lock),
 --     loads the up script a second time (U1), and runs the rollback twice: first without etabella.drop_case_roles (D1,
 --     must be refused, ERROR lines expected), then with it (D2).
 --   * Nothing is rolled back: leave the scratch database behind or throw it away.
@@ -256,7 +257,7 @@ DECLARE
   -- R30 (fix round 1)
   c4 uuid := '20000000-0000-4000-8000-000000000004'; c5 uuid := '20000000-0000-4000-8000-000000000005';
   c6 uuid := '20000000-0000-4000-8000-000000000006';
-  pd_text text; h text; n_rows int; cr5 uuid;
+  pd_text text; h text; n_rows int; cr5 uuid; lock_key bigint;
 BEGIN
   defaults := ARRAY[ca, du, wi, ew, pr]::text[];
   a1 := jsonb_build_object('nMasterid', u4, 'nCaseid', c1);
@@ -535,7 +536,8 @@ BEGIN
   --   (a) a holder of a custom role copied from Witness gets exactly that role's CURRENT c1 denials (not Witness's
   --       defaults, and not none);
   --   (b) a Default User holder in a seeded case whose Default User case denials were changed gets the case's version;
-  --   (c) a Default User holder in a never-seeded case (c2) gets the global defaults 5, 8, 15.
+  --   (c) a Default User holder in a never-seeded case (c2) gets the global defaults 5, 8, 15, and the reset does NOT
+  --       seed c2 (afterwards c2 still holds no RolePermission row of any default role).
   --   Other users, other cases and RolePermission are untouched.
   DELETE FROM public."RolePermission" WHERE "nCaseid" = c1 AND "nRoleid" = wp AND "nPMid" = 3;               -- TS allowed
   INSERT INTO public."RolePermission" ("nCaseid", "nPMid", "nRoleid", "dModifydt") VALUES (c1, 6, wp, now());   -- FDW denied
@@ -546,8 +548,10 @@ BEGIN
      OR pg_temp.denials(c2, du) IS DISTINCT FROM ARRAY[5, 8, 15]
      OR (SELECT "nRoleid" FROM public."TeamRelation" WHERE "nCaseid" = c1 AND "nUserid" = u6) IS DISTINCT FROM wp
      OR (SELECT "nRoleid" FROM public."TeamRelation" WHERE "nCaseid" = c1 AND "nUserid" = u5) IS DISTINCT FROM du
-     OR (SELECT "nRoleid" FROM public."TeamRelation" WHERE "nCaseid" = c2 AND "nUserid" = u7) IS DISTINCT FROM du THEN
-    RAISE EXCEPTION 'FAIL R09d setup: wp % du c1 % du c2 %', pg_temp.denials(c1, wp), pg_temp.denials(c1, du), pg_temp.denials(c2, du);
+     OR (SELECT "nRoleid" FROM public."TeamRelation" WHERE "nCaseid" = c2 AND "nUserid" = u7) IS DISTINCT FROM du
+     OR pg_temp.default_rows(c2) <> '' THEN
+    RAISE EXCEPTION 'FAIL R09d setup: wp % du c1 % du c2 %, c2 default-role rows "%"', pg_temp.denials(c1, wp), pg_temp.denials(c1, du),
+      pg_temp.denials(c2, du), pg_temp.default_rows(c2);
   END IF;
   -- each user's rows are wrong before the reset
   DELETE FROM public."UserPermission" WHERE ("nCaseid" = c1 AND "nUserid" IN (u5, u6)) OR ("nCaseid" = c2 AND "nUserid" = u7);
@@ -575,8 +579,11 @@ BEGIN
   IF pg_temp.rp(c1, wp) IS DISTINCT FROM rp_wp OR pg_temp.rp(c1, du) IS DISTINCT FROM rp_du THEN
     bad := concat_ws('; ', bad, 'a user reset changed RolePermission');
   END IF;
+  IF pg_temp.default_rows(c2) <> '' THEN
+    bad := concat_ws('; ', bad, format('(c) the user reset seeded never-seeded c2: RolePermission rows of default roles %s', pg_temp.default_rows(c2)));
+  END IF;
   IF bad IS NOT NULL THEN RAISE EXCEPTION 'FAIL R09d %', bad; END IF;
-  RAISE NOTICE 'PASS R09d user reset seeds from et_role_denials: (a) Witness-copy holder = its current c1 denials (14 rows), (b) Default User in seeded c1 = 5,10,15, (c) Default User in never-seeded c2 = 5,8,15';
+  RAISE NOTICE 'PASS R09d user reset seeds from et_role_denials: (a) Witness-copy holder = its current c1 denials (14 rows), (b) Default User in seeded c1 = 5,10,15, (c) Default User in never-seeded c2 = 5,8,15, and c2 is still not seeded';
 
   -- R09e reset of a role that is not valid in the case: one row { msg -1, value "Role not found" } and nothing written.
   --      A custom role of c1 sent with c2 (the ruling's case), a custom role of c2 sent with c1, a removed custom role
@@ -704,7 +711,23 @@ BEGIN
   RAISE NOTICE 'PASS R30b et_case_seed_default_roles on seeded cases (c1 with edited rows, c3, c4): no row changed';
 
   -- R30c never-seeded c6: the helper seeds it once; a second call adds nothing (same rows, no duplicate)
+  -- R30f (checked here, around R30c's first call) the helper seeds under et_case_rolebuilder's per-case advisory lock:
+  --      before the call this backend holds no advisory lock with c6's key, right after it holds a granted one, key
+  --      hashtextextended('et_case_rolebuilder:' || c6, 0). In pg_locks a bigint advisory key is
+  --      (classid << 32) | objid with objsubid 1 (checked on the scratch server, also for negative keys).
+  lock_key := hashtextextended('et_case_rolebuilder:' || c6::text, 0);
+  IF EXISTS (SELECT 1 FROM pg_locks l WHERE l.locktype = 'advisory' AND l.pid = pg_backend_pid() AND l.objsubid = 1
+              AND ((l.classid::bigint << 32) | l.objid::bigint) = lock_key) THEN
+    RAISE EXCEPTION 'FAIL R30f setup: this backend already holds the advisory lock of c6 (%) before the helper runs', lock_key;
+  END IF;
   PERFORM public.et_case_seed_default_roles(c6);
+  IF NOT EXISTS (SELECT 1 FROM pg_locks l WHERE l.locktype = 'advisory' AND l.pid = pg_backend_pid() AND l.granted AND l.objsubid = 1
+                  AND ((l.classid::bigint << 32) | l.objid::bigint) = lock_key) THEN
+    RAISE EXCEPTION 'FAIL R30f et_case_seed_default_roles(c6) did not take the advisory lock % (advisory locks this backend holds: %)', lock_key,
+      (SELECT string_agg(((l.classid::bigint << 32) | l.objid::bigint)::text, ', ') FROM pg_locks l
+        WHERE l.locktype = 'advisory' AND l.pid = pg_backend_pid());
+  END IF;
+  RAISE NOTICE 'PASS R30f et_case_seed_default_roles(c6) holds the per-case advisory lock % (not held before the call)', lock_key;
   h := pg_temp.rp_md5(c6);
   n_rows := (SELECT count(*) FROM public."RolePermission" WHERE "nCaseid" = c6);
   PERFORM public.et_case_seed_default_roles(c6);
