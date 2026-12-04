@@ -82,6 +82,8 @@ export class RealtimeSessionAccess {
    * no removes the entry. Negative answers are never cached. A clock that moved back counts as expired.
    * There are no timers: the check happens on use. Global admins are never queried.
    */
+  // Known gap (owner decision pending, no eviction in this change): a room already joined is not re-checked here.
+  // A socket connected before the person's access ended keeps that room's broadcasts until it leaves, reloads or disconnects.
   async canSeeSession(client: { data?: any }, nSesid: unknown): Promise<boolean> {
     const data = client?.data;
     if (!data || data.kind !== 'user' || !isUuid(data.userId) || !isUuid(nSesid)) return false;

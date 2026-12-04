@@ -153,10 +153,14 @@ describe('RealtimeSessionAccess', () => {
       const db = { rowQuery: jest.fn().mockResolvedValueOnce(yes).mockRejectedValue(new Error('down')) };
       let t = 0;
       const access = new RealtimeSessionAccess(db, () => t);
-      const client = userSocket();
+      const client: any = userSocket();
       await access.canSeeSession(client, SES);
       t = 60_000;
       await expect(access.canSeeSession(client, SES)).resolves.toBe(false);
+      expect(client.data.rtSessions.has(SES)).toBe(false);
+      db.rowQuery.mockResolvedValue(yes);
+      await expect(access.canSeeSession(client, SES)).resolves.toBe(true);
+      expect(db.rowQuery).toHaveBeenCalledTimes(3);
     });
 
     it('a clock that moved back counts as expired', async () => {
@@ -171,7 +175,7 @@ describe('RealtimeSessionAccess', () => {
     });
 
     it('never caches a no, and sets no timers', async () => {
-      const spy = jest.spyOn(global, 'setTimeout');
+      const spies = [jest.spyOn(global, 'setTimeout'), jest.spyOn(global, 'setInterval'), jest.spyOn(global, 'setImmediate')];
       const db = { rowQuery: jest.fn().mockResolvedValue(no) };
       const access = new RealtimeSessionAccess(db, () => 1);
       const client: any = userSocket();
@@ -179,8 +183,8 @@ describe('RealtimeSessionAccess', () => {
       await access.canSeeSession(client, SES);
       expect(db.rowQuery).toHaveBeenCalledTimes(2);
       expect(client.data.rtSessions.size).toBe(0);
-      expect(spy).not.toHaveBeenCalled();
-      spy.mockRestore();
+      for (const spy of spies) expect(spy).not.toHaveBeenCalled();
+      spies.forEach(spy => spy.mockRestore());
     });
 
     it('defaults the clock to Date.now', async () => {

@@ -44,7 +44,7 @@ class HighlightBody {
 
 @Controller('session')
 class SessionProbe {
-  @Get('realtimedatabysesid') data(@Query() q: SessionQuery, @Req() req: any) { return { q, user: req.user, edge: req.edge }; }
+  @Get('realtimedatabysesid') data(@Query() q: SessionQuery, @Req() req: any) { return { q, user: req.user, edge: req.edge, caller: req.etCaller }; }
   @Post('eclipse') create(@Body() b: SessionQuery) { return { created: true }; }
   @Post('sessionend') end(@Body() b: SessionQuery) { return { ended: true }; }
 }
@@ -119,6 +119,16 @@ describe('edge tokens through the HTTP pipeline (D22)', () => {
     expect(res.body.q).toEqual({ nSesid: SES, nCaseid: CASE, nUserid: ME });
     expect(res.body.user).toEqual({ userId: ME, isAdmin: false });
     expect(res.body.edge).toMatchObject({ nEdgeid: BOX, cases: [CASE] });
+  });
+
+  // Per-case access limit: CaseAccessInterceptor checks every caller whose etCaller.userId is a UUID, edge-online included.
+  it('an edge-online caller leaves an etCaller with the person UUID, so the access interceptor DOES check it', async () => {
+    const res = await request(app.getHttpServer())
+      .get('/session/realtimedatabysesid')
+      .query({ nSesid: SES, nCaseid: CASE })
+      .set('Authorization', `Bearer ${await token()}`);
+    expect(res.status).toBe(200);
+    expect(res.body.caller).toEqual({ userId: ME, family: 'edge-online', isPlatformAdmin: false, caseScope: [CASE] });
   });
 
   it('the same read for a case outside the token is 403', async () => {
