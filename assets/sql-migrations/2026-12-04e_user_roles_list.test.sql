@@ -14,16 +14,20 @@
 --       G0a the up script BEFORE migration D (no "GlobalRole"): refused, nothing created or changed;
 --     loads D, makes a global role (et_global_rolebuilder), a case role (et_case_rolebuilder) and the memberships, then:
 --       G0b the up script on a database the guard does not expect: refused;
---       G1  the up script over a foreign et_global_userroles: refused, the foreign body kept;
---       T01 the up script: one new function (STABLE, its own hash), no row changed, no other function changed;
---       T02-T12 the behaviour (authorisation, rows and order, filters, paging, refusals, disabled users, super admins,
---           excluded memberships, duplicate rows, role kinds, no cross-effect on any table);
+--       G1, G1b  the up script over a foreign et_global_userroles / et_global_userrole_set: refused, the foreign body kept;
+--       T01 the up script: two new functions (et_global_userroles STABLE, et_global_userrole_set VOLATILE, each with its
+--           own hash), no row changed, no other function changed;
+--       T02-T12 the list's behaviour (authorisation, rows and order, filters, paging, refusals, disabled users, super
+--           admins, excluded memberships, duplicate rows, role kinds, no cross-effect on any table);
+--       T13-T23 the role change's behaviour (authorisation, invalid requests, user not in case, invalid role, same role,
+--           default / case / global targets, disabled users, super admins, two active rows, inactive rows, a membership
+--           without a role, the per-user permission reset, the advisory locks; every other row of every table unchanged);
 --       U1  the up script a second time: nothing changed;
 --       DE  D's rollback while this migration is applied: refused (release order);
---       G3, G4, RO  this rollback over a changed body, with the function missing, and while another function calls it:
---           refused, nothing changed;
---       D2  the rollback: the function gone, nothing else changed;
---       D3  the up script again: the same body.
+--       G3, G3b, G4, G4b, RO, RO2  this rollback over a changed body, with a function missing, and while another
+--           function calls one of them: refused, nothing changed;
+--       D2  the rollback: both functions gone, nothing else changed;
+--       D3  the up script again: the same bodies.
 --   * Expected ERROR lines are announced with \echo before each refused load.
 --   * Nothing is rolled back: leave the scratch database behind or throw it away.
 -- Needs psql (\set, \ir, \echo) and PostgreSQL 13 or later.
@@ -272,8 +276,9 @@ CALL pg_temp.mark('G0a');
 \set ON_ERROR_STOP on
 \echo 'G0a: end of the expected ERROR lines.'
 DO $$ BEGIN
-  IF to_regprocedure('public.et_global_userroles(json, refcursor)') IS NOT NULL THEN
-    RAISE EXCEPTION 'FAIL G0a the up script created et_global_userroles before migration D';
+  IF to_regprocedure('public.et_global_userroles(json, refcursor)') IS NOT NULL
+     OR to_regprocedure('public.et_global_userrole_set(json, refcursor)') IS NOT NULL THEN
+    RAISE EXCEPTION 'FAIL G0a the up script created a function before migration D';
   END IF;
 END $$;
 CALL pg_temp.same('G0a', 'up before migration D: refused, nothing created or changed');
@@ -395,26 +400,46 @@ CALL pg_temp.mark('G1');
 CALL pg_temp.same('G1', 'up over a foreign et_global_userroles: refused, the foreign body kept, nothing changed');
 DROP FUNCTION public.et_global_userroles(json, refcursor);
 
--- T01 the up script: exactly one new function (et_global_userroles, STABLE, returning refcursor, with the hash the up and
---     down scripts expect), no row of any table changed, no other function changed.
+-- G1b the same for et_global_userrole_set: a foreign function of that name makes the up script refuse and change nothing.
+--     The stand-in is dropped afterwards (a function this test created; no data).
+CREATE FUNCTION public.et_global_userrole_set(parameter json, ref refcursor) RETURNS refcursor LANGUAGE plpgsql AS $$
+BEGIN OPEN ref FOR SELECT 'someone else''s function' AS value; RETURN ref; END $$;
+CALL pg_temp.mark('G1b');
+\echo 'G1b: loading the up script over a foreign et_global_userrole_set. It must be refused: the ERROR lines below are expected.'
+\set ON_ERROR_STOP off
+\ir 2026-12-04e_user_roles_list.up.sql
+\set ON_ERROR_STOP on
+\echo 'G1b: end of the expected ERROR lines.'
+CALL pg_temp.same('G1b', 'up over a foreign et_global_userrole_set: refused, the foreign body kept, nothing changed');
+DROP FUNCTION public.et_global_userrole_set(json, refcursor);
+
+-- T01 the up script: exactly two new functions, each returning refcursor with the hash the up and down scripts expect:
+--     et_global_userroles (STABLE: it cannot write) and et_global_userrole_set (VOLATILE: it writes); no row of any table
+--     changed, no other function changed.
 CREATE TEMP TABLE t_pre AS SELECT pg_temp.snap() AS s, pg_temp.bodies() AS b;
 \ir 2026-12-04e_user_roles_list.up.sql
 DO $$
-DECLARE added text[]; changed text;
+DECLARE added text[]; changed text; f record;
 BEGIN
   IF pg_temp.snap() <> (SELECT s FROM t_pre) THEN RAISE EXCEPTION 'FAIL T01 the up script changed a row'; END IF;
-  SELECT array_agg(k ORDER BY k) INTO added FROM jsonb_object_keys(pg_temp.bodies()) k WHERE NOT (SELECT b FROM t_pre) ? k;
-  IF added IS DISTINCT FROM ARRAY['et_global_userroles(json,refcursor)'] THEN RAISE EXCEPTION 'FAIL T01 functions added: %', added; END IF;
+  SELECT array_agg(k) INTO added FROM jsonb_object_keys(pg_temp.bodies()) k WHERE NOT (SELECT b FROM t_pre) ? k;
+  IF pg_temp.sorted(added) IS DISTINCT FROM pg_temp.sorted(ARRAY['et_global_userroles(json,refcursor)', 'et_global_userrole_set(json,refcursor)']) THEN
+    RAISE EXCEPTION 'FAIL T01 functions added: %', added;
+  END IF;
   SELECT string_agg(e.key, ', ') INTO changed FROM jsonb_each((SELECT b FROM t_pre)) e WHERE e.value IS DISTINCT FROM pg_temp.bodies()->e.key;
   IF changed IS NOT NULL THEN RAISE EXCEPTION 'FAIL T01 changed or dropped: %', changed; END IF;
-  IF pg_temp.h('public.et_global_userroles(json, refcursor)') IS DISTINCT FROM '8bb0f0b482288af6e208eb60f8278a95' THEN
-    RAISE EXCEPTION 'FAIL T01 body hash % is not the one the scripts expect', pg_temp.h('public.et_global_userroles(json, refcursor)');
-  END IF;
-  IF (SELECT p.provolatile FROM pg_proc p WHERE p.oid = to_regprocedure('public.et_global_userroles(json, refcursor)')) IS DISTINCT FROM 's'
-     OR (SELECT p.prorettype::regtype::text FROM pg_proc p WHERE p.oid = to_regprocedure('public.et_global_userroles(json, refcursor)')) IS DISTINCT FROM 'refcursor' THEN
-    RAISE EXCEPTION 'FAIL T01 et_global_userroles must be STABLE and return refcursor';
-  END IF;
-  RAISE NOTICE 'PASS T01 up: one new function et_global_userroles (STABLE, refcursor, hash 8bb0f0b4...), no row and no other function changed';
+  FOR f IN SELECT * FROM (VALUES
+      ('public.et_global_userroles(json, refcursor)', '8bb0f0b482288af6e208eb60f8278a95', 's'),
+      ('public.et_global_userrole_set(json, refcursor)', '020eb9e091dba956fb4d19204ea67e5e', 'v')) v(sig, hash, vol) LOOP
+    IF pg_temp.h(f.sig) IS DISTINCT FROM f.hash THEN
+      RAISE EXCEPTION 'FAIL T01 % body hash % is not the one the scripts expect', f.sig, pg_temp.h(f.sig);
+    END IF;
+    IF (SELECT p.provolatile FROM pg_proc p WHERE p.oid = to_regprocedure(f.sig)) IS DISTINCT FROM f.vol
+       OR (SELECT p.prorettype::regtype::text FROM pg_proc p WHERE p.oid = to_regprocedure(f.sig)) IS DISTINCT FROM 'refcursor' THEN
+      RAISE EXCEPTION 'FAIL T01 % must have volatility % and return refcursor', f.sig, f.vol;
+    END IF;
+  END LOOP;
+  RAISE NOTICE 'PASS T01 up: two new functions, et_global_userroles (STABLE, hash 8bb0f0b4...) and et_global_userrole_set (VOLATILE, hash 020eb9e091dba956fb4d19204ea67e5e), both returning refcursor; no row and no other function changed';
 END $$;
 
 -- The table every behaviour check below must leave unchanged (T12 compares it at the end).
@@ -644,6 +669,237 @@ DO $$ BEGIN
   RAISE NOTICE 'PASS T12 no row of any table changed by the calls of T02-T11';
 END $$;
 
+-- Test helpers for the role change (et_global_userrole_set).
+-- res(...): the one row the function returns.
+CREATE FUNCTION pg_temp.res(p_msg int, p_value text, p_user uuid, p_case uuid, p_role uuid, p_prev uuid) RETURNS jsonb LANGUAGE sql AS $$
+  SELECT jsonb_build_object('msg', p_msg, 'value', p_value, 'nUserid', p_user, 'nCaseid', p_case, 'nRoleid', p_role, 'nPreviousRoleid', p_prev) $$;
+-- req(user, case, role): the request of the super admin u0.
+CREATE FUNCTION pg_temp.req(p_user uuid, p_case uuid, p_role uuid) RETURNS jsonb LANGUAGE sql AS $$
+  SELECT jsonb_build_object('nMasterid', pg_temp.u(0), 'nUserid', p_user, 'nCaseid', p_case, 'nRoleid', p_role) $$;
+-- snap_except(user, case): snap() without the TeamRelation and UserPermission rows of that user in that case.
+CREATE FUNCTION pg_temp.snap_except(p_user uuid, p_case uuid) RETURNS text LANGUAGE plpgsql AS $$
+DECLARE s text := ''; t text; h text;
+BEGIN
+  FOR t IN SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') ORDER BY c.relname COLLATE "C" LOOP
+    IF t IN ('TeamRelation', 'UserPermission') THEN
+      EXECUTE format('SELECT md5(COALESCE(string_agg(x::text, ''|'' ORDER BY x::text), '''')) FROM public.%I x
+                       WHERE x."nUserid" IS DISTINCT FROM $1 OR x."nCaseid" IS DISTINCT FROM $2', t) INTO h USING p_user, p_case;
+    ELSE
+      h := pg_temp.tmd5(t);
+    END IF;
+    s := s || t || ':' || h || '#';
+  END LOOP;
+  RETURN md5(s);
+END $$;
+-- trs(user, case): that user's TeamRelation rows in that case, every column, in a fixed order.
+CREATE FUNCTION pg_temp.trs(p_user uuid, p_case uuid) RETURNS jsonb LANGUAGE sql AS $$
+  SELECT COALESCE(jsonb_agg(to_jsonb(tr) ORDER BY tr."nTRid"::text COLLATE "C"), '[]'::jsonb)
+    FROM public."TeamRelation" tr WHERE tr."nUserid" = p_user AND tr."nCaseid" = p_case $$;
+-- ups(user, case): the module ids of that user's UserPermission rows in that case, sorted, duplicates kept.
+CREATE FUNCTION pg_temp.ups(p_user uuid, p_case uuid) RETURNS int[] LANGUAGE sql AS $$
+  SELECT COALESCE(array_agg(up."nPMid" ORDER BY up."nPMid"), '{}') FROM public."UserPermission" up
+   WHERE up."nUserid" = p_user AND up."nCaseid" = p_case $$;
+-- set_refused(label, body, row): exactly that one row back, and no row of any table changed.
+CREATE FUNCTION pg_temp.set_refused(p_label text, body jsonb, p_expect jsonb) RETURNS void LANGUAGE plpgsql AS $$
+DECLARE before text := pg_temp.snap(); r jsonb := pg_temp.one('et_global_userrole_set', body);
+BEGIN
+  IF r IS DISTINCT FROM p_expect THEN
+    RAISE EXCEPTION 'FAIL % et_global_userrole_set % -> % (expected %)', p_label, body, r, p_expect;
+  END IF;
+  IF pg_temp.snap() <> before THEN RAISE EXCEPTION 'FAIL % refused but changed a row', p_label; END IF;
+END $$;
+-- set_ok(label, user, case, role, previous role, denied modules): u0 sets the role. The reply is { 1, 'Updated', the ids,
+--   the previous role }; that user's TeamRelation rows in that case are the same rows with only "nRoleid" changed (team,
+--   status and dates kept, inactive rows included); their UserPermission rows in that case are exactly the denied
+--   modules given, one row each; every other row of every table is unchanged.
+CREATE FUNCTION pg_temp.set_ok(p_label text, p_user uuid, p_case uuid, p_role uuid, p_prev uuid, p_denied int[]) RETURNS void LANGUAGE plpgsql AS $$
+DECLARE other text := pg_temp.snap_except(p_user, p_case); tr0 jsonb := pg_temp.trs(p_user, p_case); r jsonb; want jsonb;
+BEGIN
+  r := pg_temp.one('et_global_userrole_set', pg_temp.req(p_user, p_case, p_role));
+  IF r IS DISTINCT FROM pg_temp.res(1, 'Updated', p_user, p_case, p_role, p_prev) THEN
+    RAISE EXCEPTION 'FAIL % -> % (expected %)', p_label, r, pg_temp.res(1, 'Updated', p_user, p_case, p_role, p_prev);
+  END IF;
+  IF pg_temp.snap_except(p_user, p_case) <> other THEN
+    RAISE EXCEPTION 'FAIL % changed a row of another user, another case or another table', p_label;
+  END IF;
+  SELECT COALESCE(jsonb_agg(e || jsonb_build_object('nRoleid', p_role) ORDER BY (e->>'nTRid') COLLATE "C"), '[]'::jsonb) INTO want
+    FROM jsonb_array_elements(tr0) e;
+  IF pg_temp.trs(p_user, p_case) IS DISTINCT FROM want THEN
+    RAISE EXCEPTION 'FAIL % TeamRelation rows % (expected %)', p_label, pg_temp.trs(p_user, p_case), want;
+  END IF;
+  IF pg_temp.ups(p_user, p_case) IS DISTINCT FROM p_denied THEN
+    RAISE EXCEPTION 'FAIL % UserPermission modules % (expected %)', p_label, pg_temp.ups(p_user, p_case), p_denied;
+  END IF;
+END $$;
+
+DO $test$
+DECLARE x jsonb; nope jsonb := pg_temp.res(-1, 'Not allowed', NULL, NULL, NULL, NULL);
+  ok jsonb := jsonb_build_object('nUserid', pg_temp.u(2), 'nCaseid', pg_temp.c(1), 'nRoleid', pg_temp.r('pr'));
+BEGIN
+  -- T13 super admin only: an ordinary user, the Case Admin of the case (u1 in c1), a disabled user, a user that does not
+  --     exist, no / empty / malformed / numeric nMasterid: one row { -1, 'Not allowed' } with every id null (nothing is
+  --     echoed), checked before the other arguments; nothing written.
+  FOR x IN SELECT v FROM (VALUES
+      (jsonb_build_object('nMasterid', pg_temp.u(2))), (jsonb_build_object('nMasterid', pg_temp.u(1))),
+      (jsonb_build_object('nMasterid', pg_temp.u(4))), (jsonb_build_object('nMasterid', '10000000-0000-4000-8000-000000000098')),
+      ('{}'::jsonb), (jsonb_build_object('nMasterid', '')), (jsonb_build_object('nMasterid', 'x')),
+      (jsonb_build_object('nMasterid', 7))) t(v) LOOP
+    PERFORM pg_temp.set_refused('T13', ok || x, nope);
+  END LOOP;
+  PERFORM pg_temp.set_refused('T13 bad args', jsonb_build_object('nMasterid', pg_temp.u(1), 'nUserid', 'x'), nope);
+  RAISE NOTICE 'PASS T13 role change super admin only: 9 callers refused with Not allowed and no id echoed (ordinary user, case admin of the case, disabled, unknown, missing / empty / malformed / numeric actor; before the argument checks), nothing written';
+END $test$;
+
+DO $test$
+DECLARE x jsonb; k text; n int := 0; bad jsonb := pg_temp.res(-1, 'Invalid request', NULL, NULL, NULL, NULL);
+  base jsonb := pg_temp.req(pg_temp.u(2), pg_temp.c(1), pg_temp.r('pr'));
+BEGIN
+  -- T14 invalid request (super admin): nUserid, nCaseid or nRoleid missing, empty, null, not a uuid, a number or a
+  --     boolean: one row { -1, 'Invalid request' } with every id null; nothing written.
+  PERFORM pg_temp.set_refused('T14 no ids', jsonb_build_object('nMasterid', pg_temp.u(0)), bad);
+  FOREACH k IN ARRAY ARRAY['nUserid', 'nCaseid', 'nRoleid'] LOOP
+    FOR x IN SELECT v FROM (VALUES (base - k), (base || jsonb_build_object(k, '')), (base || jsonb_build_object(k, NULL)),
+        (base || jsonb_build_object(k, 'x')), (base || jsonb_build_object(k, '1234')), (base || jsonb_build_object(k, 7)),
+        (base || jsonb_build_object(k, true))) t(v) LOOP
+      PERFORM pg_temp.set_refused('T14 ' || k, x, bad);
+      n := n + 1;
+    END LOOP;
+  END LOOP;
+  RAISE NOTICE 'PASS T14 % invalid requests refused with Invalid request and no id echoed (an id missing, empty, null, not a uuid, a number, a boolean), nothing written', n + 1;
+END $test$;
+
+DO $test$
+DECLARE pr uuid := pg_temp.r('pr'); z uuid := '00000000-0000-0000-0000-000000000000';
+  ghost uuid := '10000000-0000-4000-8000-000000000099'; nocase uuid := '20000000-0000-4000-8000-000000000099';
+BEGIN
+  -- T15 user not in case: no membership at all (u12 in c1), only an inactive membership (u6 in c2), a member of another
+  --     case only (u9 in c1), a TeamRelation row of a user that does not exist (in c1), a row in a case that does not
+  --     exist (u7), the zero uuid, a case id that matches nothing: { -1, 'User not in case', the ids echoed, previous role
+  --     null }; nothing written.
+  PERFORM pg_temp.set_refused('T15 u12', pg_temp.req(pg_temp.u(12), pg_temp.c(1), pr), pg_temp.res(-1, 'User not in case', pg_temp.u(12), pg_temp.c(1), pr, NULL));
+  PERFORM pg_temp.set_refused('T15 u6 inactive', pg_temp.req(pg_temp.u(6), pg_temp.c(2), pr), pg_temp.res(-1, 'User not in case', pg_temp.u(6), pg_temp.c(2), pr, NULL));
+  PERFORM pg_temp.set_refused('T15 u9 other case', pg_temp.req(pg_temp.u(9), pg_temp.c(1), pr), pg_temp.res(-1, 'User not in case', pg_temp.u(9), pg_temp.c(1), pr, NULL));
+  PERFORM pg_temp.set_refused('T15 no such user', pg_temp.req(ghost, pg_temp.c(1), pr), pg_temp.res(-1, 'User not in case', ghost, pg_temp.c(1), pr, NULL));
+  PERFORM pg_temp.set_refused('T15 no such case', pg_temp.req(pg_temp.u(7), nocase, pr), pg_temp.res(-1, 'User not in case', pg_temp.u(7), nocase, pr, NULL));
+  PERFORM pg_temp.set_refused('T15 zero uuid', pg_temp.req(z, pg_temp.c(1), pr), pg_temp.res(-1, 'User not in case', z, pg_temp.c(1), pr, NULL));
+  PERFORM pg_temp.set_refused('T15 unknown case', pg_temp.req(pg_temp.u(2), '20000000-0000-4000-8000-000000000098', pr),
+    pg_temp.res(-1, 'User not in case', pg_temp.u(2), '20000000-0000-4000-8000-000000000098', pr, NULL));
+  RAISE NOTICE 'PASS T15 7 requests refused with User not in case, ids echoed (no membership, inactive only, other case only, user missing, case missing, zero uuid, unknown case), nothing written';
+END $test$;
+
+DO $test$
+DECLARE du uuid := pg_temp.r('du'); lg uuid := pg_temp.r('lg'); gp uuid := pg_temp.r('gp'); jc uuid := pg_temp.r('jc');
+  unknown uuid := '40000000-0000-4000-8000-000000000077'; retired uuid := '40000000-0000-4000-8000-000000000003';
+BEGIN
+  -- T16 invalid role (a role that et_role_valid_for_case refuses in the case): a role that does not exist, a legacy role
+  --     (none of default / global / case), the case role of ANOTHER case (jc of c1 for u1 in c2), a removed global role
+  --     (cRStatus 'I'), and a person's own legacy role (u11's in c2: the validity check comes before the same-role check):
+  --     { -1, 'Invalid role', the ids echoed, the current role }; nothing written.
+  INSERT INTO public."RoleMaster" ("nRoleid", "cRole", "cRStatus", "nSrno") VALUES (retired, 'Retired', 'I', NULL);
+  INSERT INTO public."GlobalRole" ("nRoleid", "nBaseRoleid", "nCreateid", "dCreateDt") VALUES (retired, du, pg_temp.u(0), now());
+  PERFORM pg_temp.set_refused('T16 unknown', pg_temp.req(pg_temp.u(2), pg_temp.c(1), unknown), pg_temp.res(-1, 'Invalid role', pg_temp.u(2), pg_temp.c(1), unknown, du));
+  PERFORM pg_temp.set_refused('T16 legacy', pg_temp.req(pg_temp.u(2), pg_temp.c(1), lg), pg_temp.res(-1, 'Invalid role', pg_temp.u(2), pg_temp.c(1), lg, du));
+  PERFORM pg_temp.set_refused('T16 other case role', pg_temp.req(pg_temp.u(1), pg_temp.c(2), jc), pg_temp.res(-1, 'Invalid role', pg_temp.u(1), pg_temp.c(2), jc, gp));
+  PERFORM pg_temp.set_refused('T16 removed global', pg_temp.req(pg_temp.u(2), pg_temp.c(1), retired), pg_temp.res(-1, 'Invalid role', pg_temp.u(2), pg_temp.c(1), retired, du));
+  PERFORM pg_temp.set_refused('T16 own legacy', pg_temp.req(pg_temp.u(11), pg_temp.c(2), lg), pg_temp.res(-1, 'Invalid role', pg_temp.u(11), pg_temp.c(2), lg, lg));
+  RAISE NOTICE 'PASS T16 5 roles refused with Invalid role, ids and current role echoed (unknown, legacy, case role of another case, removed global role, own legacy role), nothing written';
+END $test$;
+
+DO $test$
+DECLARE ca uuid := pg_temp.r('ca'); jc uuid := pg_temp.r('jc'); gp uuid := pg_temp.r('gp');
+BEGIN
+  -- T17 same role: every row of the person in the case already holds the role (a default, a case role, a global role):
+  --     { -1, 'Same role', the ids echoed, the current role }; nothing written (UserPermission not reset).
+  PERFORM pg_temp.set_refused('T17 default', pg_temp.req(pg_temp.u(1), pg_temp.c(1), ca), pg_temp.res(-1, 'Same role', pg_temp.u(1), pg_temp.c(1), ca, ca));
+  PERFORM pg_temp.set_refused('T17 case role', pg_temp.req(pg_temp.u(3), pg_temp.c(1), jc), pg_temp.res(-1, 'Same role', pg_temp.u(3), pg_temp.c(1), jc, jc));
+  PERFORM pg_temp.set_refused('T17 global', pg_temp.req(pg_temp.u(1), pg_temp.c(2), gp), pg_temp.res(-1, 'Same role', pg_temp.u(1), pg_temp.c(2), gp, gp));
+  RAISE NOTICE 'PASS T17 3 requests refused with Same role (default, case role, global role), nothing written';
+END $test$;
+
+DO $test$
+DECLARE r jsonb;
+BEGIN
+  -- T18 a default role: u2 in c1 Default User -> Presenter. A per-user exception of u2 in c1 (module 7 denied by hand)
+  --     is reset: UserPermission becomes exactly Presenter's denials in c1 (8, 15). u2's membership in c3 and every
+  --     other row unchanged; the list shows the new role. A membership without a role (u11 in c3) gets one: Default
+  --     User, previous role null, denials 5, 8, 15 (c3 is never seeded: the template).
+  INSERT INTO public."UserPermission" ("nPMid", "cType", "nCaseid", "nUserid", "dCreateDt") VALUES (7, 'R', pg_temp.c(1), pg_temp.u(2), now());
+  PERFORM pg_temp.set_ok('T18 u2/c1', pg_temp.u(2), pg_temp.c(1), pg_temp.r('pr'), pg_temp.r('du'), ARRAY[8, 15]);
+  r := pg_temp.row_of(pg_temp.list('T18', '{"cSearch": "carol"}'), 2, 1);
+  IF r->>'nRoleid' IS DISTINCT FROM pg_temp.r('pr')::text OR r->>'cRole' IS DISTINCT FROM 'Presenter' THEN RAISE EXCEPTION 'FAIL T18 list row %', r; END IF;
+  PERFORM pg_temp.set_ok('T18 u11/c3', pg_temp.u(11), pg_temp.c(3), pg_temp.r('du'), NULL, ARRAY[5, 8, 15]);
+  RAISE NOTICE 'PASS T18 default role: u2/c1 Default User -> Presenter (per-user exception reset to 8, 15; nothing else changed; the list shows Presenter); u11/c3 no role -> Default User (previous null, 5, 8, 15)';
+END $test$;
+
+DO $test$
+BEGIN
+  -- T19 a case role of the case, for a disabled account: u4 (cStatus 'D') in c1 Default User -> Junior Counsel (copy of
+  --     Case Admin): denials 5, 15 (the case role's own rows in c1). Disabled accounts are not refused.
+  PERFORM pg_temp.set_ok('T19 u4/c1', pg_temp.u(4), pg_temp.c(1), pg_temp.r('jc'), pg_temp.r('du'), ARRAY[5, 15]);
+  RAISE NOTICE 'PASS T19 case role for a disabled account: u4/c1 Default User -> Junior Counsel (5, 15), nothing else changed';
+END $test$;
+
+DO $test$
+BEGIN
+  -- T20 a global role, for an account with cStatus NULL: u5 in c2 Default User -> Paralegal (copy of Default User). A
+  --     per-user exception (module 9) is reset: denials exactly 5, 8, 15 (c2 is never seeded: Paralegal's template).
+  INSERT INTO public."UserPermission" ("nPMid", "cType", "nCaseid", "nUserid", "dCreateDt") VALUES (9, 'R', pg_temp.c(2), pg_temp.u(5), now());
+  PERFORM pg_temp.set_ok('T20 u5/c2', pg_temp.u(5), pg_temp.c(2), pg_temp.r('gp'), pg_temp.r('du'), ARRAY[5, 8, 15]);
+  RAISE NOTICE 'PASS T20 global role: u5/c2 Default User -> Paralegal (exception reset to 5, 8, 15), nothing else changed';
+END $test$;
+
+DO $test$
+DECLARE r jsonb;
+BEGIN
+  -- T21 two active rows in the case (u8 in c1: Default User on Claimant, older; Witness on Witnesses, newer) -> Case
+  --     Admin: both rows hold Case Admin, each keeps its team, status and date; the previous role is the newer row's
+  --     (Witness, the one the list shows); denials 5, 15. The list still shows the newer row's team.
+  PERFORM pg_temp.set_ok('T21 u8/c1', pg_temp.u(8), pg_temp.c(1), pg_temp.r('ca'), pg_temp.r('wi'), ARRAY[5, 15]);
+  r := pg_temp.row_of(pg_temp.list('T21', '{"cSearch": "ivy"}'), 8, 1);
+  IF r->>'nRoleid' IS DISTINCT FROM pg_temp.r('ca')::text OR r->>'cTeamname' IS DISTINCT FROM 'Witnesses' THEN RAISE EXCEPTION 'FAIL T21 list row %', r; END IF;
+  RAISE NOTICE 'PASS T21 two active rows: both -> Case Admin, teams kept, previous = the newer row''s Witness, 5, 15; the list shows Case Admin on Witnesses';
+END $test$;
+
+DO $test$
+BEGIN
+  -- T22 inactive rows follow the role (one role per person per case; D's apply rewrites the UserPermission of every
+  --     holder of a role, inactive rows included, so an inactive row left on the old role would let a later apply of
+  --     that role change this person's permissions):
+  --     u9 in c3: an active Default User row and a NEWER inactive Witness row -> Presenter: both rows Presenter, the
+  --       inactive row stays inactive; the previous role is the ACTIVE row's (Default User); denials 8, 15. Then
+  --       Presenter again: Same role.
+  --     u10 (super admin) in c2: an active Case Admin row and an inactive Default User row -> Case Admin: not Same role
+  --       (a row holds another role): both rows Case Admin, previous Case Admin, a per-user exception (module 9) reset to
+  --       Case Admin's denials 5, 15. Super admins' memberships are changed like anyone's.
+  INSERT INTO public."TeamRelation" ("nCaseid", "nTeamid", "nUserid", "nRoleid", "cStatus", "dModifyDt") VALUES
+    (pg_temp.c(3), '30000000-0000-4000-8000-000000000031', pg_temp.u(9), pg_temp.r('wi'), 'I', '2026-12-03'),
+    (pg_temp.c(2), '30000000-0000-4000-8000-000000000021', pg_temp.u(10), pg_temp.r('du'), 'I', '2026-11-01');
+  INSERT INTO public."UserPermission" ("nPMid", "cType", "nCaseid", "nUserid", "dCreateDt") VALUES (9, 'R', pg_temp.c(2), pg_temp.u(10), now());
+  PERFORM pg_temp.set_ok('T22 u9/c3', pg_temp.u(9), pg_temp.c(3), pg_temp.r('pr'), pg_temp.r('du'), ARRAY[8, 15]);
+  PERFORM pg_temp.set_refused('T22 u9/c3 again', pg_temp.req(pg_temp.u(9), pg_temp.c(3), pg_temp.r('pr')),
+    pg_temp.res(-1, 'Same role', pg_temp.u(9), pg_temp.c(3), pg_temp.r('pr'), pg_temp.r('pr')));
+  PERFORM pg_temp.set_ok('T22 u10/c2', pg_temp.u(10), pg_temp.c(2), pg_temp.r('ca'), pg_temp.r('ca'), ARRAY[5, 15]);
+  RAISE NOTICE 'PASS T22 inactive rows: follow the role and stay inactive; previous role from the active row; Same role only when every row holds it; a super admin''s membership changed';
+END $test$;
+
+DO $test$
+DECLARE locks text[]; g bigint := hashtextextended('et_global_roles', 0);
+  k bigint := hashtextextended('et_case_rolebuilder:' || pg_temp.c(2)::text, 0);
+BEGIN
+  -- T23 locks: a role change holds, until the end of its transaction, the global roles key SHARED (no global role
+  --     change or apply runs meanwhile; they hold it exclusively) and the case's role key (et_case_rolebuilder) EXCLUSIVE
+  --     (no case role change, seed or role toggle in that case meanwhile). Checked in the caller's transaction after a
+  --     change (u1 in c2 Paralegal -> Witness, denials of Witness).
+  PERFORM pg_temp.set_ok('T23 u1/c2', pg_temp.u(1), pg_temp.c(2), pg_temp.r('wi'), pg_temp.r('gp'), ARRAY[1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+  SELECT array_agg(((l.classid::bigint << 32) | l.objid::bigint)::text || '/' || l.mode) INTO locks
+    FROM pg_locks l WHERE l.pid = pg_backend_pid() AND l.locktype = 'advisory' AND l.granted;
+  IF pg_temp.sorted(locks) IS DISTINCT FROM pg_temp.sorted(ARRAY[g::text || '/ShareLock', k::text || '/ExclusiveLock']) THEN
+    RAISE EXCEPTION 'FAIL T23 advisory locks % (expected % shared, % exclusive)', locks, g, k;
+  END IF;
+  RAISE NOTICE 'PASS T23 a role change holds the global roles key shared and the case''s role key exclusive; u1/c2 Paralegal -> Witness';
+END $test$;
+
 -- U1 the up script loaded a second time changes no row and no body.
 CREATE TEMP TABLE t_mid AS SELECT pg_temp.snap() AS s, pg_temp.bodies() AS b;
 \ir 2026-12-04e_user_roles_list.up.sql
@@ -674,6 +930,15 @@ CALL pg_temp.mark('G3', 'public.et_global_userroles(json, refcursor)');
 \echo 'G3: end of the expected ERROR lines.'
 CALL pg_temp.same('G3', 'rollback over a changed et_global_userroles: refused, every body and row kept');
 
+-- G3b the same over a changed et_global_userrole_set: refused, the changed body and every row kept.
+CALL pg_temp.mark('G3b', 'public.et_global_userrole_set(json, refcursor)');
+\echo 'G3b: loading the rollback over a changed et_global_userrole_set. It must be refused: the ERROR lines below are expected.'
+\set ON_ERROR_STOP off
+\ir 2026-12-04e_user_roles_list.down.sql
+\set ON_ERROR_STOP on
+\echo 'G3b: end of the expected ERROR lines.'
+CALL pg_temp.same('G3b', 'rollback over a changed et_global_userrole_set: refused, every body and row kept');
+
 -- G4 this rollback with the function missing (renamed aside for the check, then renamed back): refused.
 ALTER FUNCTION public.et_global_userroles(json, refcursor) RENAME TO et_global_userroles_g4;
 CALL pg_temp.mark('G4');
@@ -684,6 +949,17 @@ CALL pg_temp.mark('G4');
 \echo 'G4: end of the expected ERROR lines.'
 CALL pg_temp.same('G4', 'rollback with et_global_userroles missing: refused, nothing changed');
 ALTER FUNCTION public.et_global_userroles_g4(json, refcursor) RENAME TO et_global_userroles;
+
+-- G4b the same with et_global_userrole_set missing (et_global_userroles there with its own body): refused.
+ALTER FUNCTION public.et_global_userrole_set(json, refcursor) RENAME TO et_global_userrole_set_g4;
+CALL pg_temp.mark('G4b');
+\echo 'G4b: loading the rollback with no et_global_userrole_set(json, refcursor). It must be refused: the ERROR lines below are expected.'
+\set ON_ERROR_STOP off
+\ir 2026-12-04e_user_roles_list.down.sql
+\set ON_ERROR_STOP on
+\echo 'G4b: end of the expected ERROR lines.'
+CALL pg_temp.same('G4b', 'rollback with et_global_userrole_set missing: refused, nothing changed');
+ALTER FUNCTION public.et_global_userrole_set_g4(json, refcursor) RENAME TO et_global_userrole_set;
 
 -- RO release order: while another function still calls et_global_userroles (here a stand-in that names it in upper
 --    case, to show the check ignores letter case), the rollback must refuse and change nothing. The stand-in is dropped
@@ -699,24 +975,44 @@ CALL pg_temp.mark('RO');
 CALL pg_temp.same('RO', 'rollback while another function calls et_global_userroles: refused, nothing changed');
 DROP FUNCTION public.t14b_probe();
 
--- D2 the rollback: et_global_userroles is gone; every other function's text and every row of every table unchanged.
-CREATE TEMP TABLE t_d2 AS SELECT pg_temp.snap() AS s, pg_temp.bodies() AS b, pg_temp.src('public.et_global_userroles(json, refcursor)') AS e;
+-- RO2 the same while another function calls et_global_userrole_set (upper case again): refused, nothing changed. The
+--     stand-in is dropped afterwards (a function this test created; no data).
+CREATE FUNCTION public.t14b_probe2() RETURNS refcursor LANGUAGE plpgsql AS $$
+BEGIN RETURN PUBLIC.ET_GLOBAL_USERROLE_SET('{}'::json, 't14b_probe2'); END $$;
+CALL pg_temp.mark('RO2');
+\echo 'RO2: loading the rollback while public.t14b_probe2() calls et_global_userrole_set. It must be refused: the ERROR lines below are expected.'
+\set ON_ERROR_STOP off
+\ir 2026-12-04e_user_roles_list.down.sql
+\set ON_ERROR_STOP on
+\echo 'RO2: end of the expected ERROR lines.'
+CALL pg_temp.same('RO2', 'rollback while another function calls et_global_userrole_set: refused, nothing changed');
+DROP FUNCTION public.t14b_probe2();
+
+-- D2 the rollback: both functions are gone; every other function's text and every row of every table unchanged (the
+--    rows the role changes of T18-T23 wrote stay: the rollback drops functions only).
+CREATE TEMP TABLE t_d2 AS SELECT pg_temp.snap() AS s, pg_temp.bodies() AS b,
+  pg_temp.src('public.et_global_userroles(json, refcursor)') AS e, pg_temp.src('public.et_global_userrole_set(json, refcursor)') AS e2;
 \ir 2026-12-04e_user_roles_list.down.sql
 DO $$ BEGIN
-  IF to_regprocedure('public.et_global_userroles(json, refcursor)') IS NOT NULL THEN RAISE EXCEPTION 'FAIL D2 the function is still there'; END IF;
-  IF pg_temp.bodies() IS DISTINCT FROM (SELECT b - 'et_global_userroles(json,refcursor)' FROM t_d2) THEN RAISE EXCEPTION 'FAIL D2 another function changed'; END IF;
+  IF to_regprocedure('public.et_global_userroles(json, refcursor)') IS NOT NULL OR to_regprocedure('public.et_global_userrole_set(json, refcursor)') IS NOT NULL THEN
+    RAISE EXCEPTION 'FAIL D2 a function is still there';
+  END IF;
+  IF pg_temp.bodies() IS DISTINCT FROM (SELECT b - 'et_global_userroles(json,refcursor)' - 'et_global_userrole_set(json,refcursor)' FROM t_d2) THEN
+    RAISE EXCEPTION 'FAIL D2 another function changed';
+  END IF;
   IF pg_temp.snap() <> (SELECT s FROM t_d2) THEN RAISE EXCEPTION 'FAIL D2 the rollback changed a row'; END IF;
-  RAISE NOTICE 'PASS D2 rollback: et_global_userroles dropped, no other function and no row changed';
+  RAISE NOTICE 'PASS D2 rollback: et_global_userroles and et_global_userrole_set dropped, no other function and no row changed';
 END $$;
 
--- D3 the up script again after the rollback: the same body as the first load, no row changed.
+-- D3 the up script again after the rollback: the same bodies as the first load, no row changed.
 \ir 2026-12-04e_user_roles_list.up.sql
 DO $$ BEGIN
-  IF pg_temp.src('public.et_global_userroles(json, refcursor)') IS DISTINCT FROM (SELECT e FROM t_d2) THEN
-    RAISE EXCEPTION 'FAIL D3 the body after up / down / up differs from the first load';
+  IF pg_temp.src('public.et_global_userroles(json, refcursor)') IS DISTINCT FROM (SELECT e FROM t_d2)
+     OR pg_temp.src('public.et_global_userrole_set(json, refcursor)') IS DISTINCT FROM (SELECT e2 FROM t_d2) THEN
+    RAISE EXCEPTION 'FAIL D3 a body after up / down / up differs from the first load';
   END IF;
   IF pg_temp.bodies() IS DISTINCT FROM (SELECT b FROM t_d2) THEN RAISE EXCEPTION 'FAIL D3 the functions differ from before the rollback'; END IF;
   IF pg_temp.snap() <> (SELECT s FROM t_d2) THEN RAISE EXCEPTION 'FAIL D3 a row changed'; END IF;
-  RAISE NOTICE 'PASS D3 up after the rollback: the same body as the first load, no row changed';
+  RAISE NOTICE 'PASS D3 up after the rollback: the same bodies as the first load, no row changed';
 END $$;
-\echo ALL USER ROLE LIST CHECKS PASSED
+\echo ALL USER ROLE LIST AND ROLE CHANGE CHECKS PASSED
