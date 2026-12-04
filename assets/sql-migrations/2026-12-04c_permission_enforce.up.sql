@@ -1,0 +1,172 @@
+-- 2026-12-04c_permission_enforce.up.sql
+--
+-- Why
+-- ---
+-- Owner, 2026-12-04 (spec docs/superpowers/specs/2026-12-04-roles-permissions-per-case-design.md, D3): a user's denied
+-- permissions in a case ("UserPermission") have so far only been shown in the UI, never obeyed. Each of the 16
+-- permissions ("PermissionModule") gets one global release switch, all OFF at release. The owner sees, per permission,
+-- how many people it would limit and turns the switches on one by one. The front end blocks a permission only when it
+-- is denied to the user AND its switch is on. Super admins ("UserMaster"."isAdmin" true) are never limited, and only
+-- they may list or set the switches.
+--
+-- What
+-- ----
+--   * public."PermissionEnforce": one row per permission whose switch was ever set (nPMid, bEnforce, who, when). No
+--     row = off. This script inserts no row, so every switch is off at release.
+--   * public.et_pm_enforcement_list(json, refcursor): in nMasterid. A super admin gets one row per PermissionModule row,
+--     in nSerial order: { nPMid int, cModule, cType, bEnforce boolean, nBlocked int }. nBlocked = the number of
+--     distinct PEOPLE (users, not memberships: one person denied the module in four cases counts once) who have a
+--     UserPermission row for the module in a case where they also have an active TeamRelation row (cStatus 'A'), and
+--     whose UserMaster row has isAdmin not true. Anyone else, and a missing, NULL or malformed nMasterid: one row
+--     { msg -1, value 'Not allowed' }.
+--   * public.et_pm_enforcement_set(json, refcursor): in nMasterid, nPMid, bEnforce (a JSON boolean or the text 'true' /
+--     'false'). One row back: { msg, value }. Checked in this order, and a refusal writes nothing: not a super admin
+--     -> 'Not allowed'; nPMid not an integer or not in PermissionModule -> 'Unknown permission'; bEnforce anything
+--     else (missing, null, 'yes', 1, ...) -> 'Invalid value'. Otherwise the module's row is inserted or updated
+--     (bEnforce, nModifyid = nMasterid, dModifyDt = now()) -> { msg 1, value 'Updated' }.
+--   * Replaced (CREATE OR REPLACE, same name, parameters and return type):
+--       et_pm_get_user_permission  the row it returns gains "jEnforced": a jsonb array of the cType of every module
+--                             whose switch is on, in nSerial order ('[]' when none, never NULL). Nothing else changes:
+--                             the same rows for every caller (member, non-member, super admin, missing case: one row,
+--                             as before) and the same jPermission.
+--
+-- Rows
+-- ----
+-- This script deletes and changes no existing row: CREATE TABLE IF NOT EXISTS (a new, empty table) and CREATE OR
+-- REPLACE FUNCTION. No DELETE, UPDATE, TRUNCATE, DROP or ALTER of anything that exists. At run time only
+-- et_pm_enforcement_set writes: one "PermissionEnforce" row (the given module), for a super admin.
+--
+-- Safety
+-- ------
+--   * One transaction; the same database guard as the other 2026-11/12 migrations: etabella_tech_uuid only, unless the
+--     session setting etabella.expected_database names another database (the scratch test sets it).
+--   * Release order: 2026-12-04_case_roles.up.sql and 2026-12-04b_role_team_independent.up.sql first; this script
+--     refuses to run when they are missing.
+--   * Test: 2026-12-04c_permission_enforce.test.sql (new, empty etabella_scratch_roles_* database only).
+--   * Rollback: 2026-12-04c_permission_enforce.down.sql (restores the previous body of et_pm_get_user_permission, drops
+--     the two new functions and the "PermissionEnforce" table: the switch settings are lost, see that file).
+-- Run (after reading it, with the owner's approval of this exact operation):
+--   psql ... -d etabella_tech_uuid -v ON_ERROR_STOP=1 -f 2026-12-04c_permission_enforce.up.sql
+
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+DO $$ BEGIN
+  IF current_database() <> COALESCE(NULLIF(current_setting('etabella.expected_database', true), ''), 'etabella_tech_uuid') THEN
+    RAISE EXCEPTION 'Wrong database for the permission switch migration';
+  END IF;
+  IF to_regclass('public."CaseRole"') IS NULL OR to_regprocedure('public.et_role_denials(uuid, uuid)') IS NULL
+     OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public.et_user_team_management(json, refcursor)')
+                     AND p.prosrc LIKE '%et_role_valid_for_case%') THEN
+    RAISE EXCEPTION 'Apply 2026-12-04_case_roles.up.sql and 2026-12-04b_role_team_independent.up.sql first';
+  END IF;
+END $$;
+
+-- One row per permission whose switch was ever set; no row = off.
+CREATE TABLE IF NOT EXISTS public."PermissionEnforce" (
+  "nPMid" int PRIMARY KEY, "bEnforce" boolean NOT NULL DEFAULT false,
+  "nModifyid" uuid, "dModifyDt" timestamp);
+
+-- Super admin: every module in nSerial order, with its switch and the number of people it would limit (see the
+-- header). Anyone else: one row { msg -1, value 'Not allowed' }.
+CREATE OR REPLACE FUNCTION public.et_pm_enforcement_list(parameter json, ref refcursor)
+RETURNS refcursor LANGUAGE plpgsql AS $fn$
+DECLARE v_actor uuid;
+BEGIN
+  BEGIN
+    v_actor := NULLIF(parameter->>'nMasterid', '')::uuid;
+  EXCEPTION WHEN invalid_text_representation THEN v_actor := NULL;
+  END;
+  IF NOT EXISTS (SELECT 1 FROM public."UserMaster" u WHERE u."nUserid" = v_actor AND u."isAdmin") THEN
+    OPEN ref FOR SELECT -1 AS msg, 'Not allowed'::text AS value;
+    RETURN ref;
+  END IF;
+  OPEN ref FOR
+    SELECT m."nPMid"::int AS "nPMid", m."cModule", m."cType", COALESCE(e."bEnforce", false) AS "bEnforce",
+           COALESCE(b.n, 0)::int AS "nBlocked"
+      FROM public."PermissionModule" m
+      LEFT JOIN public."PermissionEnforce" e ON e."nPMid" = m."nPMid"
+      LEFT JOIN (SELECT up."nPMid", count(DISTINCT up."nUserid") AS n
+                   FROM public."UserPermission" up
+                   JOIN public."UserMaster" u ON u."nUserid" = up."nUserid"
+                  WHERE u."isAdmin" IS NOT TRUE
+                    AND EXISTS (SELECT 1 FROM public."TeamRelation" tr
+                                 WHERE tr."nCaseid" = up."nCaseid" AND tr."nUserid" = up."nUserid"
+                                   AND tr."cStatus" = 'A')
+                  GROUP BY up."nPMid") b ON b."nPMid" = m."nPMid"
+     ORDER BY m."nSerial", m."nPMid";
+  RETURN ref;
+END $fn$;
+
+-- Super admin: turns one permission's switch on or off (inserts or updates that module's row only). One row back:
+-- { msg, value } (see the header for the refusals).
+CREATE OR REPLACE FUNCTION public.et_pm_enforcement_set(parameter json, ref refcursor)
+RETURNS refcursor LANGUAGE plpgsql AS $fn$
+DECLARE
+  v_actor uuid; v_pm int; v_on text := parameter->>'bEnforce';
+  o_msg int := -1; o_value text;
+BEGIN
+  BEGIN
+    v_actor := NULLIF(parameter->>'nMasterid', '')::uuid;
+  EXCEPTION WHEN invalid_text_representation THEN v_actor := NULL;
+  END;
+  BEGIN
+    v_pm := (parameter->>'nPMid')::int;
+  EXCEPTION WHEN invalid_text_representation OR numeric_value_out_of_range THEN v_pm := NULL;
+  END;
+
+  IF NOT EXISTS (SELECT 1 FROM public."UserMaster" u WHERE u."nUserid" = v_actor AND u."isAdmin") THEN
+    o_value := 'Not allowed';
+  ELSIF NOT EXISTS (SELECT 1 FROM public."PermissionModule" m WHERE m."nPMid" = v_pm) THEN
+    o_value := 'Unknown permission';
+  ELSIF v_on IS NULL OR v_on NOT IN ('true', 'false') THEN
+    o_value := 'Invalid value';
+  ELSE
+    INSERT INTO public."PermissionEnforce" ("nPMid", "bEnforce", "nModifyid", "dModifyDt")
+      VALUES (v_pm, v_on = 'true', v_actor, now())
+      ON CONFLICT ("nPMid") DO UPDATE
+        SET "bEnforce" = EXCLUDED."bEnforce", "nModifyid" = EXCLUDED."nModifyid", "dModifyDt" = EXCLUDED."dModifyDt";
+    o_msg := 1;
+    o_value := 'Updated';
+  END IF;
+
+  OPEN ref FOR SELECT o_msg AS msg, o_value AS value;
+  RETURN ref;
+END $fn$;
+
+-- Replaced: the row gains "jEnforced"; nothing else changes (previous body:
+-- sp-audit/sp/public/et_pm_get_user_permission.sql).
+CREATE OR REPLACE FUNCTION public.et_pm_get_user_permission(parameter json, ref refcursor)
+ RETURNS refcursor
+ LANGUAGE plpgsql
+AS $function$
+
+declare nMasterid uuid; nCaseid uuid;
+isAdmin boolean := false;
+jEnforced jsonb;
+
+BEGIN
+
+nMasterid := NULLIF(parameter ->>'nMasterid','')::uuid;
+nCaseid := NULLIF(parameter ->>'nCaseid','')::uuid;
+
+select "isAdmin" into isAdmin from "UserMaster" where "nUserid" = nMasterid;
+
+-- 2026-12-04 permission switch: the cType of every module whose switch is on, in nSerial order ('[]' when none).
+select coalesce(jsonb_agg(pm."cType" order by pm."nSerial", pm."nPMid"), '[]'::jsonb) into jEnforced
+from "PermissionEnforce" e
+join "PermissionModule" pm on pm."nPMid" = e."nPMid"
+where e."bEnforce";
+
+open ref for 
+		
+    select 1 as msg, jsonb_agg(pm."cType") filter (where up."nPMid" is not null ) "jPermission", jEnforced "jEnforced"
+    FROM  "CaseMaster" c
+	left join "UserPermission" up on up."nCaseid" = c."nCaseid" and up."nUserid" = nMasterid
+	left join "PermissionModule" pm on pm."nPMid" = up."nPMid"
+	where c."nCaseid" = nCaseid and case when isAdmin then false -- pm."cType" != 'UM' 
+	else true end; 
+
+RETURN ref;                                                       -- Return the cursor to the caller
+    END;
+$function$;
+COMMIT;
