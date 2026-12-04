@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { APP_INTERCEPTOR } from '@nestjs/core';
+import { CaseAccessInterceptor, CaseAccessModule } from '@app/global/case-access';
 import { CaseSaveTransactionInterceptor } from '@app/global/interceptor/case-save-transaction.interceptor';
 import { ScheduleModule } from '@nestjs/schedule';
 import { CloudPlatformModule, LegacyEnvelope } from '@app/platform-cloud';
@@ -39,6 +40,7 @@ import { DraftRecoveryModule } from './modules/draft-recovery/draft-recovery.mod
 @Module({
   imports: [
     // KafkaSharedModule,
+    CaseAccessModule,
     // KafkaModule.register('etabella-batch', 'batch-group'),
     ScheduleModule.forRoot(),
     // The kernel ports of the shared features (@app/rt-features) over this app's DbService; failures of a moved
@@ -48,6 +50,6 @@ import { DraftRecoveryModule } from './modules/draft-recovery/draft-recovery.mod
     IndividualModule, CommonModule, ContactModule, NavigationModule, WorkspaceModule, CaseactivityModule, HelpcenterModule, MarknevModule, CommentsModule,
     MaintenanceModule, RtDemoModule, NotificationsModule, DraftRecoveryModule],
   controllers: [CoreapiController],
-  providers: [CoreapiService, { provide: APP_INTERCEPTOR, useClass: CaseSaveTransactionInterceptor }],
+  providers: [CoreapiService, { provide: APP_INTERCEPTOR, useClass: CaseAccessInterceptor }, { provide: APP_INTERCEPTOR, useClass: CaseSaveTransactionInterceptor }],
 })
 export class CoreapiModule { }

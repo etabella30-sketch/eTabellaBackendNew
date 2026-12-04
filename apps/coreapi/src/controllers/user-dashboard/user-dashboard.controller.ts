@@ -1,7 +1,7 @@
 import { Controller, Get, Query, UseInterceptors, UsePipes, ValidationPipe } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { UserDashboardService } from '../../services/user-dashboard/user-dashboard.service';
-import { activityFeedReq, dashInfoReq, userCaseListReq } from '../../interfaces/user-dashboard.interface';
+import { activityFeedReq, dashInfoReq, endedCasesReq, userCaseListReq } from '../../interfaces/user-dashboard.interface';
 import { LogInterceptor } from '@app/global/interceptor/log.interceptor';
 import { ApiId } from '@app/global/decorator/apiid';
 
@@ -28,6 +28,13 @@ export class UserDashboardController {
     @UsePipes(new ValidationPipe({ transform: true }))
     async getActivity(@Query() query: activityFeedReq): Promise<any> {
         return await this.userdashboardService.getActivity(query);
+    }
+
+
+    /** The cases where the caller's access has ended. Exempt from the access gate (the caller needs it to see why). */
+    @Get('endedcases')
+    async getEndedCases(@Query() query: endedCasesReq): Promise<any> {
+        return await this.userdashboardService.getEndedCases(query);
     }
 
 

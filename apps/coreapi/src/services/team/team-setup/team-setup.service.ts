@@ -5,7 +5,8 @@ import { PasswordHashService } from '@app/global/utility/cryptography/password-h
 import { ForbiddenException, Injectable, Logger } from '@nestjs/common';
 import { isCaseAdmin } from '@app/global/middleware/case.admin.middleware';
 import { Request } from 'express';
-import { HighlightPrefsQuery, HighlightPrefsReq, HighlightPrefsRes, UiModeQuery } from '../../../interfaces/team-setup.interface';
+import { CaseAccessGateService } from '@app/global/case-access';
+import { AccessLimitListReq, AccessLimitSetReq, HighlightPrefsQuery, HighlightPrefsReq, HighlightPrefsRes, UiModeQuery } from '../../../interfaces/team-setup.interface';
 import { caseUserRow, sameId } from '../team-access';
 import { TeamBuilderReq, TeamBuilderRes, UserBuilderReq, UserBuilderRes, teamSetup, teamSetupRes, UserDeleteReq, UserDeleteRes, TeamDeleteReq, TeamDeleteRes, UiModeReq, UiModeRes } from 'apps/coreapi/src/interfaces/team-setup.interface';
 
@@ -16,7 +17,7 @@ export type UserBuilderAccess = 'admin' | 'self' | 'case-admin' | null;
 export class TeamSetupService {
 
   private readonly logger = new Logger(TeamSetupService.name);
-    constructor(private db: DbService, private passHash: PasswordHashService, public rds: RedisDbService
+    constructor(private db: DbService, private passHash: PasswordHashService, public rds: RedisDbService, private gate: CaseAccessGateService
         // , private openFgaService: OpenFgaService
     ) { }
 
@@ -181,6 +182,21 @@ export class TeamSetupService {
         const res = await this.db.executeRef('user_case_highlight_set', body);
         if (res.success && res.data?.[0]?.[0]) return res.data[0][0];
         return { msg: -1, value: 'Could not save the highlight preferences' };
+    }
+
+    async getAccessLimits(query: AccessLimitListReq): Promise<any> {
+        const res = await this.db.executeRef('case_accesslimit_list', query);
+        if (res.success) return res.data[0][0];
+        return { msg: -1, value: 'Could not read the access limits', error: res.error };
+    }
+
+    /** Sets or clears one person's access end in a case; the gate's cached verdict for them is dropped at once on success. */
+    async setAccessLimit(body: AccessLimitSetReq): Promise<any> {
+        const res = await this.db.executeRef('case_accesslimit_set', body);
+        if (!res.success) return { msg: -1, value: 'Could not save the access limit', error: res.error };
+        const row = res.data[0][0];
+        if (Number(row?.msg) === 1) this.gate.forget(body.nUserid, body.nCaseid);
+        return row;
     }
 
     async deleteUser(body: UserDeleteReq, req: Request): Promise<UserDeleteRes> {

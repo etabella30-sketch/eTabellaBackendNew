@@ -1,6 +1,6 @@
 import { DbService } from '@app/global/db/pg/db.service';
 import { BadRequestException, Injectable, InternalServerErrorException } from '@nestjs/common';
-import { activityFeedReq, dashInfoReq, userCaseListReq } from '../../interfaces/user-dashboard.interface';
+import { activityFeedReq, dashInfoReq, endedCasesReq, userCaseListReq } from '../../interfaces/user-dashboard.interface';
 import { ACTIVITY_FEED, ACTIVITY_PAGE_DEFAULT, ACTIVITY_PAGE_MAX, ACTIVITY_WINDOW_DAYS } from './activity-feed.query';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -57,6 +57,17 @@ export class UserDashboardService {
             ? { before: new Date(last.occurredAt).toISOString(), beforeId: String(last.id) }
             : null;
         return { items, nextBefore, windowDays: ACTIVITY_WINDOW_DAYS };
+    }
+
+
+    /** The cases where the caller's access has ended (the notice page lists them). */
+    async getEndedCases(query: endedCasesReq): Promise<any> {
+        const res = await this.db.executeRef('user_endedcases', query);
+        if (res.success) {
+            return res.data[0][0];
+        } else {
+            return { msg: -1, value: 'Failed to fetch', error: res.error }
+        }
     }
 
 

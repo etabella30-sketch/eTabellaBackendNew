@@ -7,7 +7,7 @@ export const SHARE_TEMPLATES_SQL = `('FS','FS-LEVEL','FS-REMOVED','DS','LS','CS'
 /** Every operation shares the same fresh access check. $1 is always the verified token user. */
 const visibleNotifications = (scope='') => `WITH eligible_cases AS MATERIALIZED (
   SELECT DISTINCT c."nCaseid" FROM public."TeamRelation" t JOIN public."CaseMaster" c ON c."nCaseid"=t."nCaseid"
-  WHERE t."nUserid"=$1::uuid AND t."cStatus"='A' AND NOT coalesce(c."isArchived",false)
+  WHERE t."nUserid"=$1::uuid AND t."cStatus"='A' AND NOT coalesce(c."isArchived",false) AND NOT public.et_case_access_ended(t."nUserid", t."nCaseid")
 ), candidates AS MATERIALIZED (
   SELECT n AS notice FROM public."Notifications" n
   WHERE n."nUserid"=$1::uuid AND NOT n."bDismissed" AND n."dDate" IS NOT NULL ${scope}
@@ -22,7 +22,7 @@ const visibleNotifications = (scope='') => `WITH eligible_cases AS MATERIALIZED 
   CROSS JOIN LATERAL (SELECT public.nt_notice_target(n.notice) AS target OFFSET 0) resolved
   LEFT JOIN public."CaseMaster" c ON c."nCaseid"=public.nt_uuid(resolved.target->>'caseId')
   LEFT JOIN public."UserMaster" ru ON ru."nUserid"=(n.notice)."nRefuserid" AND EXISTS (
-    SELECT 1 FROM public."TeamRelation" tr WHERE tr."nUserid"=ru."nUserid" AND tr."nCaseid"=c."nCaseid" AND tr."cStatus"='A')
+    SELECT 1 FROM public."TeamRelation" tr WHERE tr."nUserid"=ru."nUserid" AND tr."nCaseid"=c."nCaseid" AND tr."cStatus"='A' AND NOT public.et_case_access_ended(tr."nUserid", tr."nCaseid"))
   WHERE resolved.target IS NOT NULL
 )`;
 export const VISIBLE_NOTIFICATIONS = visibleNotifications();

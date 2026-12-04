@@ -1,6 +1,6 @@
 import { ApiProperty } from "@nestjs/swagger";
 import { Type } from "class-transformer";
-import { ArrayMaxSize, ArrayUnique, IsArray, IsBoolean, IsEmail, IsIn, IsInt, IsNotEmpty, IsNumber, IsOptional, IsString, IsUUID, Matches, Min, Validate, ValidateNested, ValidatorConstraint, ValidatorConstraintInterface, isString } from "class-validator";
+import { ArrayMaxSize, ArrayUnique, IsArray, IsBoolean, IsEmail, IsIn, IsISO8601, IsInt, IsNotEmpty, IsNumber, IsOptional, IsString, IsUUID, Matches, Min, Validate, ValidateIf, ValidateNested, ValidatorConstraint, ValidatorConstraintInterface, isString } from "class-validator";
 import { IsItUUID } from "@app/global/decorator/is-uuid-nullable.decorator";
 
 
@@ -338,4 +338,41 @@ export class HighlightPrefsRes {
   jMyOrder?: string[] | null;
   jCombos?: Record<string, string>;
   nRev?: number;
+}
+
+/** GET team-setup/accesslimits - who in a case has an access end (case admin / super admin). */
+export class AccessLimitListReq {
+  @ApiProperty({ description: 'Case id', required: true })
+  @IsUUID()
+  nCaseid: string;
+
+  /** Injected from the JWT by the middleware. */
+  @IsItUUID()
+  nMasterid?: string;
+}
+
+/** A full ISO-8601 date-time with a time and an offset or Z (the SQL cast would also take words like 'now'). */
+const ACCESS_END_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
+
+/** POST team-setup/accesslimit - set (date-time) or clear (null) a person's access end in a case. */
+export class AccessLimitSetReq {
+  @ApiProperty({ description: 'Case id', required: true })
+  @IsUUID()
+  nCaseid: string;
+
+  @ApiProperty({ description: 'Person whose access is limited', required: true })
+  @IsUUID()
+  nUserid: string;
+
+  /** The key must always be sent: null clears the limit, otherwise a date-time with time and offset, e.g. 2027-01-14T23:59:59.000Z. */
+  @ApiProperty({ example: '2027-01-14T23:59:59.000Z', nullable: true, description: 'null clears; otherwise ISO-8601 date-time with offset or Z', required: true })
+  @ValidateIf((o) => o.dAccessEnd !== null)
+  @IsString()
+  @Matches(ACCESS_END_RE)
+  @IsISO8601({ strict: true })
+  dAccessEnd: string | null;
+
+  /** Injected from the JWT by the middleware. */
+  @IsItUUID()
+  nMasterid?: string;
 }

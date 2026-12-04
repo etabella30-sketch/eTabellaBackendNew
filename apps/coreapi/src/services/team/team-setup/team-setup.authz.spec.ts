@@ -57,7 +57,7 @@ describe('TeamSetupService userbuilder / userdelete authorization', () => {
             ({ success: true, data: nUserid === CALLER && caseAdminOf.includes(nCaseid) ? [{ '?column?': 1 }] : [] }));
         hashPassword = jest.fn(async (p: string) => `hashed:${p}`);
         deleteValue = jest.fn();
-        service = new TeamSetupService({ executeRef, rowQuery } as any, { hashPassword } as any, { deleteValue } as any);
+        service = new TeamSetupService({ executeRef, rowQuery } as any, { hashPassword } as any, { deleteValue } as any, { forget: jest.fn() } as any);
     });
 
     /** A legacy-style edit of MEMBER by CALLER: current name/email re-sent, team change. */

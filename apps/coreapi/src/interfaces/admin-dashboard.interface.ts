@@ -1,7 +1,7 @@
 import { IsItUUID } from "@app/global/decorator/is-uuid-nullable.decorator";
 import { ApiProperty } from "@nestjs/swagger";
 import { Transform } from "class-transformer";
-import { IsBoolean, IsNumber, IsOptional, IsString, IsUUID } from "class-validator";
+import { IsBoolean, IsIn, IsInt, IsNumber, IsOptional, IsString, IsUUID, Max, Min } from "class-validator";
 
 export class CaseListReq {
   @ApiProperty({ example: 1, description: '' })
@@ -144,4 +144,36 @@ export interface RtSimSourceRes {
   dUpdateDt?: string | null;
   nUpdateId?: string | null;
   error?: any;
+}
+
+/** GET admin-dashboard/users - every person with the cases they sit on and any access end (super admin only). */
+export class AdminUserListReq {
+  @ApiProperty({ required: false, example: '', description: 'Matches first name, last name, both names and email' })
+  @IsOptional()
+  @IsString()
+  cSearch?: string;
+
+  @ApiProperty({ required: false, enum: ['all', 'ended', 'disabled'], description: 'ended = ended in at least one case; disabled = account not active' })
+  @IsOptional()
+  @IsIn(['all', 'ended', 'disabled'])
+  cFilter?: 'all' | 'ended' | 'disabled';
+
+  @ApiProperty({ required: false, example: 1 })
+  @IsOptional()
+  @Transform(({ value }) => (value === undefined ? value : Number(value)), { toClassOnly: true })
+  @IsInt()
+  @Min(1)
+  pageNumber?: number;
+
+  @ApiProperty({ required: false, example: 50, description: 'At most 100' })
+  @IsOptional()
+  @Transform(({ value }) => (value === undefined ? value : Number(value)), { toClassOnly: true })
+  @IsInt()
+  @Min(1)
+  @Max(100)
+  pageSize?: number;
+
+  /** Injected from the JWT by the middleware. */
+  @IsItUUID()
+  nMasterid?: string;
 }
