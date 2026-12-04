@@ -1,7 +1,7 @@
 import { Body, Controller, Get, Post, Query, UseInterceptors, UsePipes, ValidationPipe } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { PermissionService } from '../../services/permission/permission/permission.service';
-import { enforcementListReq, enforcementRow, enforcementSetReq, enforcementSetRes, roleBuilderReq, roleBuilderRes, roleModuleReq, roleModuleRes, roleModuleResetReq, roleModuleUpdateReq, roleModuleUpdateRes, rolePermissionReq, roleStatusReq, roleStatusRes, userModuleReq, userModuleRes, userPermissionListReq, userPermissionReq, userQuotaReq, userQuotaRes, userStatusReq, userStatusRes } from '../../interfaces/permissions.interface';
+import { enforcementListReq, enforcementRow, enforcementSetReq, enforcementSetRes, globalRoleApplyReq, globalRoleApplyRes, globalRoleBuilderReq, globalRoleBuilderRes, globalRoleListReq, globalRoleRefusal, globalRoleRow, globalRoleTemplateReq, globalRoleTemplateRes, globalUserRolesReq, globalUserRolesRes, roleBuilderReq, roleBuilderRes, roleModuleReq, roleModuleRes, roleModuleResetReq, roleModuleUpdateReq, roleModuleUpdateRes, rolePermissionReq, roleStatusReq, roleStatusRes, userModuleReq, userModuleRes, userPermissionListReq, userPermissionReq, userQuotaReq, userQuotaRes, userStatusReq, userStatusRes } from '../../interfaces/permissions.interface';
 import { LogInterceptor } from '@app/global/interceptor/log.interceptor';
 import { ApiId } from '@app/global/decorator/apiid';
 
@@ -110,5 +110,51 @@ export class PermissionController {
     @UsePipes(strictPipe())
     async setEnforcement(@Body() body: enforcementSetReq): Promise<enforcementSetRes> {
         return await this.permissionService.setEnforcement(body);
+    }
+
+    // Global roles and users with their roles: the admin "Roles & permissions" page (owner decision D5, 2026-12-04).
+    // Super admin only (AdminMiddleware; excluded from CaseAdminMiddleware); each et_global_* function checks again.
+    // GET / POST only, no LogInterceptor (same reasons as above).
+
+    /** Every role of the global page: the five defaults, then the active global roles. */
+    @Get('globalroles')
+    @UsePipes(strictPipe())
+    async getGlobalRoles(@Query() query: globalRoleListReq): Promise<globalRoleRow[] | globalRoleRefusal> {
+        return await this.permissionService.getGlobalRoles(query);
+    }
+
+    /** Create ('N'), rename ('E') or remove ('D') a global custom role. */
+    @Post('globalrole')
+    @UsePipes(strictPipe())
+    async globalRoleBuilder(@Body() body: globalRoleBuilderReq): Promise<globalRoleBuilderRes> {
+        return await this.permissionService.globalRoleBuilder(body);
+    }
+
+    /** A default or global role's template (the denied modules). Existing cases do not change. */
+    @Post('globalrole/template')
+    @UsePipes(strictPipe())
+    async setGlobalRoleTemplate(@Body() body: globalRoleTemplateReq): Promise<globalRoleTemplateRes> {
+        return await this.permissionService.setGlobalRoleTemplate(body);
+    }
+
+    /** What applying a role's template to every case would change. Writes nothing. */
+    @Get('globalrole/apply-preview')
+    @UsePipes(strictPipe())
+    async previewGlobalRoleApply(@Query() query: globalRoleApplyReq): Promise<globalRoleApplyRes> {
+        return await this.permissionService.previewGlobalRoleApply(query);
+    }
+
+    /** Applies a role's template to every case and the people holding the role there. */
+    @Post('globalrole/apply')
+    @UsePipes(strictPipe())
+    async applyGlobalRole(@Body() body: globalRoleApplyReq): Promise<globalRoleApplyRes> {
+        return await this.permissionService.applyGlobalRole(body);
+    }
+
+    /** One page of the people in each case with their role (search, role and case filters). */
+    @Get('userroles')
+    @UsePipes(strictPipe())
+    async getGlobalUserRoles(@Query() query: globalUserRolesReq): Promise<globalUserRolesRes> {
+        return await this.permissionService.getGlobalUserRoles(query);
     }
 }

@@ -1,6 +1,6 @@
 import { ApiProperty } from "@nestjs/swagger";
 import { Transform } from "class-transformer";
-import { IsBoolean, IsIn, IsInt, IsNumber, IsOptional, IsString, IsUUID, Max, MaxLength, Min, isBoolean } from "class-validator";
+import { ArrayMaxSize, ArrayUnique, IsArray, IsBoolean, IsIn, IsInt, IsNumber, IsOptional, IsString, IsUUID, Length, Max, MaxLength, Min, isBoolean } from "class-validator";
 import { IsItUUID } from "@app/global/decorator/is-uuid-nullable.decorator";
 
 
@@ -346,4 +346,246 @@ export class enforcementSetRes {
   msg: number;
   value?: string;
   error?: any;
+}
+
+/* ----- Global roles and users with their roles (2026-12-04, owner decision D5): super admin only ----- */
+/*
+ * The admin "Roles & permissions" page. AdminMiddleware lets only a super admin reach these routes (they are excluded
+ * from CaseAdminMiddleware) and every et_global_* function checks UserMaster.isAdmin of nMasterid again. nMasterid is
+ * always the signed-in user: JwtMiddleware overwrites it on GET (query) and POST (body).
+ */
+
+/** The highest PermissionModule.nPMid (16 modules in production, 2026-12-04). et_global_* refuse an unknown id too. */
+export const GLOBAL_ROLE_MAX_MODULE = 16;
+/** The largest page of users with their roles; a larger pageSize is lowered to it (et_global_userroles caps it too). */
+export const GLOBAL_USER_ROLES_MAX_PAGE = 100;
+
+/** Text is trimmed; anything else is left as it came, for the validators to refuse. */
+const trimText = ({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim() : value);
+/** An empty query value (`?nRoleid=`) means "no filter". */
+const emptyAsMissing = ({ value }: { value: unknown }) => (value === '' ? undefined : value);
+/** A query page value: '' = the default; 1 to 9 digits become a number; anything else stays text for IsInt to refuse. */
+const pageValue = ({ value }: { value: unknown }) => {
+  if (value === '' || value === undefined || value === null) return undefined;
+  if (typeof value === 'string' && /^[0-9]{1,9}$/.test(value.trim())) return Number(value.trim());
+  return value;
+};
+const pageSizeValue = ({ value }: { value: unknown }) => {
+  const size = pageValue({ value });
+  return typeof size === 'number' ? Math.min(size, GLOBAL_USER_ROLES_MAX_PAGE) : size;
+};
+
+/** A role template: the denied module ids, whole numbers 1..16, each at most once ([] = deny nothing). */
+function DeniedModules(): PropertyDecorator {
+  return (target: object, key: string | symbol) => {
+    const name = key as string;
+    IsArray()(target, name);
+    ArrayMaxSize(GLOBAL_ROLE_MAX_MODULE)(target, name);
+    ArrayUnique()(target, name);
+    IsInt({ each: true })(target, name);
+    Min(1, { each: true })(target, name);
+    Max(GLOBAL_ROLE_MAX_MODULE, { each: true })(target, name);
+  };
+}
+
+/** The refusal (msg -1 with the function's reason, e.g. 'Not allowed') or failure ({ msg -1, value 'Failed' }) shape. */
+export class globalRoleRefusal {
+  msg: number;
+  value: string;
+}
+
+/** GET permission/globalroles (et_global_rolelist): no client input. */
+export class globalRoleListReq {
+  /** Injected from the JWT by the middleware, never trusted from the client. */
+  @IsOptional()
+  @IsItUUID()
+  nMasterid?: string;
+}
+
+/** One role of et_global_rolelist: the five defaults by nSrno, then the active global roles by name. */
+export class globalRoleRow {
+  nRoleid: string;
+  cRole: string;
+  bDefault: boolean;
+  bCustom: boolean;
+  /** null for a default role. */
+  nBaseRoleid: string | null;
+  /** null for a global role. */
+  nSrno: number | null;
+  /** The template: denied module ids, sorted. */
+  jDenied: number[];
+  /** Seeded cases whose setting for the role differs from the template. */
+  nCasesDiffer: number;
+  /** Distinct enabled people holding the role (active membership, super admins left out). */
+  nHolders: number;
+  nHoldersDisabled: number;
+}
+
+/**
+ * POST permission/globalrole (et_global_rolebuilder): 'N' create (cRole; nCopyRoleid = a default or active global role;
+ * jDenied = the template, or null / missing = the copy source's), 'E' rename (nRoleid, cRole), 'D' remove (nRoleid).
+ * Which fields each action needs is checked by the function (refusals 'Name required', 'Role not found', ...).
+ */
+export class globalRoleBuilderReq {
+
+  @ApiProperty({ example: 'N', description: "'N' create / 'E' rename / 'D' remove", required: true })
+  @IsIn(['N', 'E', 'D'])
+  permission: 'N' | 'E' | 'D';
+
+  @ApiProperty({ example: 'Paralegal', description: "Role name ('N' / 'E'): trimmed, 1 to 50 characters", required: false })
+  @IsOptional()
+  @Transform(trimText)
+  @IsString()
+  @Length(1, 50)
+  cRole?: string;
+
+  @ApiProperty({ description: "Global role id ('E' / 'D')", required: false })
+  @IsOptional()
+  @IsUUID()
+  nRoleid?: string;
+
+  @ApiProperty({ description: "Role to copy ('N'): a default or an active global role", required: false })
+  @IsOptional()
+  @IsUUID()
+  nCopyRoleid?: string;
+
+  @ApiProperty({ type: [Number], nullable: true, example: [5, 15], description: "Denied module ids 1..16 ('N'); null / missing = the copy source's template", required: false })
+  @IsOptional()
+  @DeniedModules()
+  jDenied?: number[] | null;
+
+  /** Injected from the JWT by the middleware, never trusted from the client. */
+  @IsOptional()
+  @IsItUUID()
+  nMasterid?: string;
+}
+
+/** The row of et_global_rolebuilder: 'Created' (nRoleid, nUsers 0) / 'Renamed' / 'Removed', or a refusal (msg -1). */
+export class globalRoleBuilderRes {
+  msg: number;
+  value: string;
+  nRoleid?: string | null;
+  /** Distinct people holding the role ('Renamed', 'Role has users'). */
+  nUsers?: number | null;
+}
+
+/** POST permission/globalrole/template (et_global_role_template): a default or active global role's new template. */
+export class globalRoleTemplateReq {
+
+  @ApiProperty({ description: 'A default or an active global role', required: true })
+  @IsUUID()
+  nRoleid: string;
+
+  @ApiProperty({ type: [Number], example: [5, 15], description: 'Denied module ids 1..16; [] = deny nothing', required: true })
+  @DeniedModules()
+  jDenied: number[];
+
+  /** Injected from the JWT by the middleware, never trusted from the client. */
+  @IsOptional()
+  @IsItUUID()
+  nMasterid?: string;
+}
+
+/** The row of et_global_role_template: 'Updated' with the new template, or a refusal (msg -1, the rest null). */
+export class globalRoleTemplateRes {
+  msg: number;
+  value: string;
+  nRoleid?: string | null;
+  jDenied?: number[] | null;
+  nCasesDiffer?: number | null;
+}
+
+/** GET permission/globalrole/apply-preview and POST permission/globalrole/apply: one default or active global role. */
+export class globalRoleApplyReq {
+
+  @ApiProperty({ description: 'A default or an active global role', required: true })
+  @IsUUID()
+  nRoleid: string;
+
+  /** Injected from the JWT by the middleware, never trusted from the client. */
+  @IsOptional()
+  @IsItUUID()
+  nMasterid?: string;
+}
+
+/** The row of et_global_role_apply_preview ('Preview') / et_global_role_apply ('Applied'), or a refusal (counts null). */
+export class globalRoleApplyRes {
+  msg: number;
+  value: string;
+  nRoleid?: string | null;
+  /** Cases whose setting for the role differs from the template (= the cases the apply changes). */
+  nCases?: number | null;
+  /** Enabled people whose permissions the apply changes (each counted once); disabled ones apart. */
+  nPeople?: number | null;
+  nPeopleDisabled?: number | null;
+}
+
+/** GET permission/userroles (et_global_userroles): every filter optional; an empty value = no filter / the default. */
+export class globalUserRolesReq {
+
+  @ApiProperty({ example: 'ada', description: 'Part of the first + last name or of the email (trimmed, any letter case)', required: false })
+  @IsOptional()
+  @Transform(trimText)
+  @IsString()
+  @MaxLength(100)
+  cSearch?: string;
+
+  @ApiProperty({ description: 'Only memberships with this role', required: false })
+  @IsOptional()
+  @Transform(emptyAsMissing)
+  @IsUUID()
+  nRoleid?: string;
+
+  @ApiProperty({ description: 'Only memberships in this case', required: false })
+  @IsOptional()
+  @Transform(emptyAsMissing)
+  @IsUUID()
+  nCaseid?: string;
+
+  @ApiProperty({ example: 1, description: 'Page, from 1 (default 1)', required: false })
+  @IsOptional()
+  @Transform(pageValue)
+  @IsInt()
+  @Min(1)
+  pageNumber?: number;
+
+  @ApiProperty({ example: 50, description: 'Rows per page (default 50; more than 100 is lowered to 100)', required: false })
+  @IsOptional()
+  @Transform(pageSizeValue)
+  @IsInt()
+  @Min(1)
+  pageSize?: number;
+
+  /** Injected from the JWT by the middleware, never trusted from the client. */
+  @IsOptional()
+  @IsItUUID()
+  nMasterid?: string;
+}
+
+/** One person in one case. */
+export class globalUserRoleRow {
+  nUserid: string;
+  cFname: string | null;
+  cLname: string | null;
+  cEmail: string | null;
+  bSuperAdmin: boolean;
+  cUserStatus: 'enabled' | 'disabled';
+  nCaseid: string;
+  cCasename: string | null;
+  cCaseno: string | null;
+  nTeamid: string | null;
+  cTeamname: string | null;
+  nRoleid: string | null;
+  cRole: string | null;
+  cRoleKind: 'default' | 'global' | 'case' | null;
+}
+
+/** The one row of et_global_userroles: the page and the total over all pages, or a refusal (msg -1, value only). */
+export class globalUserRolesRes {
+  msg: number;
+  value: string;
+  nTotal?: number;
+  nPageNumber?: number;
+  nPageSize?: number;
+  jRows?: globalUserRoleRow[];
 }

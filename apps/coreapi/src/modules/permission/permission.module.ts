@@ -12,6 +12,19 @@ const SWITCH_ROUTES = [
     { path: 'permission/enforcement', method: RequestMethod.POST },
 ];
 
+/**
+ * The global "Roles & permissions" page (owner decision D5, 2026-12-04): global roles, their templates, apply to all
+ * cases, and the users-with-roles list. Not per case: super admin only (each et_global_* function checks it again).
+ */
+const GLOBAL_ROLE_ROUTES = [
+    { path: 'permission/globalroles', method: RequestMethod.GET },
+    { path: 'permission/globalrole', method: RequestMethod.POST },
+    { path: 'permission/globalrole/template', method: RequestMethod.POST },
+    { path: 'permission/globalrole/apply-preview', method: RequestMethod.GET },
+    { path: 'permission/globalrole/apply', method: RequestMethod.POST },
+    { path: 'permission/userroles', method: RequestMethod.GET },
+];
+
 @Module({
     imports: [SharedModule],
     controllers: [PermissionController],
@@ -25,18 +38,19 @@ export class PermissionModule implements NestModule {
         // Managing a case's roles and user permissions needs case-admin rights in that
         // nCaseid. The two excluded reads return only the caller's own permissions
         // (et_pm_get_case_permission / et_pm_get_user_permission key on nMasterid) and
-        // every user's UI calls them. The switch routes carry no case: super admin below.
+        // every user's UI calls them. The switch and global role routes carry no case: super admin below.
         consumer
             .apply(CaseAdminMiddleware)
             .exclude(
                 { path: 'permission/casepermission', method: RequestMethod.GET },
                 { path: 'permission/permissionlist', method: RequestMethod.GET },
                 ...SWITCH_ROUTES,
+                ...GLOBAL_ROLE_ROUTES,
             )
             .forRoutes(PermissionController);
         consumer
             .apply(AdminMiddleware)
-            .forRoutes(...SWITCH_ROUTES);
+            .forRoutes(...SWITCH_ROUTES, ...GLOBAL_ROLE_ROUTES);
     }
 }
 

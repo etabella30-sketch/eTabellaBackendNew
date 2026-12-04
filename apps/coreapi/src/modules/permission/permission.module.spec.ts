@@ -39,6 +39,18 @@ const SWITCH_ROUTES = [
     { path: 'permission/enforcement', method: RequestMethod.POST },
 ];
 
+/** The global Roles & permissions page (owner decision D5, 2026-12-04): super admin only. */
+const GLOBAL_ROLE_ROUTES = [
+    { path: 'permission/globalroles', method: RequestMethod.GET },
+    { path: 'permission/globalrole', method: RequestMethod.POST },
+    { path: 'permission/globalrole/template', method: RequestMethod.POST },
+    { path: 'permission/globalrole/apply-preview', method: RequestMethod.GET },
+    { path: 'permission/globalrole/apply', method: RequestMethod.POST },
+    { path: 'permission/userroles', method: RequestMethod.GET },
+];
+
+const SUPER_ADMIN_ROUTES = [...SWITCH_ROUTES, ...GLOBAL_ROLE_ROUTES];
+
 /** The routes CaseAdminMiddleware covered before the case roles work (2026-12-04): they must stay covered. */
 const CASE_ADMIN_ROUTES_BEFORE = [
     { path: 'permission/rolepermission', method: RequestMethod.GET },
@@ -68,20 +80,21 @@ describe('PermissionModule middleware wiring', () => {
         expect(jwtChain.exclude).toEqual([]);
     });
 
-    it('then requires case-admin rights on the controller, then super admin on the switch', () => {
+    it('then requires case-admin rights on the controller, then super admin on the switch and the global role routes', () => {
         expect(chains).toHaveLength(3);
         expect(caseAdminChain.middleware).toEqual([CaseAdminMiddleware]);
         expect(caseAdminChain.routes).toEqual([PermissionController]);
         expect(adminChain.middleware).toEqual([AdminMiddleware]);
-        expect(adminChain.routes).toEqual(SWITCH_ROUTES);
+        expect(adminChain.routes).toEqual(SUPER_ADMIN_ROUTES);
         expect(adminChain.exclude).toEqual([]);
     });
 
-    it("exempts from case admin only the two GET reads of the caller's own permissions and the switch routes", () => {
+    it("exempts from case admin only the two GET reads of the caller's own permissions and the super-admin routes", () => {
         expect(caseAdminChain.exclude).toEqual([
             { path: 'permission/casepermission', method: RequestMethod.GET },
             { path: 'permission/permissionlist', method: RequestMethod.GET },
             ...SWITCH_ROUTES,
+            ...GLOBAL_ROLE_ROUTES,
         ]);
         const routes = controllerRoutes();
         for (const ex of caseAdminChain.exclude) {
@@ -110,6 +123,17 @@ describe('PermissionModule middleware wiring', () => {
         }
     });
 
+    it('puts every global role route under super admin only, never under case admin', () => {
+        const routes = controllerRoutes();
+        for (const g of GLOBAL_ROLE_ROUTES) {
+            expect(routes).toContainEqual(g);
+            expect(caseAdminCovers(g)).toBe(false);
+            expect(adminChain.routes.some(sameRoute(g))).toBe(true);
+        }
+        // Exactly these six: a seventh global role handler would have to be added to the list on purpose.
+        expect(routes.filter((r) => /^permission\/(globalrole|userroles)/.test(r.path))).toHaveLength(GLOBAL_ROLE_ROUTES.length);
+    });
+
     it('leaves no route of the controller with JWT only, except the two reads of the caller\'s own permissions', () => {
         const jwtOnly = controllerRoutes().filter((r) => !caseAdminCovers(r) && !adminChain.routes.some(sameRoute(r)));
         expect(jwtOnly).toEqual(expect.arrayContaining([
@@ -119,17 +143,18 @@ describe('PermissionModule middleware wiring', () => {
         expect(jwtOnly).toHaveLength(2);
     });
 
-    it('gates every write route: case admin for all but the switch, super admin for the switch', () => {
+    it('gates every write route: super admin for the switch and the global roles, case admin for all the others', () => {
         const writes = controllerRoutes().filter((r) => r.method !== RequestMethod.GET);
         expect(writes.map((r) => r.path).sort()).toEqual([
-            'permission/enforcement', 'permission/resetpermission', 'permission/rolebuilder', 'permission/rolestatus',
+            'permission/enforcement', 'permission/globalrole', 'permission/globalrole/apply', 'permission/globalrole/template',
+            'permission/resetpermission', 'permission/rolebuilder', 'permission/rolestatus',
             'permission/updatemodule', 'permission/updatequota', 'permission/usermanage',
         ]);
         for (const w of writes) {
             expect(w.method).toBe(RequestMethod.POST);
-            const isSwitch = SWITCH_ROUTES.some(sameRoute(w));
-            expect(caseAdminCovers(w)).toBe(!isSwitch);
-            expect(adminChain.routes.some(sameRoute(w))).toBe(isSwitch);
+            const superAdminOnly = SUPER_ADMIN_ROUTES.some(sameRoute(w));
+            expect(caseAdminCovers(w)).toBe(!superAdminOnly);
+            expect(adminChain.routes.some(sameRoute(w))).toBe(superAdminOnly);
         }
     });
 
