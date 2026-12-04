@@ -81,6 +81,58 @@ describe('production TeamSetupModule access control', () => {
     expect(db.executeRef).not.toHaveBeenCalled();
   });
 
+  // Case roles (2026-12-04): a jUsers item may name the member's role in the case (r).
+  describe('assignteam role per member', () => {
+    const MEMBER = '55555555-5555-4555-8555-555555555555', TEAM = '66666666-6666-4666-8666-666666666666', ROLE = '77777777-7777-4777-8777-777777777777';
+    const post = (jUsers: unknown[]) => request(app.getHttpServer()).post('/team-setup/assignteam')
+      .set('Cookie', `access_token=${token()}`).send({ nCaseid: CASE, jUsers, nMasterid: FORGED });
+    const asCaseAdmin = () => db.rowQuery.mockResolvedValueOnce({ success: true, data: [{ '?column?': 1 }] } as never);
+
+    it('passes items with and without r to et_admin_case_teamsetup, for the signed-in actor', async () => {
+      asCaseAdmin();
+      const res = await post([{ u: MEMBER, t: TEAM, r: ROLE }, { u: TARGET, t: TEAM }]);
+      expect(res.status).toBe(201);
+      expect(db.executeRef).toHaveBeenCalledWith('admin_case_teamsetup',
+        { nCaseid: CASE, jUsers: [{ u: MEMBER, t: TEAM, r: ROLE }, { u: TARGET, t: TEAM }], nMasterid: USER });
+    });
+
+    it('refuses an item whose r is not a UUID with a 400, before the database', async () => {
+      asCaseAdmin();
+      const res = await post([{ u: MEMBER, t: TEAM, r: 'case-admin' }]);
+      expect(res.status).toBe(400);
+      expect(db.executeRef).not.toHaveBeenCalled();
+    });
+  });
+
+  // Case roles (2026-12-04): rolelist names the case to add its custom roles; the caller comes from the token.
+  describe('rolelist', () => {
+    it('passes nCaseid and the signed-in user, never a forged one, with no case-admin check', async () => {
+      const res = await request(app.getHttpServer()).get('/team-data/rolelist')
+        .query({ nCaseid: CASE, nMasterid: FORGED }).set('Cookie', `access_token=${token()}`);
+      expect(res.status).toBe(200);
+      expect(db.rowQuery).not.toHaveBeenCalled();
+      expect(db.executeRef).toHaveBeenCalledWith('rolelist', { nCaseid: CASE, nMasterid: USER });
+    });
+
+    it('still answers the legacy call without a query', async () => {
+      const res = await request(app.getHttpServer()).get('/team-data/rolelist').set('Cookie', `access_token=${token()}`);
+      expect(res.status).toBe(200);
+      expect(db.executeRef).toHaveBeenCalledWith('rolelist', { nMasterid: USER });
+    });
+
+    it('refuses a case id that is not a UUID', async () => {
+      const res = await request(app.getHttpServer()).get('/team-data/rolelist')
+        .query({ nCaseid: 'case-1' }).set('Cookie', `access_token=${token()}`);
+      expect(res.status).toBe(400);
+      expect(db.executeRef).not.toHaveBeenCalled();
+    });
+
+    it('refuses an unsigned call', async () => {
+      expect((await request(app.getHttpServer()).get('/team-data/rolelist')).status).toBe(403);
+      expect(db.executeRef).not.toHaveBeenCalled();
+    });
+  });
+
   // Highlight colour preferences (owner 2026-11-23): a user reads and saves only their own row for a case.
   describe('highlight preferences', () => {
     const A = '55555555-5555-4555-8555-555555555555', B = '66666666-6666-4666-8666-666666666666', C = '77777777-7777-4777-8777-777777777777';

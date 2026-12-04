@@ -1,9 +1,12 @@
 import { Body, Controller, Get, Post, Query, UseInterceptors, UsePipes, ValidationPipe } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { PermissionService } from '../../services/permission/permission/permission.service';
-import { roleModuleReq, roleModuleRes, roleModuleResetReq, roleModuleUpdateReq, roleModuleUpdateRes, rolePermissionReq, roleStatusReq, roleStatusRes, userModuleReq, userModuleRes, userPermissionListReq, userPermissionReq, userQuotaReq, userQuotaRes, userStatusReq, userStatusRes } from '../../interfaces/permissions.interface';
+import { enforcementListReq, enforcementRow, enforcementSetReq, enforcementSetRes, roleBuilderReq, roleBuilderRes, roleModuleReq, roleModuleRes, roleModuleResetReq, roleModuleUpdateReq, roleModuleUpdateRes, rolePermissionReq, roleStatusReq, roleStatusRes, userModuleReq, userModuleRes, userPermissionListReq, userPermissionReq, userQuotaReq, userQuotaRes, userStatusReq, userStatusRes } from '../../interfaces/permissions.interface';
 import { LogInterceptor } from '@app/global/interceptor/log.interceptor';
 import { ApiId } from '@app/global/decorator/apiid';
+
+/** The options of main.ts's global pipe, on the case roles routes too, so their DTOs hold without it. */
+const strictPipe = () => new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true });
 
 @ApiBearerAuth('JWT')
 @ApiTags('permission')
@@ -83,5 +86,29 @@ export class PermissionController {
     @UsePipes(new ValidationPipe({ transform: true }))
     async getUserCasepermission(@Query() query: userPermissionListReq): Promise<any> {
         return await this.permissionService.getUserCasepermission(query);
+    }
+
+    // Case roles and the permission release switch (2026-12-04). GET / POST only: JwtMiddleware sets nMasterid from
+    // the token for GET, POST, PUT and DELETE. No LogInterceptor: it would store the whole request body.
+
+    /** Case admin of body.nCaseid (CaseAdminMiddleware): create / rename / remove a custom role of the case. */
+    @Post('rolebuilder')
+    @UsePipes(strictPipe())
+    async roleBuilder(@Body() body: roleBuilderReq): Promise<roleBuilderRes> {
+        return await this.permissionService.roleBuilder(body);
+    }
+
+    /** Super admin only (AdminMiddleware; excluded from CaseAdminMiddleware): every permission's release switch. */
+    @Get('enforcement')
+    @UsePipes(strictPipe())
+    async getEnforcement(@Query() query: enforcementListReq): Promise<enforcementRow[] | enforcementSetRes> {
+        return await this.permissionService.getEnforcement(query);
+    }
+
+    /** Super admin only (AdminMiddleware; excluded from CaseAdminMiddleware): one permission's switch on or off. */
+    @Post('enforcement')
+    @UsePipes(strictPipe())
+    async setEnforcement(@Body() body: enforcementSetReq): Promise<enforcementSetRes> {
+        return await this.permissionService.setEnforcement(body);
     }
 }

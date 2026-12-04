@@ -1,6 +1,28 @@
 import { DbService } from '@app/global/db/pg/db.service';
+import { QueryBuilderService } from '@app/global/db/pg/query-builder.service';
 import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
+import { Logger } from '@nestjs/common';
 import { PermissionService } from './permission.service';
+
+/*
+ * How DbService.executeRef passes a request to an et_* function (libs/global/src/db/pg/db.service.ts executeRef and
+ * query-builder.service.ts buildQuery/setNullValues, read 2026-12-04 for the case roles routes):
+ *   - `ref` is read (number of cursors, default 1) and deleted from the params object;
+ *   - the rest is copied, each key cleaned by its first letter: `n` and `b` keys are kept exactly as sent (a JS
+ *     boolean stays a JSON boolean, false included; a number stays a number); `c` keys become '' when empty or
+ *     missing; `j` keys are sent as JSON text; any other key (e.g. `permission`) becomes '' when empty;
+ *   - the object is JSON.stringify'd (keys whose value is undefined are dropped, so an absent optional uuid reaches
+ *     the function as a missing key = NULL), single quotes are doubled, and it is sent as ONE json literal:
+ *     select * from public.et_<name>('<json>','r1');fetch all in "r1";
+ *   - success: { success: true, data: [rows of r1, ...] }; failure: { success: false, error }.
+ * So et_pm_enforcement_set receives "bEnforce":true/false (it accepts a JSON boolean), et_case_rolebuilder receives
+ * a missing cRole as "" (its 'D' branch ignores the name) and a missing nRoleid / nCopyRoleid as NULL.
+ */
+
+const CASE = '33333333-3333-4333-8333-333333333333';
+const ADMIN = '11111111-1111-4111-8111-111111111111';
+const ROLE = '44444444-4444-4444-8444-444444444444';
+const COPY = '55555555-5555-4555-8555-555555555555';
 
 describe('PermissionService', () => {
   const db = { executeRef: jest.fn() };
@@ -33,5 +55,143 @@ describe('PermissionService', () => {
       msg: -1, value: 'updation failed', error: 'write failed',
     });
     expect(db.executeRef).toHaveBeenCalledWith('pm_reset_permission', body);
+  });
+
+  describe('roleBuilder (POST permission/rolebuilder)', () => {
+    it('calls et_case_rolebuilder with the request and returns its one row', async () => {
+      const body = { nCaseid: CASE, permission: 'N', cRole: 'Junior Counsel', nCopyRoleid: COPY, nMasterid: ADMIN } as never;
+      const row = { msg: 1, value: 'Created', nRoleid: ROLE, nUsers: 0 };
+      db.executeRef.mockResolvedValue({ success: true, data: [[row]] });
+
+      await expect(service.roleBuilder(body)).resolves.toEqual(row);
+      expect(db.executeRef).toHaveBeenCalledTimes(1);
+      expect(db.executeRef).toHaveBeenCalledWith('case_rolebuilder', body);
+    });
+
+    it('returns a refusal row as it came (msg -1, value, nUsers), e.g. a role of another case', async () => {
+      const refusal = { msg: -1, value: 'Role not found', nRoleid: ROLE, nUsers: null };
+      db.executeRef.mockResolvedValue({ success: true, data: [[refusal]] });
+      await expect(service.roleBuilder({ nCaseid: CASE, permission: 'D', nRoleid: ROLE } as never)).resolves.toEqual(refusal);
+
+      const hasUsers = { msg: -1, value: 'Role has users', nRoleid: ROLE, nUsers: 2 };
+      db.executeRef.mockResolvedValue({ success: true, data: [[hasUsers]] });
+      await expect(service.roleBuilder({ nCaseid: CASE, permission: 'D', nRoleid: ROLE } as never)).resolves.toEqual(hasUsers);
+    });
+
+    it('reports a database failure in the failure shape', async () => {
+      db.executeRef.mockResolvedValue({ success: false, error: 'down' });
+      await expect(service.roleBuilder({ nCaseid: CASE, permission: 'N' } as never)).resolves.toEqual({ msg: -1, value: 'Failed', error: 'down' });
+    });
+
+    it('never answers nothing: a missing row is a failure, not an empty 201', async () => {
+      db.executeRef.mockResolvedValue({ success: true, data: [[]] });
+      await expect(service.roleBuilder({ nCaseid: CASE, permission: 'N' } as never)).resolves.toEqual({ msg: -1, value: 'Failed' });
+    });
+  });
+
+  describe('getEnforcement (GET permission/enforcement)', () => {
+    it('calls et_pm_enforcement_list for the caller and returns all its rows', async () => {
+      const rows = [
+        { nPMid: 1, cModule: 'Realtime', cType: 'RT', bEnforce: false, nBlocked: 3 },
+        { nPMid: 2, cModule: 'Workspace', cType: 'WS', bEnforce: true, nBlocked: 0 },
+      ];
+      db.executeRef.mockResolvedValue({ success: true, data: [rows] });
+
+      await expect(service.getEnforcement({ nMasterid: ADMIN })).resolves.toEqual(rows);
+      expect(db.executeRef).toHaveBeenCalledWith('pm_enforcement_list', { nMasterid: ADMIN });
+    });
+
+    it('passes the function refusal through as a one-row list (the front end reads msg -1 as an error)', async () => {
+      db.executeRef.mockResolvedValue({ success: true, data: [[{ msg: -1, value: 'Not allowed' }]] });
+      await expect(service.getEnforcement({ nMasterid: ADMIN })).resolves.toEqual([{ msg: -1, value: 'Not allowed' }]);
+    });
+
+    it('reports a database failure in the failure shape', async () => {
+      db.executeRef.mockResolvedValue({ success: false, error: 'down' });
+      await expect(service.getEnforcement({ nMasterid: ADMIN })).resolves.toEqual({ msg: -1, value: 'Failed', error: 'down' });
+    });
+  });
+
+  describe('setEnforcement (POST permission/enforcement)', () => {
+    it('forwards nPMid, the boolean bEnforce and the nMasterid it received, unchanged', async () => {
+      db.executeRef.mockResolvedValue({ success: true, data: [[{ msg: 1, value: 'Updated' }]] });
+
+      await expect(service.setEnforcement({ nPMid: 3, bEnforce: false, nMasterid: ADMIN })).resolves.toEqual({ msg: 1, value: 'Updated' });
+      expect(db.executeRef).toHaveBeenCalledWith('pm_enforcement_set', { nPMid: 3, bEnforce: false, nMasterid: ADMIN });
+      const sent = db.executeRef.mock.calls[0][1];
+      expect(sent.bEnforce).toBe(false);
+      expect(sent.nMasterid).toBe(ADMIN);
+    });
+
+    it('returns a refusal row as it came', async () => {
+      db.executeRef.mockResolvedValue({ success: true, data: [[{ msg: -1, value: 'Not allowed' }]] });
+      await expect(service.setEnforcement({ nPMid: 3, bEnforce: true, nMasterid: ADMIN })).resolves.toEqual({ msg: -1, value: 'Not allowed' });
+    });
+
+    it('reports a database failure in the failure shape', async () => {
+      db.executeRef.mockResolvedValue({ success: false, error: 'down' });
+      await expect(service.setEnforcement({ nPMid: 3, bEnforce: true, nMasterid: ADMIN })).resolves.toEqual({ msg: -1, value: 'Failed', error: 'down' });
+    });
+
+    it('never answers nothing: a missing row is a failure', async () => {
+      db.executeRef.mockResolvedValue({ success: true, data: [[]] });
+      await expect(service.setEnforcement({ nPMid: 3, bEnforce: true, nMasterid: ADMIN })).resolves.toEqual({ msg: -1, value: 'Failed' });
+    });
+  });
+
+  describe('getRoleModules (GET permission/rolemodules)', () => {
+    it('returns the module list of a role', async () => {
+      const rows = [{ nPMid: 1, cModule: 'Realtime', bValue: true }, { nPMid: 2, cModule: 'Workspace', bValue: false }];
+      db.executeRef.mockResolvedValue({ success: true, data: [rows] });
+      await expect(service.getRoleModules({ nCaseid: CASE, nRoleid: ROLE, nMasterid: ADMIN })).resolves.toEqual(rows);
+      expect(db.executeRef).toHaveBeenCalledWith('pm_role_modules', { nCaseid: CASE, nRoleid: ROLE, nMasterid: ADMIN });
+    });
+
+    it('maps the function refusal (a role not valid in the case) to the failure shape, not a module list', async () => {
+      db.executeRef.mockResolvedValue({ success: true, data: [[{ msg: -1, value: 'Role not found' }]] });
+      await expect(service.getRoleModules({ nCaseid: CASE, nRoleid: ROLE, nMasterid: ADMIN })).resolves.toEqual({
+        msg: -1, value: 'Failed to fetch', error: 'Role not found',
+      });
+    });
+
+    it('still reports a database failure as before', async () => {
+      db.executeRef.mockResolvedValue({ success: false, error: 'down' });
+      await expect(service.getRoleModules({ nCaseid: CASE, nRoleid: ROLE })).resolves.toEqual({ msg: -1, value: 'Failed to fetch', error: 'down' });
+    });
+  });
+
+  describe('getUserpermissionList (GET permission/permissionlist)', () => {
+    it('returns the row untouched, jEnforced included (super admin row: jPermission null)', async () => {
+      const row = { msg: 1, jPermission: null, jEnforced: ['RT', 'WS'] };
+      db.executeRef.mockResolvedValue({ success: true, data: [[row]] });
+      const res = await service.getUserpermissionList({ nCaseid: CASE, nMasterid: ADMIN });
+      expect(res).toBe(row);
+      expect(res).toEqual({ msg: 1, jPermission: null, jEnforced: ['RT', 'WS'] });
+    });
+  });
+});
+
+describe('executeRef request text for the new functions (real QueryBuilderService)', () => {
+  const builder = new QueryBuilderService();
+  beforeAll(() => jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined));
+  afterAll(() => jest.restoreAllMocks());
+  const jsonOf = (sql: string) => JSON.parse(sql.slice(sql.indexOf("('") + 2, sql.indexOf("',")).replace(/''/g, "'"));
+
+  it('sends bEnforce false as a JSON boolean false and nPMid as a number', () => {
+    const sql = builder.buildQuery({ nPMid: 3, bEnforce: false, nMasterid: ADMIN }, 'pm_enforcement_set', 1);
+    expect(sql.startsWith('select * from public.et_pm_enforcement_set (')).toBe(true);
+    expect(jsonOf(sql)).toEqual({ nPMid: 3, bEnforce: false, nMasterid: ADMIN });
+  });
+
+  it('sends a rolebuilder remove with an empty cRole and no nCopyRoleid', () => {
+    const sql = builder.buildQuery({ nCaseid: CASE, permission: 'D', nRoleid: ROLE, cRole: undefined, nCopyRoleid: undefined, nMasterid: ADMIN }, 'case_rolebuilder', 1);
+    expect(sql.startsWith('select * from public.et_case_rolebuilder (')).toBe(true);
+    expect(jsonOf(sql)).toEqual({ nCaseid: CASE, permission: 'D', nRoleid: ROLE, cRole: '', nMasterid: ADMIN });
+  });
+
+  it("doubles a quote in a role name so it stays inside the one json literal", () => {
+    const sql = builder.buildQuery({ nCaseid: CASE, permission: 'N', cRole: "Counsel's clerk", nCopyRoleid: COPY }, 'case_rolebuilder', 1);
+    expect(sql).toContain(`"cRole":"Counsel''s clerk"`);
+    expect(jsonOf(sql).cRole).toBe("Counsel's clerk");
   });
 });

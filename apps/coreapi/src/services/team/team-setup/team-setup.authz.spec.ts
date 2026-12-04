@@ -1,8 +1,8 @@
-import { ForbiddenException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, ValidationPipe } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { TeamSetupService } from './team-setup.service';
-import { UserBuilderReq, UserDeleteReq } from 'apps/coreapi/src/interfaces/team-setup.interface';
+import { UserBuilderReq, UserDeleteReq, teamSetup } from 'apps/coreapi/src/interfaces/team-setup.interface';
 
 const CASE = '11111111-1111-4111-8111-111111111111';
 const OTHER_CASE = '22222222-2222-4222-8222-222222222222';
@@ -224,6 +224,40 @@ describe('TeamSetupService userbuilder / userdelete authorization', () => {
         it("userdelete accepts only 'D'", async () => {
             expect(await errorsFor(UserDeleteReq, { nUserid: MEMBER, permission: 'D' })).toEqual([]);
             expect(await errorsFor(UserDeleteReq, { nUserid: MEMBER, permission: 'E' })).toContain('permission');
+        });
+
+        describe('assignteam jUsers item role (r)', () => {
+            // The options of the global pipe in main.ts: an unknown key, or a bad value, is a 400 before the database.
+            const pipe = new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true });
+            const check = (jUsers: unknown[]) => pipe.transform({ nCaseid: CASE, jUsers }, { type: 'body', metatype: teamSetup });
+
+            it('accepts an item with a role and an item without one, and keeps r as sent', async () => {
+                const res: any = await check([{ u: MEMBER, t: TEAM, r: OTHER_ROLE }, { u: OUTSIDER, t: TEAM }]);
+                expect(res.jUsers).toEqual([{ u: MEMBER, t: TEAM, r: OTHER_ROLE }, { u: OUTSIDER, t: TEAM }]);
+                expect(res.jUsers[1]).not.toHaveProperty('r');
+            });
+
+            it('accepts r null as "no role" (the function reads a null r as absent)', async () => {
+                const res: any = await check([{ u: MEMBER, t: TEAM, r: null }]);
+                expect(res.jUsers[0].r).toBeNull();
+            });
+
+            it.each([
+                ['text', 'not-a-uuid'],
+                ['an empty string', ''],
+                ["'0'", '0'],
+                ["'null'", 'null'],
+                ['a number', 7],
+                ['an object', { id: OTHER_ROLE }],
+            ])('rejects r that is %s with a 400 instead of dropping it', async (_label, r) => {
+                const err = await check([{ u: MEMBER, t: TEAM, r }]).then(() => null, (e) => e);
+                expect(err).toBeInstanceOf(BadRequestException);
+                expect(err.getStatus()).toBe(400);
+            });
+
+            it('still rejects an unknown key in an item', async () => {
+                await expect(check([{ u: MEMBER, t: TEAM, role: OTHER_ROLE }])).rejects.toBeInstanceOf(BadRequestException);
+            });
         });
     });
 });

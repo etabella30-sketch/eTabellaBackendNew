@@ -1,6 +1,6 @@
 import { ApiProperty } from "@nestjs/swagger";
 import { Type } from "class-transformer";
-import { ArrayMaxSize, ArrayUnique, IsArray, IsBoolean, IsEmail, IsIn, IsInt, IsNotEmpty, IsNumber, IsOptional, IsString, Matches, Min, Validate, ValidateNested, ValidatorConstraint, ValidatorConstraintInterface, isString } from "class-validator";
+import { ArrayMaxSize, ArrayUnique, IsArray, IsBoolean, IsEmail, IsIn, IsInt, IsNotEmpty, IsNumber, IsOptional, IsString, IsUUID, Matches, Min, Validate, ValidateNested, ValidatorConstraint, ValidatorConstraintInterface, isString } from "class-validator";
 import { IsItUUID } from "@app/global/decorator/is-uuid-nullable.decorator";
 
 
@@ -155,6 +155,14 @@ class UserDetail {
   @ApiProperty({ example: 0, description: 'Team ID', required: true })
   @IsItUUID()
   t: string;
+
+  /** Case roles (2026-12-04): the role of a member new to the case (et_admin_case_teamsetup ignores it for a member
+   *  already in the case; absent = Witness on a witness team, else Default User, as before).
+   *  IsUUID, not IsItUUID: a malformed value ('', '0', 'null', text) is a 400, never silently dropped. */
+  @ApiProperty({ description: 'Role ID in this case', required: false })
+  @IsOptional()
+  @IsUUID()
+  r?: string;
 }
 
 export class teamSetup {

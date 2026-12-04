@@ -1,7 +1,7 @@
 import { DbService } from '@app/global/db/pg/db.service';
 import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
 import { Injectable } from '@nestjs/common';
-import { roleModuleReq, roleModuleRes, roleModuleResetReq, roleModuleUpdateReq, roleModuleUpdateRes, rolePermissionReq, roleStatusReq, roleStatusRes, userModuleReq, userPermissionListReq, userPermissionReq, userQuotaReq, userQuotaRes, userStatusReq, userStatusRes } from 'apps/coreapi/src/interfaces/permissions.interface';
+import { enforcementListReq, enforcementRow, enforcementSetReq, enforcementSetRes, roleBuilderReq, roleBuilderRes, roleModuleReq, roleModuleRes, roleModuleResetReq, roleModuleUpdateReq, roleModuleUpdateRes, rolePermissionReq, roleStatusReq, roleStatusRes, userModuleReq, userPermissionListReq, userPermissionReq, userQuotaReq, userQuotaRes, userStatusReq, userStatusRes } from 'apps/coreapi/src/interfaces/permissions.interface';
 
 @Injectable()
 export class PermissionService {
@@ -41,6 +41,12 @@ export class PermissionService {
     async getRoleModules(query: roleModuleReq): Promise<roleModuleRes> {
         let res = await this.db.executeRef('pm_role_modules', query);
         if (res.success) {
+            // et_pm_role_modules refuses a role that is not valid in the case (e.g. a custom role of another case) with
+            // one row { msg -1, value 'Role not found' }: that is an error, not a one-module list.
+            const first = res.data?.[0]?.[0];
+            if (first && Number(first.msg) < 0) {
+                return { msg: -1, value: 'Failed to fetch', error: first.value };
+            }
             return res.data[0];
         } else {
             return { msg: -1, value: 'Failed to fetch', error: res.error }
@@ -130,5 +136,32 @@ export class PermissionService {
             return { msg: -1, value: 'Failed to fetch', error: res.error }
         }
     }
-	
+
+    /** Create / rename / remove a custom role of a case (et_case_rolebuilder). A refusal row (msg -1) is returned as is. */
+    async roleBuilder(body: roleBuilderReq): Promise<roleBuilderRes> {
+        const res = await this.db.executeRef('case_rolebuilder', body);
+        if (res.success) {
+            return res.data?.[0]?.[0] ?? { msg: -1, value: 'Failed' };
+        }
+        return { msg: -1, value: 'Failed', error: res.error };
+    }
+
+    /** The release switch of every permission (et_pm_enforcement_list; the function itself refuses a non super admin). */
+    async getEnforcement(query: enforcementListReq): Promise<enforcementRow[] | enforcementSetRes> {
+        const res = await this.db.executeRef('pm_enforcement_list', query);
+        if (res.success) {
+            return res.data[0];
+        }
+        return { msg: -1, value: 'Failed', error: res.error };
+    }
+
+    /** Turns one permission's release switch on or off (et_pm_enforcement_set; super admin checked in SQL on nMasterid). */
+    async setEnforcement(body: enforcementSetReq): Promise<enforcementSetRes> {
+        const res = await this.db.executeRef('pm_enforcement_set', body);
+        if (res.success) {
+            return res.data?.[0]?.[0] ?? { msg: -1, value: 'Failed' };
+        }
+        return { msg: -1, value: 'Failed', error: res.error };
+    }
+
 }
