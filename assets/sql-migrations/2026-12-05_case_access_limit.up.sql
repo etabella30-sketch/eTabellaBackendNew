@@ -1,5 +1,9 @@
 -- 2026-12-05_case_access_limit.up.sql
 --
+-- !! RELEASE ORDER: apply this migration BEFORE deploying any back-end app built from this branch. coreapi's activity
+-- !! feed and notifications queries call public.et_case_access_ended(); without it they fail. The migration is additive
+-- !! and safe to apply ahead of the code.
+--
 -- Why
 -- ---
 -- Owner, 2026-12-04 (spec docs/superpowers/specs/2026-12-04-case-access-limit-design.md): an administrator must be able
@@ -33,7 +37,8 @@
 --                                at least one case; 'disabled' = "cStatus" not exactly 'A' (NULL included, the rule
 --                                et_pm_enforcement_list uses). Anyone else: { msg -1, value 'Not allowed' }.
 --       et_case_accesslimit_list in nMasterid, nCaseid. One row { msg 1, jRows }, jRows[] = { nUserid, dAccessEnd,
---                                bEnded }, one entry per member of the case (distinct nUserid); dAccessEnd is NULL when any
+--                                bEnded, bAdmin (the member is a super admin: UserMaster.isAdmin IS TRUE, false with no
+--                                UserMaster row) }, one entry per member of the case (distinct nUserid); dAccessEnd is NULL when any
 --                                of the person's rows has no end, else the latest end (so bEnded = date passed). Caller
 --                                not a super admin and not a case admin of the case whose own access has not ended:
 --                                { msg -1, value 'Not allowed' }.
@@ -163,7 +168,9 @@ BEGIN
   OPEN ref FOR
     SELECT 1 AS msg,
            COALESCE((SELECT jsonb_agg(jsonb_build_object('nUserid', m."nUserid", 'dAccessEnd', m.d,
-                                                         'bEnded', public.et_case_access_ended(m."nUserid", v_case))
+                                                         'bEnded', public.et_case_access_ended(m."nUserid", v_case),
+                                                         'bAdmin', COALESCE((SELECT um."isAdmin" IS TRUE FROM public."UserMaster" um
+                                                                              WHERE um."nUserid" = m."nUserid" LIMIT 1), false))
                                       ORDER BY m."nUserid")
                        FROM (SELECT t."nUserid",
                                     CASE WHEN bool_or(t."dAccessEnd" IS NULL) THEN NULL ELSE max(t."dAccessEnd") END AS d

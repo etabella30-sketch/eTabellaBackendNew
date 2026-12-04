@@ -26,7 +26,15 @@ describe('user-dashboard/endedcases', () => {
 
   it('the service answers msg -1 on a database failure', async () => {
     const service = new UserDashboardService({ executeRef: jest.fn().mockResolvedValue({ success: false, error: 'x' }) } as any);
-    await expect(service.getEndedCases({ nMasterid: ID } as any)).resolves.toMatchObject({ msg: -1 });
+    const out = await service.getEndedCases({ nMasterid: ID } as any);
+    expect(out).toEqual({ msg: -1, value: 'Could not read the ended cases' });
+  });
+
+  it('the service answers msg -1 on an empty or missing cursor', async () => {
+    for (const data of [[], [[]], undefined]) {
+      const service = new UserDashboardService({ executeRef: jest.fn().mockResolvedValue({ success: true, data }) } as any);
+      await expect(service.getEndedCases({ nMasterid: ID } as any)).resolves.toMatchObject({ msg: -1 });
+    }
   });
 
   it('the query DTO takes only nMasterid', async () => {
@@ -41,12 +49,15 @@ describe('feeds skip a case where access has ended', () => {
 
   it('the activity feed adds the clause once, beside its one membership test', () => {
     expect(membershipTests(ACTIVITY_FEED)).toBe(1);
+    expect(ACTIVITY_FEED.split('et_case_access_ended(')).toHaveLength(2);
     expect(ACTIVITY_FEED.split(`AND NOT public.et_case_access_ended(t."nUserid", t."nCaseid")`)).toHaveLength(2);
   });
 
   it('the notifications query adds the clause beside each of its two membership tests', () => {
     expect(membershipTests(VISIBLE_NOTIFICATIONS)).toBe(2);
-    expect(VISIBLE_NOTIFICATIONS).toContain(`AND NOT public.et_case_access_ended(t."nUserid", t."nCaseid")`);
-    expect(VISIBLE_NOTIFICATIONS).toContain(`AND NOT public.et_case_access_ended(tr."nUserid", tr."nCaseid")`);
+    const count = (s: string) => VISIBLE_NOTIFICATIONS.split(s).length - 1;
+    expect(count(`AND NOT public.et_case_access_ended(t."nUserid", t."nCaseid")`)).toBe(1);
+    expect(count(`AND NOT public.et_case_access_ended(tr."nUserid", tr."nCaseid")`)).toBe(1);
+    expect(count('et_case_access_ended(')).toBe(2);
   });
 });

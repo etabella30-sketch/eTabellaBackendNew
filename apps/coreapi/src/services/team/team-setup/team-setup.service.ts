@@ -186,16 +186,16 @@ export class TeamSetupService {
 
     async getAccessLimits(query: AccessLimitListReq): Promise<any> {
         const res = await this.db.executeRef('case_accesslimit_list', query);
-        if (res.success) return res.data[0][0];
-        return { msg: -1, value: 'Could not read the access limits', error: res.error };
+        if (res.success && res.data?.[0]?.[0]) return res.data[0][0];
+        return { msg: -1, value: 'Could not read the access limits' };
     }
 
     /** Sets or clears one person's access end in a case; the gate's cached verdict for them is dropped at once on success. */
     async setAccessLimit(body: AccessLimitSetReq): Promise<any> {
         const res = await this.db.executeRef('case_accesslimit_set', body);
-        if (!res.success) return { msg: -1, value: 'Could not save the access limit', error: res.error };
-        const row = res.data[0][0];
-        if (Number(row?.msg) === 1) this.gate.forget(body.nUserid, body.nCaseid);
+        const row = res.success ? res.data?.[0]?.[0] : undefined;
+        if (!row) return { msg: -1, value: 'Could not save the access limit' };
+        if (Number(row.msg) === 1) this.gate.forget(body.nUserid, body.nCaseid);
         return row;
     }
 

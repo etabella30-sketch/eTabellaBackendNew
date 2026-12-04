@@ -63,11 +63,7 @@ export class UserDashboardService {
     /** The cases where the caller's access has ended (the notice page lists them). */
     async getEndedCases(query: endedCasesReq): Promise<any> {
         const res = await this.db.executeRef('user_endedcases', query);
-        if (res.success) {
-            return res.data[0][0];
-        } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
-        }
+        return res.success && res.data?.[0]?.[0] ? res.data[0][0] : { msg: -1, value: 'Could not read the ended cases' };
     }
 
 

@@ -160,14 +160,14 @@ export class AdminUserListReq {
 
   @ApiProperty({ required: false, example: 1 })
   @IsOptional()
-  @Transform(({ value }) => (value === undefined ? value : Number(value)), { toClassOnly: true })
+  @Transform(({ value }) => (value === undefined || value === '' ? undefined : Number(value)), { toClassOnly: true })
   @IsInt()
   @Min(1)
   pageNumber?: number;
 
   @ApiProperty({ required: false, example: 50, description: 'At most 100' })
   @IsOptional()
-  @Transform(({ value }) => (value === undefined ? value : Number(value)), { toClassOnly: true })
+  @Transform(({ value }) => (value === undefined || value === '' ? undefined : Number(value)), { toClassOnly: true })
   @IsInt()
   @Min(1)
   @Max(100)

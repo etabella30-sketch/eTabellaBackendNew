@@ -355,7 +355,7 @@ BEGIN
   PERFORM pg_temp.check('L1 case admin gets msg 1 and one entry per member of c1 (u1 u2 u3 u4 u6 u10 = 6; u3 has two rows, one entry)',
     jsonb_array_length(r) = 1 AND r->0->>'msg' = '1' AND jsonb_array_length(rows) = 6
     AND (SELECT count(DISTINCT e->>'nUserid') FROM jsonb_array_elements(rows) e) = 6
-    AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(rows) e WHERE (SELECT count(*) FROM jsonb_object_keys(e)) <> 3 OR NOT (e ?& ARRAY['nUserid', 'dAccessEnd', 'bEnded'])), r::text);
+    AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(rows) e WHERE (SELECT count(*) FROM jsonb_object_keys(e)) <> 4 OR NOT (e ?& ARRAY['nUserid', 'dAccessEnd', 'bEnded', 'bAdmin'])), r::text);
   PERFORM pg_temp.check('L2 bEnded: u6 and u10 ended, the rest not; dAccessEnd null for no limit',
     (SELECT string_agg(e->>'nUserid', ',' ORDER BY e->>'nUserid') FROM jsonb_array_elements(rows) e WHERE e->'bEnded' = 'true'::jsonb)
       = u6::text || ',' || u10::text
@@ -378,10 +378,17 @@ BEGIN
     VALUES (pg_temp.c(2), pg_temp.t(3), pg_temp.u(40), '40000000-0000-4000-8000-000000000001', '2020-01-01T00:00:00Z'),
            (pg_temp.c(2), pg_temp.t(3), pg_temp.u(40), '40000000-0000-4000-8000-000000000001', NULL);
   r := pg_temp.call('et_case_accesslimit_list', jsonb_build_object('nMasterid', u0, 'nCaseid', pg_temp.c(2)));
+  PERFORM pg_temp.check('L6b bAdmin false for a member with no UserMaster row',
+    (SELECT e->'bAdmin' FROM jsonb_array_elements(r->0->'jRows') e WHERE e->>'nUserid' = pg_temp.u(40)::text) = 'false'::jsonb, r::text);
   PERFORM pg_temp.check('L6 past + open row: one entry, not ended, no date',
     (SELECT count(*) FROM jsonb_array_elements(r->0->'jRows') e WHERE e->>'nUserid' = pg_temp.u(40)::text) = 1
     AND (SELECT e->'bEnded' FROM jsonb_array_elements(r->0->'jRows') e WHERE e->>'nUserid' = pg_temp.u(40)::text) = 'false'::jsonb
     AND (SELECT e->'dAccessEnd' FROM jsonb_array_elements(r->0->'jRows') e WHERE e->>'nUserid' = pg_temp.u(40)::text) = 'null'::jsonb, r::text);
+  -- u4 is a super admin and a member of c1 (every other member of c1 is ordinary)
+  r := pg_temp.call('et_case_accesslimit_list', jsonb_build_object('nMasterid', u0, 'nCaseid', c1));
+  PERFORM pg_temp.check('L7 a super admin member has bAdmin true, every other member false',
+    (SELECT count(*) FROM jsonb_array_elements(r->0->'jRows') e WHERE e->'bAdmin' = 'true'::jsonb) = 1
+    AND (SELECT e->'bAdmin' FROM jsonb_array_elements(r->0->'jRows') e WHERE e->>'nUserid' = pg_temp.u(4)::text) = 'true'::jsonb, r::text);
 END $l$;
 -- u40 (L6) has no UserMaster row; the list does not need one.
 

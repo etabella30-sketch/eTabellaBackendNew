@@ -76,11 +76,7 @@ export class AdminDashboardService {
     /** Everyone with their cases and access ends (the SP re-checks that the caller is a super admin). */
     async getUsers(query: AdminUserListReq): Promise<any> {
         const res = await this.db.executeRef('admin_userlist', query);
-        if (res.success) {
-            return res.data[0][0];
-        } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
-        }
+        return res.success && res.data?.[0]?.[0] ? res.data[0][0] : { msg: -1, value: 'Could not read the people list' };
     }
 
     private refuseNonAdmin(row: RtSimSourceRes | undefined): RtSimSourceRes | undefined {

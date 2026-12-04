@@ -65,7 +65,6 @@ export class TeamSetupController {
     }
 
     @Post('accesslimit')
-    @UseInterceptors(LogInterceptor)
     async setAccessLimit(@Body() body: AccessLimitSetReq): Promise<any> {
         return this.teamService.setAccessLimit(body);
     }

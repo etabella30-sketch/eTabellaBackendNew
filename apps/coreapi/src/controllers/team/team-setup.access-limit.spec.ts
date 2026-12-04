@@ -48,7 +48,15 @@ describe('team-setup access limits', () => {
 
     it('getAccessLimits answers msg -1 on a database failure', async () => {
       const { service } = make(jest.fn().mockResolvedValue({ success: false, error: 'x' }));
-      await expect(service.getAccessLimits({} as any)).resolves.toMatchObject({ msg: -1 });
+      const out = await service.getAccessLimits({} as any);
+      expect(out).toEqual({ msg: -1, value: 'Could not read the access limits' });
+    });
+
+    it('getAccessLimits answers msg -1 on an empty or missing cursor', async () => {
+      for (const data of [[], [[]], undefined]) {
+        const { service } = make(jest.fn().mockResolvedValue({ success: true, data }));
+        await expect(service.getAccessLimits({} as any)).resolves.toMatchObject({ msg: -1 });
+      }
     });
 
     it('setAccessLimit calls accesslimit_set and forgets the cached verdict only when msg is 1', async () => {
@@ -66,8 +74,28 @@ describe('team-setup access limits', () => {
 
     it('setAccessLimit does not forget when the database call fails', async () => {
       const failed = make(jest.fn().mockResolvedValue({ success: false, error: 'x' }));
-      await expect(failed.service.setAccessLimit({ nCaseid: CASE, nUserid: USER } as any)).resolves.toMatchObject({ msg: -1 });
+      const out = await failed.service.setAccessLimit({ nCaseid: CASE, nUserid: USER } as any);
+      expect(out).toEqual({ msg: -1, value: 'Could not save the access limit' });
+      expect(JSON.stringify(out)).not.toContain('"x"');
       expect(failed.gate.forget).not.toHaveBeenCalled();
+    });
+
+    it('setAccessLimit answers msg -1 and does not forget on an empty or missing cursor', async () => {
+      for (const data of [[], [[]], undefined]) {
+        const empty = make(jest.fn().mockResolvedValue({ success: true, data }));
+        await expect(empty.service.setAccessLimit({ nCaseid: CASE, nUserid: USER } as any)).resolves.toMatchObject({ msg: -1 });
+        expect(empty.gate.forget).not.toHaveBeenCalled();
+      }
+    });
+
+    it('setAccessLimit forgets when msg arrives as the string "1"', async () => {
+      const ok = make(jest.fn().mockResolvedValue({ success: true, data: [[{ msg: '1' }]] }));
+      await ok.service.setAccessLimit({ nCaseid: CASE, nUserid: USER } as any);
+      expect(ok.gate.forget).toHaveBeenCalledWith(USER, CASE);
+    });
+
+    it('the POST route has no LogInterceptor', () => {
+      expect(Reflect.getMetadata('__interceptors__', TeamSetupController.prototype.setAccessLimit)).toBeUndefined();
     });
   });
 
@@ -106,6 +134,23 @@ describe('team-setup access limits', () => {
       ['an offset without a colon', '2027-01-14T23:59:59+0530'],
     ])('rejects dAccessEnd as %s', async (_label, v) => {
       expect(await set({ ...base, dAccessEnd: v })).not.toHaveLength(0);
+    });
+
+    it.each([
+      ['an array', ['2027-01-14T23:59:59Z']],
+      ['an object', { a: 1 }],
+      ['a lower-case z', '2027-01-14T23:59:59z'],
+      ['a leading space', ' 2027-01-14T23:59:59Z'],
+      ['a trailing space', '2027-01-14T23:59:59Z '],
+      ['a trailing newline', '2027-01-14T23:59:59Z\n'],
+      ['boolean true', true],
+    ])('rejects dAccessEnd as %s', async (_l, v) => {
+      expect(await set({ ...base, dAccessEnd: v })).not.toHaveLength(0);
+    });
+
+    it.each(['abc', '', '123', '44444444-4444-4444-8444-44444444444'])('rejects nCaseid / nUserid %p', async (v) => {
+      expect(await set({ ...base, nCaseid: v, dAccessEnd: null })).not.toHaveLength(0);
+      expect(await set({ ...base, nUserid: v, dAccessEnd: null })).not.toHaveLength(0);
     });
 
     it('rejects a missing dAccessEnd key', async () => {

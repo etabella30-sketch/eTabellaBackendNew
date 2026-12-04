@@ -27,7 +27,16 @@ describe('admin-dashboard/users (access limit)', () => {
   it('the service answers msg -1 when the database call fails', async () => {
     const executeRef = jest.fn().mockResolvedValue({ success: false, error: 'boom' });
     const service = new AdminDashboardService({ executeRef } as any);
-    await expect(service.getUsers({ nMasterid: ID } as any)).resolves.toMatchObject({ msg: -1 });
+    const out = await service.getUsers({ nMasterid: ID } as any);
+    expect(out).toEqual({ msg: -1, value: 'Could not read the people list' });
+    expect(JSON.stringify(out)).not.toContain('boom');
+  });
+
+  it('the service answers msg -1 on an empty or missing cursor', async () => {
+    for (const data of [[], [[]], undefined]) {
+      const service = new AdminDashboardService({ executeRef: jest.fn().mockResolvedValue({ success: true, data }) } as any);
+      await expect(service.getUsers({ nMasterid: ID } as any)).resolves.toMatchObject({ msg: -1 });
+    }
   });
 
   describe('AdminUserListReq validation (global pipe options)', () => {
@@ -43,6 +52,15 @@ describe('admin-dashboard/users (access limit)', () => {
       const dto = plainToInstance(AdminUserListReq, { pageNumber: '2', pageSize: '50', nMasterid: ID });
       expect(dto.pageNumber).toBe(2);
       expect(dto.pageSize).toBe(50);
+    });
+
+    it('treats an empty or absent pageNumber / pageSize as the default, still rejects 0, negatives, fractions and words', async () => {
+      expect(await check({ pageNumber: '', pageSize: '', nMasterid: ID })).toHaveLength(0);
+      expect(plainToInstance(AdminUserListReq, { pageNumber: '', pageSize: '' }).pageNumber).toBeUndefined();
+      for (const bad of ['0', '-1', '1.5', 'abc', ' ']) {
+        expect(await check({ pageNumber: bad, nMasterid: ID })).not.toHaveLength(0);
+        expect(await check({ pageSize: bad, nMasterid: ID })).not.toHaveLength(0);
+      }
     });
 
     it('rejects an unknown filter, a bad page size and unknown keys', async () => {
