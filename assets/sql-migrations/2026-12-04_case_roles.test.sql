@@ -213,6 +213,10 @@ CREATE FUNCTION pg_temp.rp(p_case uuid, p_role uuid) RETURNS int[] LANGUAGE sql 
 CREATE FUNCTION pg_temp.up(p_case uuid, p_user uuid) RETURNS int[] LANGUAGE sql AS $$
   SELECT COALESCE(array_agg(DISTINCT x."nPMid" ORDER BY x."nPMid"), '{}') FROM public."UserPermission" x
    WHERE x."nCaseid" = p_case AND x."nUserid" = p_user $$;
+-- UserPermission of a user in a case, every row (a duplicate shows).
+CREATE FUNCTION pg_temp.up_all(p_case uuid, p_user uuid) RETURNS int[] LANGUAGE sql AS $$
+  SELECT COALESCE(array_agg(x."nPMid" ORDER BY x."nPMid"), '{}') FROM public."UserPermission" x
+   WHERE x."nCaseid" = p_case AND x."nUserid" = p_user $$;
 -- Every row the functions may write, as one hash.
 CREATE FUNCTION pg_temp.snap() RETURNS text LANGUAGE sql AS $$
   SELECT md5(
@@ -237,6 +241,7 @@ DECLARE
   witness_set int[] := ARRAY[1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15];
   defaults text[];
   a1 jsonb; a3 jsonb; r jsonb; rows jsonb; out jsonb; x jsonb; before text; ids text[]; expected text[]; keep int[]; keep2 int[];
+  bad text; wp_now int[]; rp_wp int[]; rp_du int[];
   jc uuid; c3jc uuid; c3pl uuid; c3long uuid; jc2 uuid; sc uuid; op uuid; opc uuid; jcn uuid; wp uuid;
 BEGIN
   defaults := ARRAY[ca, du, wi, ew, pr]::text[];
@@ -378,6 +383,37 @@ BEGIN
   END IF;
   RAISE NOTICE 'PASS R05b a custom role''s rows do not make an unseeded case look seeded';
 
+  -- R01b et_rolelist without nCaseid, now that custom roles exist in several cases (c1, c2, c3): still exactly the five
+  --      defaults, for a member of c1, a member of c2, a super admin, a non-member and no caller
+  IF (SELECT count(DISTINCT cr."nCaseid") FROM public."CaseRole" cr JOIN public."RoleMaster" m ON m."nRoleid" = cr."nRoleid"
+       WHERE m."cRStatus" = 'A') < 2 THEN
+    RAISE EXCEPTION 'FAIL R01b setup: active custom roles exist in fewer than two cases';
+  END IF;
+  FOR x IN SELECT v FROM (VALUES (jsonb_build_object('nMasterid', u2)), (jsonb_build_object('nMasterid', u7)),
+                                 (jsonb_build_object('nMasterid', u4)), (jsonb_build_object('nMasterid', u3)), ('{}'::jsonb)) t(v) LOOP
+    IF pg_temp.ids(pg_temp.rolelist(x)) IS DISTINCT FROM defaults THEN
+      RAISE EXCEPTION 'FAIL R01b % -> %', x, pg_temp.ids(pg_temp.rolelist(x));
+    END IF;
+  END LOOP;
+  RAISE NOTICE 'PASS R01b et_rolelist without nCaseid, with custom roles in % cases: the 5 defaults only (members, super admin, non-member, no caller)',
+    (SELECT count(DISTINCT "nCaseid") FROM public."CaseRole");
+
+  -- R01c et_rolelist with an nCaseid that is not a uuid (a legacy caller's "undefined", "", "22" or 22) treats it as
+  --      absent: the five defaults, no error, for a member of c1 and for a super admin
+  bad := NULL;
+  FOR x IN SELECT jsonb_build_object('nMasterid', m, 'nCaseid', v)
+             FROM unnest(ARRAY[u2, u4]) m
+            CROSS JOIN (VALUES ('"undefined"'::jsonb), ('""'::jsonb), ('"22"'::jsonb), ('22'::jsonb)) t(v) LOOP
+    BEGIN
+      ids := pg_temp.ids(pg_temp.rolelist(x));
+      IF ids IS DISTINCT FROM defaults THEN bad := concat_ws('; ', bad, format('%s -> %s', x, ids)); END IF;
+    EXCEPTION WHEN OTHERS THEN
+      bad := concat_ws('; ', bad, format('%s -> ERROR %s', x, SQLERRM));
+    END;
+  END LOOP;
+  IF bad IS NOT NULL THEN RAISE EXCEPTION 'FAIL R01c %', bad; END IF;
+  RAISE NOTICE 'PASS R01c et_rolelist with nCaseid "undefined" / "" / "22" / 22: the 5 defaults, no error';
+
   -- R06 copy from a custom role: base = the source's base; denials = the source's current denials in the case
   DELETE FROM public."RolePermission" WHERE "nCaseid" = c1 AND "nRoleid" = jc AND "nPMid" = 8;      -- UM allowed
   INSERT INTO public."RolePermission" ("nCaseid", "nPMid", "nRoleid", "dModifydt") VALUES (c1, 10, jc, now());  -- ED denied
@@ -405,6 +441,22 @@ BEGIN
   opc := pg_temp.ok('R07 copy', a1 || jsonb_build_object('permission', 'N', 'cRole', 'Open Copy', 'nCopyRoleid', op), 'Created');
   IF pg_temp.rp(c1, opc) IS DISTINCT FROM '{}'::int[] OR public.et_role_base(opc) IS DISTINCT FROM du THEN RAISE EXCEPTION 'FAIL R07 copy'; END IF;
   RAISE NOTICE 'PASS R07 all denials removed: et_role_denials returns 0 rows; its copy has none either';
+
+  -- R04b order with several custom roles in one case: the five defaults by nSrno, then c1's active custom roles by
+  --      cRole: Junior Counsel, Lead Counsel, Open Copy, Open Role (Open Role was created before Open Copy). The names
+  --      sort the same way in every collation (capitalised, different first letters or second words).
+  expected := defaults || ARRAY[jc, sc, opc, op]::text[];
+  IF (SELECT array_agg(m."cRole" ORDER BY o) FROM unnest(ARRAY[jc, sc, opc, op]) WITH ORDINALITY u(id, o)
+        JOIN public."RoleMaster" m ON m."nRoleid" = u.id) IS DISTINCT FROM ARRAY['Junior Counsel', 'Lead Counsel', 'Open Copy', 'Open Role']::varchar[] THEN
+    RAISE EXCEPTION 'FAIL R04b setup: c1 custom role names are not the expected ones';
+  END IF;
+  FOR x IN SELECT v FROM (VALUES (jsonb_build_object('nMasterid', u2, 'nCaseid', c1)), (jsonb_build_object('nMasterid', u4, 'nCaseid', c1))) t(v) LOOP
+    ids := pg_temp.ids(pg_temp.rolelist(x));
+    IF ids IS DISTINCT FROM expected THEN RAISE EXCEPTION 'FAIL R04b et_rolelist % -> % expected %', x, ids, expected; END IF;
+  END LOOP;
+  ids := pg_temp.ids(pg_temp.rolepermission(a1)->'ref1');
+  IF ids IS DISTINCT FROM expected THEN RAISE EXCEPTION 'FAIL R04b et_pm_rolepermission -> % expected %', ids, expected; END IF;
+  RAISE NOTICE 'PASS R04b et_rolelist (member, super admin) and et_pm_rolepermission list c1 in order: 5 defaults by nSrno, then Junior Counsel, Lead Counsel, Open Copy, Open Role';
 
   -- R08 remove: refused while a TeamRelation row of the case holds the role (any status); then a status change only
   UPDATE public."TeamRelation" SET "nRoleid" = jc WHERE "nCaseid" = c1 AND "nUserid" = u5;
@@ -458,11 +510,80 @@ BEGIN
   -- R09b reset of a default role is unchanged: its base is itself (c3 Default User loses its extra ED denial)
   r := pg_temp.reset(jsonb_build_object('nMasterid', u4, 'nCaseid', c3, 'nRoleid', du, 'nUserid', NULL));
   IF pg_temp.rp(c3, du) IS DISTINCT FROM ARRAY[5, 8, 15] THEN RAISE EXCEPTION 'FAIL R09b %', pg_temp.rp(c3, du); END IF;
-  -- R09c the user branch is unchanged: the user's denials come back from their role's PermissionDefault rows
+  -- R09c reset of a user: a Default User holder in seeded c1 (c1's Default User rows untouched) gets 5, 8, 15 back,
+  --      as before
   INSERT INTO public."UserPermission" ("nCaseid", "nPMid", "nUserid", "dCreateDt") VALUES (c1, 10, u2, now());
   r := pg_temp.reset(jsonb_build_object('nMasterid', u4, 'nCaseid', c1, 'nRoleid', NULL, 'nUserid', u2));
   IF pg_temp.up(c1, u2) IS DISTINCT FROM ARRAY[5, 8, 15] THEN RAISE EXCEPTION 'FAIL R09c %', pg_temp.up(c1, u2); END IF;
-  RAISE NOTICE 'PASS R09b/R09c reset of a default role and of a user behave as before';
+  RAISE NOTICE 'PASS R09b/R09c reset of a default role, and of a Default User holder in a seeded case, behave as before';
+
+  -- R09d reset of ONE USER (no nRoleid) seeds from et_role_denials of the user's role in the case:
+  --   (a) a holder of a custom role copied from Witness gets exactly that role's CURRENT c1 denials (not Witness's
+  --       defaults, and not none);
+  --   (b) a Default User holder in a seeded case whose Default User case denials were changed gets the case's version;
+  --   (c) a Default User holder in a never-seeded case (c2) gets the global defaults 5, 8, 15.
+  --   Other users, other cases and RolePermission are untouched.
+  DELETE FROM public."RolePermission" WHERE "nCaseid" = c1 AND "nRoleid" = wp AND "nPMid" = 3;               -- TS allowed
+  INSERT INTO public."RolePermission" ("nCaseid", "nPMid", "nRoleid", "dModifydt") VALUES (c1, 6, wp, now());   -- FDW denied
+  DELETE FROM public."RolePermission" WHERE "nCaseid" = c1 AND "nRoleid" = du AND "nPMid" = 8;               -- UM allowed
+  INSERT INTO public."RolePermission" ("nCaseid", "nPMid", "nRoleid", "dModifydt") VALUES (c1, 10, du, now());  -- ED denied
+  wp_now := ARRAY[1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+  IF pg_temp.denials(c1, wp) IS DISTINCT FROM wp_now OR pg_temp.denials(c1, du) IS DISTINCT FROM ARRAY[5, 10, 15]
+     OR pg_temp.denials(c2, du) IS DISTINCT FROM ARRAY[5, 8, 15]
+     OR (SELECT "nRoleid" FROM public."TeamRelation" WHERE "nCaseid" = c1 AND "nUserid" = u6) IS DISTINCT FROM wp
+     OR (SELECT "nRoleid" FROM public."TeamRelation" WHERE "nCaseid" = c1 AND "nUserid" = u5) IS DISTINCT FROM du
+     OR (SELECT "nRoleid" FROM public."TeamRelation" WHERE "nCaseid" = c2 AND "nUserid" = u7) IS DISTINCT FROM du THEN
+    RAISE EXCEPTION 'FAIL R09d setup: wp % du c1 % du c2 %', pg_temp.denials(c1, wp), pg_temp.denials(c1, du), pg_temp.denials(c2, du);
+  END IF;
+  -- each user's rows are wrong before the reset
+  DELETE FROM public."UserPermission" WHERE ("nCaseid" = c1 AND "nUserid" IN (u5, u6)) OR ("nCaseid" = c2 AND "nUserid" = u7);
+  INSERT INTO public."UserPermission" ("nCaseid", "nPMid", "nUserid", "dCreateDt") VALUES (c1, 16, u6, now()), (c1, 16, u5, now()), (c2, 16, u7, now());
+  keep := pg_temp.up_all(c1, u2); keep2 := pg_temp.up_all(c2, u6); rp_wp := pg_temp.rp(c1, wp); rp_du := pg_temp.rp(c1, du);
+  bad := NULL;
+  FOR x IN SELECT v FROM (VALUES (jsonb_build_object('nMasterid', u4, 'nCaseid', c1, 'nRoleid', NULL, 'nUserid', u6)),
+                                 (jsonb_build_object('nMasterid', u4, 'nCaseid', c1, 'nRoleid', NULL, 'nUserid', u5)),
+                                 (jsonb_build_object('nMasterid', u4, 'nCaseid', c2, 'nRoleid', NULL, 'nUserid', u7))) t(v) LOOP
+    r := pg_temp.reset(x);
+    IF r IS DISTINCT FROM '{"msg": 1, "value": "Updated"}'::jsonb THEN bad := concat_ws('; ', bad, format('reset %s -> %s', x, r)); END IF;
+  END LOOP;
+  IF pg_temp.up_all(c1, u6) IS DISTINCT FROM wp_now THEN
+    bad := concat_ws('; ', bad, format('(a) custom-role holder u6 in c1: %s, expected %s', pg_temp.up_all(c1, u6), wp_now));
+  END IF;
+  IF pg_temp.up_all(c1, u5) IS DISTINCT FROM ARRAY[5, 10, 15] THEN
+    bad := concat_ws('; ', bad, format('(b) Default User u5 in seeded c1: %s, expected {5,10,15}', pg_temp.up_all(c1, u5)));
+  END IF;
+  IF pg_temp.up_all(c2, u7) IS DISTINCT FROM ARRAY[5, 8, 15] THEN
+    bad := concat_ws('; ', bad, format('(c) Default User u7 in never-seeded c2: %s, expected {5,8,15}', pg_temp.up_all(c2, u7)));
+  END IF;
+  IF pg_temp.up_all(c1, u2) IS DISTINCT FROM keep OR pg_temp.up_all(c2, u6) IS DISTINCT FROM keep2 THEN
+    bad := concat_ws('; ', bad, 'another user or case changed');
+  END IF;
+  IF pg_temp.rp(c1, wp) IS DISTINCT FROM rp_wp OR pg_temp.rp(c1, du) IS DISTINCT FROM rp_du THEN
+    bad := concat_ws('; ', bad, 'a user reset changed RolePermission');
+  END IF;
+  IF bad IS NOT NULL THEN RAISE EXCEPTION 'FAIL R09d %', bad; END IF;
+  RAISE NOTICE 'PASS R09d user reset seeds from et_role_denials: (a) Witness-copy holder = its current c1 denials (14 rows), (b) Default User in seeded c1 = 5,10,15, (c) Default User in never-seeded c2 = 5,8,15';
+
+  -- R09e reset of a role that is not valid in the case: one row { msg -1, value "Role not found" } and nothing written.
+  --      A custom role of c1 sent with c2 (the ruling's case), a custom role of c2 sent with c1, a removed custom role
+  --      (jc, R08) and an unknown id.
+  before := pg_temp.snap();
+  bad := NULL;
+  FOR x IN SELECT v FROM (VALUES (jsonb_build_object('nMasterid', u4, 'nCaseid', c2, 'nRoleid', wp, 'nUserid', NULL)),
+                                 (jsonb_build_object('nMasterid', u4, 'nCaseid', c1, 'nRoleid', jc2, 'nUserid', NULL)),
+                                 (jsonb_build_object('nMasterid', u4, 'nCaseid', c1, 'nRoleid', jc, 'nUserid', NULL)),
+                                 (jsonb_build_object('nMasterid', u4, 'nCaseid', c1, 'nRoleid', nobody, 'nUserid', NULL))) t(v) LOOP
+    PERFORM * FROM public.et_pm_reset_permission(x::json, 'rt_reset');
+    rows := pg_temp.fetch_all('rt_reset');
+    IF rows IS DISTINCT FROM '[{"msg": -1, "value": "Role not found"}]'::jsonb THEN
+      bad := concat_ws('; ', bad, format('%s -> %s', x, rows));
+    END IF;
+  END LOOP;
+  IF pg_temp.snap() <> before THEN
+    bad := concat_ws('; ', bad, format('tables changed (RolePermission rows of wp in c2: %s, of jc2 in c1: %s)', pg_temp.rp(c2, wp), pg_temp.rp(c1, jc2)));
+  END IF;
+  IF bad IS NOT NULL THEN RAISE EXCEPTION 'FAIL R09e %', bad; END IF;
+  RAISE NOTICE 'PASS R09e reset of a role not valid in the case (c1 role with c2, c2 role with c1, removed, unknown): msg -1 Role not found, nothing written';
 
   -- R10 et_pm_rolepermission for c1: defaults then c1's active custom roles (nSrno, then cRole), with bCustom,
   --     nBaseRoleid and nUsers (TeamRelation rows of the case); never c2's or c3's roles or a removed one

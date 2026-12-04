@@ -25,10 +25,14 @@
 --   * Replaced (CREATE OR REPLACE, same names, parameters and return types):
 --       et_rolelist           optional nCaseid; rows gain bCustom and nBaseRoleid. Without nCaseid: the five defaults
 --                             only (the legacy front end's call keeps its five rows). With nCaseid: plus the case's
---                             active custom roles, for a super admin or a member of the case only.
+--                             active custom roles, for a super admin or a member of the case only. An nCaseid that is
+--                             not a uuid ("undefined", "", an old integer id) counts as absent.
 --       et_pm_rolepermission  lists the defaults plus the case's active custom roles (not every RoleMaster row); the
 --                             caller's role is looked up in THIS case; ref1 gains bCustom, nBaseRoleid, nUsers.
---       et_pm_reset_permission  role branch: the defaults come from et_role_base(nRoleid). User branch unchanged.
+--       et_pm_reset_permission  role branch: a role not valid in the case (et_role_valid_for_case) is refused with
+--                             { msg -1, value 'Role not found' } and nothing written; otherwise the defaults come from
+--                             et_role_base(nRoleid). User branch: the user's denials come from et_role_denials(case,
+--                             the user's role in the case) instead of the role's PermissionDefault rows.
 --     Both lists are ordered: nSrno (defaults first), then cRole.
 --
 -- Rows
@@ -39,8 +43,9 @@
 --   * et_case_rolebuilder inserts the new role's RoleMaster, CaseRole and RolePermission rows ('N'), and updates only
 --     "cRole" ('E') or "cRStatus" ('D') of a custom role of the given case. It never touches a default role and never
 --     deletes a row.
---   * et_pm_reset_permission deletes and re-inserts RolePermission / UserPermission rows exactly as it does today; the
---     only change is where a custom role's defaults come from.
+--   * et_pm_reset_permission deletes and re-inserts RolePermission / UserPermission rows as it does today; what changes
+--     is where the denials come from (role branch: the base role's defaults; user branch: et_role_denials of the user's
+--     role in the case), and a role that is not valid in the case is refused before anything is written.
 --
 -- Safety
 -- ------
@@ -198,7 +203,13 @@ AS $function$
 declare nMasterid uuid;isAdmin boolean; nCaseid uuid; bCaseRoles boolean := false;
 BEGIN
 nMasterid := NULLIF(parameter ->>'nMasterid','')::uuid;
-nCaseid := NULLIF(parameter ->>'nCaseid','')::uuid;
+-- An nCaseid that is not a uuid ("undefined", "" or an old integer id from a legacy caller) counts as absent: the
+-- previous body ignored nCaseid, so such a call must keep returning the defaults instead of failing.
+begin
+	nCaseid := NULLIF(parameter ->>'nCaseid','')::uuid;
+exception when invalid_text_representation then
+	nCaseid := NULL;
+end;
 select "isAdmin" into isAdmin from "UserMaster" where "nUserid" = nMasterid;
 /*
  select * from et_rolelist('{"nMasterid":29}','r1');FETCH All in "r1";
@@ -287,8 +298,8 @@ RETURN NEXT ref2;
 END;
 $function$;
 
--- Replaced: role branch reads the defaults of et_role_base(nRoleid); user branch unchanged
--- (previous body: sp-audit/sp/public/et_pm_reset_permission.sql).
+-- Replaced: role branch refuses a role not valid in the case, then reads the defaults of et_role_base(nRoleid); user
+-- branch seeds from et_role_denials (previous body: sp-audit/sp/public/et_pm_reset_permission.sql).
 CREATE OR REPLACE FUNCTION public.et_pm_reset_permission(parameter json, ref1 refcursor)
  RETURNS SETOF refcursor
  LANGUAGE plpgsql
@@ -317,6 +328,15 @@ create table "PermissionDefault"(
 */
 -- select * from "UserPermission"
 if(nRoleid IS NOT NULL) then
+
+	-- 2026-12-04 case roles: a role that is not valid in this case (a custom role of another case, a removed or an
+	-- unknown role) is refused and nothing is written; otherwise its rows would land in the wrong case.
+	if not public.et_role_valid_for_case(nRoleid, nCaseid) then
+		OPEN ref1 FOR
+		select -1 as msg,'Role not found' as value;
+		RETURN NEXT ref1;
+		RETURN;
+	end if;
 
 	-- 2026-12-04 case roles: the defaults of the role's base role. A custom role has no PermissionDefault rows; for a
 	-- default role the base is the role itself, so the five defaults reset exactly as before.
@@ -350,11 +370,14 @@ else
 
 	delete from "UserPermission" where "nCaseid" = nCaseid and "nUserid" = nUserid ;
 
+	-- 2026-12-04 case roles: the user's denials are their role's denials IN THIS CASE (et_role_denials), not the
+	-- PermissionDefault rows of the role: a custom role has no PermissionDefault rows (its holder would get no denial
+	-- at all), and a seeded case may have changed a default role's denials.
 	insert into "UserPermission" ("nCaseid","nPMid","nUserid","dCreateDt")
-		select nCaseid,pd."nPMid",tr."nUserid",now()
+		select nCaseid,d."nPMid",tr."nUserid",now()
 		from "TeamRelation" tr
-		join "PermissionDefault" pd on pd."nRoleid" = tr."nRoleid"
-		where  tr."nUserid" = nUserid and pd."bStatus" = false and  tr."nCaseid" = nCaseid ;
+		cross join lateral public.et_role_denials(nCaseid, tr."nRoleid") d
+		where  tr."nUserid" = nUserid and  tr."nCaseid" = nCaseid ;
 end if;
 
 OPEN ref1 FOR
