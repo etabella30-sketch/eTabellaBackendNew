@@ -15,7 +15,7 @@ import { FeedDataService } from '../services/feed-data/feed-data.service';
 import { AnnotTransferService } from '../services/annot-transfer/annot-transfer.service';
 import { MARK_EVENTS_SINK, MarkEventsServerSink } from '../services/marks/mark-events.port';
 import { isUuid } from '../services/utility/safe-path';
-import { RealtimeSessionAccess, REALTIME_ACCESS_RECHECK_MS, parseRealtimeRoom, roomNameOf, sameId } from './realtime-socket-access';
+import { RealtimeSessionAccess, REALTIME_ACCESS_RECHECK_MS, canonicalRoomName, parseRealtimeRoom, roomNameOf, sameId } from './realtime-socket-access';
 import { RealtimeAccessSweep } from './realtime-access-sweep';
 import { cloudEdgeStatus, EDGE_VIEWER_PORT, EdgeVenueState, EdgeViewerAlert, EdgeViewerPort, EdgeViewerStatus, lastContactMs, venueOf } from './edge-viewer.port';
 import * as fs from 'fs';
@@ -530,11 +530,13 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
       }
     } catch (error) {
     }
-    if (!rooms.includes(data?.room)) {
-      client.join(data?.room);
-      this.logger.warn(`ROOM Join ${data?.room}`);
+    // A session room is joined under its canonical name (as leave-room leaves it); any other name as sent.
+    const target = canonicalRoomName(data?.room);
+    if (!rooms.includes(target)) {
+      client.join(target);
+      this.logger.warn(`ROOM Join ${target}`);
     } else {
-      this.logger.warn(`User already in the room ${data?.room}`);
+      this.logger.warn(`User already in the room ${target}`);
     }
   }
 
@@ -583,11 +585,13 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
       } catch (error) {
       }
     }
-    if (!client.rooms.has(name)) {
-      client.join(name);
-      this.logger.warn(`ROOM Join ${name}`);
+    // One room per session whatever spelling was sent, so the access sweep can never miss a second spelling.
+    const canonical = `S${room.nSesid.toLowerCase()}`;
+    if (!client.rooms.has(canonical)) {
+      client.join(canonical);
+      this.logger.warn(`ROOM Join ${canonical}`);
     } else {
-      this.logger.warn(`User already in the room ${name}`);
+      this.logger.warn(`User already in the room ${canonical}`);
     }
   }
 
@@ -605,8 +609,8 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
     }
 
     try {
-      // A user socket only logs leaving a session room it is actually in.
-      const logIt = kind === 'user' ? isUuid(nSesid) && client.rooms.has(`S${nSesid}`) : !!nSesid;
+      // A user socket only logs leaving a session room it is actually in (joined under the canonical name).
+      const logIt = kind === 'user' ? isUuid(nSesid) && client.rooms.has(`S${nSesid.toLowerCase()}`) : !!nSesid;
       if (logIt && nUserid) {
         this.sessionService.joiningLog({ nSesid: nSesid, nUserid, cStatus: 'L', cSource: 'L' });
       }
@@ -614,8 +618,9 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
     }
 
     if (!name) return;
-    client.leave(name);
-    this.logger.fatal(`ROOM Leave ${name}`);
+    const target = canonicalRoomName(name);
+    client.leave(target);
+    this.logger.fatal(`ROOM Leave ${target}`);
   }
 
   @SubscribeMessage('issue-annot-added')

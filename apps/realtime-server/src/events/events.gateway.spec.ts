@@ -6,6 +6,9 @@ const ME = '11111111-1111-4111-8111-111111111111';
 const OTHER = '22222222-2222-4222-8222-222222222222';
 const SES = '33333333-3333-4333-8333-333333333333';
 const CASE = '44444444-4444-4444-8444-444444444444';
+/** A session id with letters, so its spellings differ by case. */
+const SES_X = 'abcdef12-3456-4abc-8def-abcdef123456';
+const SES_X_MIXED = 'AbCdEf12-3456-4aBc-8DeF-aBcDeF123456';
 
 type Kind = 'user' | 'service' | 'anonymous' | 'none';
 
@@ -321,6 +324,37 @@ describe('EventsGateway — join-room', () => {
       expect(client.join).not.toHaveBeenCalled();
     }
   });
+
+  describe('one canonical session room name (security review S2)', () => {
+    const sessionRooms = (client: any) => [...client.rooms].filter((r: string) => r.startsWith('S'));
+
+    it('an upper-case or mixed-case S<uuid> joins the lower-case room name only', async () => {
+      for (const spelling of [SES_X.toUpperCase(), SES_X_MIXED]) {
+        const { gateway } = makeGateway();
+        const client = fakeSocket('user');
+        await gateway.handleJoinRoom({ room: `S${spelling}`, nSesid: spelling }, client);
+        expect(client.join.mock.calls.map((c: any[]) => c[0])).toEqual([`S${SES_X}`]);
+        expect(sessionRooms(client)).toEqual([`S${SES_X}`]);
+      }
+    });
+
+    it('two different spellings of one session result in one room', async () => {
+      const { gateway } = makeGateway();
+      const client = fakeSocket('user');
+      await gateway.handleJoinRoom({ room: `S${SES_X}`, nSesid: SES_X }, client);
+      await gateway.handleJoinRoom({ room: `S${SES_X.toUpperCase()}` }, client);
+      await gateway.handleJoinRoom(`S${SES_X_MIXED}`, client);
+      expect(sessionRooms(client)).toEqual([`S${SES_X}`]);
+      expect(client.join.mock.calls.every((c: any[]) => c[0] === `S${SES_X}`)).toBe(true);
+    });
+
+    it('an anonymous (transition) socket joins the canonical name too', async () => {
+      const { gateway } = makeGateway();
+      const client = fakeSocket('anonymous');
+      await gateway.handleJoinRoom({ room: `S${SES_X_MIXED}`, nSesid: SES_X_MIXED, nUserid: OTHER }, client);
+      expect(sessionRooms(client)).toEqual([`S${SES_X}`]);
+    });
+  });
 });
 
 describe('EventsGateway — leave-room', () => {
@@ -356,6 +390,20 @@ describe('EventsGateway — leave-room', () => {
     const client = fakeSocket('anonymous');
     await gateway.handleLeaveRoom(`S${SES}`, client);
     expect(client.leave).toHaveBeenCalledWith(`S${SES}`);
+  });
+
+  it('leave-room with any spelling leaves the canonical session room and logs the leave (security review S2)', async () => {
+    for (const spelling of [SES_X, SES_X.toUpperCase(), SES_X_MIXED]) {
+      const { gateway, session } = makeGateway();
+      const client = fakeSocket('user');
+      await gateway.handleJoinRoom({ room: `S${SES_X}`, nSesid: SES_X }, client);
+      session.joiningLog.mockClear();
+
+      await gateway.handleLeaveRoom({ room: `S${spelling}`, nSesid: spelling }, client);
+      expect(client.leave.mock.calls.map((c: any[]) => c[0])).toEqual([`S${SES_X}`]);
+      expect(client.rooms.has(`S${SES_X}`)).toBe(false);
+      expect(session.joiningLog).toHaveBeenCalledWith({ nSesid: spelling, nUserid: ME, cStatus: 'L', cSource: 'L' });
+    }
   });
 });
 

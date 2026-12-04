@@ -31,6 +31,17 @@ export function parseRealtimeRoom(room: unknown): RealtimeRoom | null {
   return null;
 }
 
+/**
+ * The one name a room is joined and left under. A session room is `S` + its lower-case id whatever spelling the
+ * client sent (several spellings of one session would be several socket.io rooms, and the access sweep must find
+ * them all); any other value is returned as given. Server emits use the database id, which PostgreSQL prints in
+ * lower case.
+ */
+export function canonicalRoomName<T>(name: T): T | string {
+  const room = parseRealtimeRoom(name);
+  return room?.kind === 'session' ? `S${room.nSesid.toLowerCase()}` : name;
+}
+
 /** Room name a join-room / leave-room payload names: the object's `room`, or the payload itself when it is a string. */
 export function roomNameOf(payload: unknown): string | null {
   const raw = typeof payload === 'string' ? payload : (payload as any)?.room;

@@ -1,4 +1,4 @@
-import { REALTIME_ACCESS_RECHECK_MS, RealtimeSessionAccess, SESSION_ACCESS_SQL, parseRealtimeRoom, roomNameOf, sameId } from './realtime-socket-access';
+import { REALTIME_ACCESS_RECHECK_MS, RealtimeSessionAccess, SESSION_ACCESS_SQL, canonicalRoomName, parseRealtimeRoom, roomNameOf, sameId } from './realtime-socket-access';
 
 const ME = '11111111-1111-4111-8111-111111111111';
 const SES = '33333333-3333-4333-8333-333333333333';
@@ -21,6 +21,20 @@ describe('parseRealtimeRoom', () => {
       `S${SES}/../x`, `U${ME}x`, 'D1234567890', 'D-1', ['S' + SES],
     ]) {
       expect(parseRealtimeRoom(bad)).toBeNull();
+    }
+  });
+});
+
+describe('canonicalRoomName (security review S2)', () => {
+  const X = 'abcdef12-3456-4abc-8def-abcdef123456';
+  it('names a session room S + its lower-case id, whatever spelling was sent', () => {
+    expect(canonicalRoomName(`S${X}`)).toBe(`S${X}`);
+    expect(canonicalRoomName(`S${X.toUpperCase()}`)).toBe(`S${X}`);
+    expect(canonicalRoomName(` S${X.toUpperCase()} `)).toBe(`S${X}`);
+  });
+  it('returns any other name as given', () => {
+    for (const other of [`U${ME.toUpperCase()}`, '1', 'D1', 'Kx3m9Qp2Lw8Zr5Tn0YbAAAB', `P${X}`, 'S123', '', undefined, null, 7]) {
+      expect(canonicalRoomName(other)).toBe(other);
     }
   });
 });

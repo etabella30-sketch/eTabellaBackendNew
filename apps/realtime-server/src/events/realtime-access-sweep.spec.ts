@@ -142,6 +142,51 @@ describe('RealtimeAccessSweep', () => {
     expect(s2.emit).toHaveBeenCalledTimes(1);
   });
 
+  describe('several spellings of one session room (security review S2)', () => {
+    const MIXED = 'AaAaAaAa-aAaA-4AaA-8aAa-AaAaAaAaAaAa';
+    const spellings = [`S${SES_A}`, `S${SES_A.toUpperCase()}`, `S${MIXED}`];
+
+    it('leaves every held spelling in one pass, asks once, emits once, and drops the cache entry before the first leave', async () => {
+      const rowQuery = ended([SES_A, CASE_A]);
+      const { sweep } = make(rowQuery);
+      const cachedAtLeave: boolean[] = [];
+      const s = sock({ rooms: spellings, data: withCache(SES_A, SES_B) });
+      s.leave.mockImplementation((r: string) => {
+        cachedAtLeave.push(s.data[RT_SESSIONS_CACHE_KEY].has(SES_A));
+        s.rooms.delete(r);
+      });
+
+      expect(await sweep.sweepOnce([s])).toBe(1);
+      expect(rowQuery).toHaveBeenCalledTimes(1);
+      expect(rowQuery).toHaveBeenCalledWith(ENDED_SESSIONS_SQL, [[SES_A], ME]);
+      expect(s.leave.mock.calls.map(c => c[0]).sort()).toEqual([...spellings].sort());
+      for (const r of spellings) expect(s.rooms.has(r)).toBe(false);
+      expect(cachedAtLeave).toEqual([false, false, false]);
+      expect(s.data[RT_SESSIONS_CACHE_KEY].has(SES_A)).toBe(false);
+      expect(s.data[RT_SESSIONS_CACHE_KEY].has(SES_B)).toBe(true);
+      expect(s.emit).toHaveBeenCalledTimes(1);
+      expect(s.emit).toHaveBeenCalledWith(SESSION_ACCESS_ENDED_EVENT, { nSesid: SES_A, nCaseid: CASE_A });
+    });
+
+    it('a leave that throws for one spelling does not stop the others', async () => {
+      const { sweep, warn } = make(ended([SES_A, CASE_A]));
+      const s = sock({ rooms: spellings, data: withCache(SES_A) });
+      s.leave.mockImplementation((r: string) => {
+        if (r === spellings[1]) throw new Error('gone');
+        s.rooms.delete(r);
+      });
+
+      expect(await sweep.sweepOnce([s])).toBe(1);
+      expect(s.leave).toHaveBeenCalledTimes(3);
+      expect(s.rooms.has(spellings[0])).toBe(false);
+      expect(s.rooms.has(spellings[2])).toBe(false);
+      expect(s.rooms.has(spellings[1])).toBe(true); // still held: the next pass tries it again
+      expect(s.data[RT_SESSIONS_CACHE_KEY].has(SES_A)).toBe(false);
+      expect(s.emit).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('a second pass while one is running returns 0 without querying', async () => {
     let release!: (v: any) => void;
     const rowQuery = jest.fn().mockReturnValue(new Promise(r => { release = r; }));

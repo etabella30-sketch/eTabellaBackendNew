@@ -56,11 +56,16 @@ export class RealtimeAccessSweep {
   private async sweepSocket(socket: SweepSocket): Promise<number> {
     const data = socket?.data;
     if (!data || data.kind !== 'user' || !isUuid(data.userId) || data.isAdmin === true) return 0;
-    // lower-case session id -> the exact room name this socket holds
-    const held = new Map<string, string>();
+    // lower-case session id -> every room name this socket holds for it (joins are canonical, but any other
+    // spelling still held must be found too: one left behind would keep the feed coming)
+    const held = new Map<string, string[]>();
     for (const room of Array.from(socket.rooms ?? [])) {
       const parsed = parseRealtimeRoom(room);
-      if (parsed?.kind === 'session') held.set(parsed.nSesid.toLowerCase(), room);
+      if (parsed?.kind !== 'session') continue;
+      const key = parsed.nSesid.toLowerCase();
+      const names = held.get(key);
+      if (names) names.push(room);
+      else held.set(key, [room]);
     }
     if (!held.size) return 0;
     const ids = Array.from(held.keys());
@@ -77,13 +82,23 @@ export class RealtimeAccessSweep {
       }
       for (const row of rows) {
         const key = typeof row?.nSesid === 'string' ? row.nSesid.toLowerCase() : '';
-        const room = held.get(key);
-        if (!room) continue;
+        const rooms = held.get(key);
+        if (!rooms) continue;
+        held.delete(key);
+        // The cached yes goes first, so a concurrent canSeeSession asks the database again instead of passing.
+        if (data[RT_SESSIONS_CACHE_KEY] instanceof Map) data[RT_SESSIONS_CACHE_KEY].delete(key);
+        let leftOne = false;
+        for (const room of rooms) {
+          try {
+            await socket.leave(room);
+            leftOne = true;
+          } catch (err: any) {
+            this.warn(err); // the other spellings are still left; this one is tried again on the next pass
+          }
+        }
+        if (!leftOne) continue;
         try {
-          await socket.leave(room);
-          if (data[RT_SESSIONS_CACHE_KEY] instanceof Map) data[RT_SESSIONS_CACHE_KEY].delete(key);
           socket.emit(SESSION_ACCESS_ENDED_EVENT, { nSesid: key, nCaseid: String(row.nCaseid ?? '').toLowerCase() });
-          held.delete(key);
           left++;
         } catch (err: any) {
           this.warn(err);
