@@ -26,6 +26,7 @@ import { ProfileService } from './services/profile/profile.service';
 import { HelpcenterService } from './services/helpcenter/helpcenter.service';
 import { filecopyService } from './services/filecopy/filecopy.service';
 import { withActiveAccountCache } from '@app/global/middleware/account-status.testing';
+import { UPLOAD_JOBS_ACCESS_SQL } from './auth/upload-access';
 
 // Phase 8 of the upload hardening: who may act on which case, image types, the multipart nMasterid,
 // and identifiers named like Object members. Same harness as upload.security.spec.ts: a real Nest HTTP
@@ -40,6 +41,7 @@ const MEMBER2 = '22222222-2222-4222-8222-222222222222';  // active member of CAS
 const OUTSIDER = '33333333-3333-4333-8333-333333333333'; // active member of OTHER_CASE only
 const ADMIN = '44444444-4444-4444-8444-444444444444';    // global admin, on no team
 const VICTIM = '55555555-5555-4555-8555-555555555555';
+const OFF_ADMIN = '66666666-6666-4666-8666-666666666666'; // global admin, inactive account (UPLOAD_JOBS_ACCESS_SQL: not an admin)
 
 const CASE = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const OTHER_CASE = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
@@ -55,7 +57,22 @@ const CASE_OF: Record<string, string> = {
 const mayUse = (user: string, c: string) => user === ADMIN || (MEMBERS[c] ?? []).includes(user);
 
 /** The case rule as the SQL states it: 7 params = case + ids, 2 params = one document. */
-const rowQuery = jest.fn(async (_sql: string, params: any[]) => {
+const jobsLookup = { fail: false };
+const rowQuery = jest.fn(async (sql: string, params: any[]) => {
+    if (sql === UPLOAD_JOBS_ACCESS_SQL) {
+        // set-upload-status / upload-job: every upload job must exist, and be of a case the caller may use.
+        if (jobsLookup.fail) return { success: false, error: 'db down' };
+        const [user, ids] = params as [string, string[]];
+        const cases = ids.map((x) => ([UPID, O_UPID].includes(x) ? CASE_OF[x] : null));
+        return {
+            success: true,
+            data: [{
+                bFound: cases.every(Boolean), bAdmin: user === ADMIN,
+                bAllowed: user === ADMIN || cases.every((c) => !!c && (MEMBERS[c] ?? []).includes(user)),
+                aCases: [...new Set(cases.filter(Boolean))],
+            }],
+        };
+    }
     if (params.length === 7) {
         const [user, c, section, bundle, docs, uploads, rows] = params;
         const inCase = (x: string) => CASE_OF[x] === c;
@@ -86,6 +103,7 @@ const rds = {
     })),
     setValue: jest.fn(async (key: string, value: string) => { redisValues.set(key, value); }),
     deleteValue: jest.fn(async () => undefined),
+    count: jest.fn(async () => 1),
     getMaxFromList: jest.fn(async () => NaN),
     getChunkObject: jest.fn(async () => ({ maxChunk: 10 })),
     setChunkObject: jest.fn(async () => undefined),
@@ -96,7 +114,16 @@ const rds = {
     deleteChunks: jest.fn(async () => undefined),
 };
 const gate = { check: jest.fn(async (..._a: any[]): Promise<any> => ({ kind: 'pass' })) };
-const db = { executeRef: jest.fn(async () => ({ success: true, data: [[]] })), rowQuery };
+/** UL / UM as et_pm_get_user_permission answers them (denied codes per user|case, switched-on codes, a failing read). */
+const perm = { denied: new Map<string, string[]>(), on: [] as string[], fail: false };
+const db = {
+    executeRef: jest.fn(async (fn?: string, p?: any): Promise<any> => {
+        if (fn !== 'pm_get_user_permission') return { success: true, data: [[]] };
+        if (perm.fail) return { success: false, error: 'db down' };
+        return { success: true, data: [[{ msg: 1, jPermission: perm.denied.get(`${p.nMasterid}|${p.nCaseid}`) ?? null, jEnforced: perm.on }]] };
+    }),
+    rowQuery,
+};
 const queue = () => ({ on: jest.fn(), add: jest.fn(async () => ({ id: 1 })), clean: jest.fn(async () => []) });
 const queues = { 'file-merge': queue(), 'sequence-file-merge': queue(), 'fileocr-process': queue(), convert: queue() };
 const CONFIG: Record<string, string> = {
@@ -541,6 +568,161 @@ describe('upload app: case rule, image types, token nMasterid, Object-named iden
             }
         });
     });
+    describe('1. set-upload-status and upload-job: only upload jobs of a case the caller may use (SEC-U1)', () => {
+        const setStatus = (user: string, body: Record<string, unknown>) =>
+            http().post('/upload/set-upload-status').set(token(user)).send(body);
+        const job = (user: string, jUPids: Array<Record<string, unknown>>, extra: Record<string, unknown> = {}) =>
+            http().post('/upload/upload-job').set(token(user)).send({ jUPids, ...extra });
+        const item = (nUPid: unknown) => ({ nUPid, nTotal: 2, nComplete: 2, nFailed: 0 });
+        const statusWrites = () => rds.setValue.mock.calls.filter(([key]) => String(key).startsWith('file:status:'));
+        const nothingTouched = () => {
+            expect(statusWrites()).toEqual([]);
+            expect(rds.deleteValue).not.toHaveBeenCalled();
+            expect(rds.count).not.toHaveBeenCalled();
+        };
+        afterEach(() => { jobsLookup.fail = false; });
+
+        it("set-upload-status: a member records the status of their case's upload job; a global admin too", async () => {
+            expect((await setStatus(MEMBER, { nUPid: UPID, nTotal: 2 })).status).toBe(201);
+            expect(statusWrites().map(([key]) => key)).toEqual([`file:status:${UPID}`]);
+            expect((await setStatus(ADMIN, { nUPid: UPID, nTotal: 2 })).status).toBe(201);
+        });
+
+        it.each([
+            ['a user of another case', OUTSIDER, UPID],
+            ["a member naming another case's job", MEMBER, O_UPID],
+            ['a member naming an upload job that does not exist', MEMBER, '9f9f9f9f-9f9f-4f9f-8f9f-9f9f9f9f9f9f'],
+            ['an admin whose account is inactive', OFF_ADMIN, UPID],
+        ])('set-upload-status: %s is refused (403) and Redis is not touched', async (_label, user, nUPid) => {
+            const res = await setStatus(user, { nUPid, nTotal: 2 });
+            expect(res.status).toBe(403);
+            nothingTouched();
+        });
+
+        it('set-upload-status: the body nMasterid cannot name another user (the check is on the token user)', async () => {
+            const res = await setStatus(OUTSIDER, { nUPid: UPID, nTotal: 2, nMasterid: MEMBER });
+            expect(res.status).toBe(403);
+            expect(rowQuery.mock.calls.find(([sql]) => sql === UPLOAD_JOBS_ACCESS_SQL)?.[1][0]).toBe(OUTSIDER);
+            nothingTouched();
+        });
+
+        it("upload-job: a member's own case jobs are closed as before; a global admin too", async () => {
+            expect((await job(MEMBER, [item(UPID)])).status).toBe(201);
+            await settle(() => rds.count.mock.calls.length > 0);
+            expect(rds.deleteValue).toHaveBeenCalledWith(`file:status:${UPID}`);
+            expect((await job(ADMIN, [item(UPID)])).status).toBe(201);
+        });
+
+        it.each([
+            ['a user of another case', OUTSIDER, [UPID]],
+            ['a member naming a job of another case among their own', MEMBER, [UPID, O_UPID]],
+            ['a member naming a job that does not exist', MEMBER, ['9f9f9f9f-9f9f-4f9f-8f9f-9f9f9f9f9f9f']],
+            ['a member naming a job id that is not a uuid', MEMBER, ['not-a-uuid']],
+            ['an admin whose account is inactive', OFF_ADMIN, [UPID]],
+        ] as Array<[string, string, string[]]>)('upload-job: %s is refused (403) and Redis is not touched', async (_label, user, ids) => {
+            const res = await job(user, ids.map(item));
+            expect(res.status).toBe(403);
+            await new Promise((r) => setTimeout(r, 20));
+            nothingTouched();
+        });
+
+        it('a failed look-up answers 500 and touches nothing (fail closed)', async () => {
+            jobsLookup.fail = true;
+            expect((await setStatus(MEMBER, { nUPid: UPID, nTotal: 2 })).status).toBe(500);
+            expect((await job(MEMBER, [item(UPID)])).status).toBe(500);
+            nothingTouched();
+        });
+
+        it('with the access limit on, an ended member is refused on both routes', async () => {
+            const saved = process.env.CASE_ACCESS_ENFORCE;
+            process.env.CASE_ACCESS_ENFORCE = 'true';
+            gate.check.mockImplementation(async () => ({ kind: 'ended', nCaseid: CASE }));
+            try {
+                const res = await setStatus(MEMBER, { nUPid: UPID, nTotal: 2 });
+                expect(res.status).toBe(403);
+                expect(res.body).toEqual({ message: 'Your access to this case has ended.', cCode: 'case_access_ended', nCaseid: CASE });
+                expect((await job(MEMBER, [item(UPID)])).status).toBe(403);
+                nothingTouched();
+            } finally {
+                gate.check.mockImplementation(async () => ({ kind: 'pass' }));
+                if (saved === undefined) delete process.env.CASE_ACCESS_ENFORCE; else process.env.CASE_ACCESS_ENFORCE = saved;
+            }
+        });
+    });
+
+    describe('UL + UM: /status and /complete-upload refuse upload when UL or UM is denied and switched on', () => {
+        const UPLOAD_REFUSED = 'You do not have permission to upload to this case.';
+        const permReads = () => db.executeRef.mock.calls.filter(([fn]) => fn === 'pm_get_user_permission');
+        afterEach(() => { perm.denied.clear(); perm.on = []; perm.fail = false; });
+
+        it.each([['upload', 'UL'], ['upload', 'UM'], ['realtime-upload', 'UL'], ['realtime-upload', 'UM']])(
+            '/%s/status, %s denied and switched on: 403, no owner claim, no folder, no chunk state', async (route, code) => {
+                perm.denied.set(`${MEMBER}|${CASE}`, [code]);
+                perm.on = ['UL', 'UM'];
+                const res = await status(route, MEMBER, statusQuery(ID));
+                expect(res.status).toBe(403);
+                expect(res.body).toEqual({ msg: -1, value: UPLOAD_REFUSED });
+                expect(redisValues.size).toBe(0);
+                expect(rds.setChunkObject).not.toHaveBeenCalled();
+                expect(tree(work)).toEqual([]);
+            });
+
+        it.each(ROUTES)('/%s/upload-chunk: a chunk after a refused /status is refused (the owner check covers it)', async (route) => {
+            perm.denied.set(`${MEMBER}|${CASE}`, ['UL']);
+            perm.on = ['UL'];
+            expect((await status(route, MEMBER, statusQuery(ID))).status).toBe(403);
+            const res = await chunk(route, MEMBER, [['identifier', ID], ['chunkNumber', '0'], ['nUPid', UPID]]);
+            expect(res.status).toBe(403);
+            expect(rds.pushAndTrimList).not.toHaveBeenCalled();
+            expect(tree(work)).toEqual([]);
+        });
+
+        it.each([['upload', 'UL'], ['upload', 'UM'], ['realtime-upload', 'UL'], ['realtime-upload', 'UM']])(
+            '/%s/complete-upload, %s denied and switched on after /status: 403, no merge queued, no count', async (route, code) => {
+                await status(route, MEMBER, statusQuery(ID)).expect(200);
+                perm.denied.set(`${MEMBER}|${CASE}`, [code]);
+                perm.on = ['UL', 'UM'];
+                rds.getValue.mockClear();
+                const res = await complete(route, MEMBER, completeBody(ID));
+                expect(res.status).toBe(403);
+                expect(res.body).toEqual({ msg: -1, value: UPLOAD_REFUSED });
+                expect(queues['sequence-file-merge'].add).not.toHaveBeenCalled();
+                expect(rds.countInc).not.toHaveBeenCalled();
+                expect(rds.deleteChunks).not.toHaveBeenCalled();
+                expect(rds.getValue.mock.calls.filter(([k]) => String(k).startsWith('upload-owner/'))).toEqual([]);
+            });
+
+        it('denied but switched off: /status and /complete-upload are answered as before', async () => {
+            perm.denied.set(`${MEMBER}|${CASE}`, ['UL', 'UM']);
+            perm.on = ['ED'];
+            await status('upload', MEMBER, statusQuery(ID)).expect(200);
+            expect((await complete('upload', MEMBER, completeBody(ID))).status).toBe(201);
+            expect(permReads().map(([, p]) => p)).toEqual([{ nCaseid: CASE, nMasterid: MEMBER }, { nCaseid: CASE, nMasterid: MEMBER }]);
+        });
+
+        it('a user of another case is refused by membership before any permission read', async () => {
+            perm.on = ['UL', 'UM'];
+            expect((await status('upload', OUTSIDER, statusQuery(ID))).status).toBe(403);
+            expect(permReads()).toEqual([]);
+        });
+
+        it('a failed permission read is a 503 "Try again" and nothing is claimed or made', async () => {
+            perm.fail = true;
+            const res = await status('upload', MEMBER, statusQuery(ID));
+            expect(res.status).toBe(503);
+            expect(res.body).toEqual({ msg: -1, value: 'Try again' });
+            expect(redisValues.size).toBe(0);
+            expect(tree(work)).toEqual([]);
+        });
+
+        it('set-upload-status and upload-job (notices) do not read UL / UM', async () => {
+            perm.denied.set(`${MEMBER}|${CASE}`, ['UL', 'UM']);
+            perm.on = ['UL', 'UM'];
+            expect((await http().post('/upload/set-upload-status').set(token(MEMBER)).send({ nUPid: UPID, nTotal: 2 })).status).toBe(201);
+            expect(permReads()).toEqual([]);
+        });
+    });
+
     describe('per-case access limit (switch on, the gate says the caller access has ended)', () => {
         const saved = process.env.CASE_ACCESS_ENFORCE;
         beforeEach(() => { process.env.CASE_ACCESS_ENFORCE = 'true'; gate.check.mockImplementation(async () => ({ kind: 'ended', nCaseid: CASE })); });

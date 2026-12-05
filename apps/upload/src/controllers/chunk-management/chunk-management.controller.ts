@@ -17,8 +17,8 @@ export class ChunkManagementController {
 
 
     @Post('set-upload-status')
-    async setUploadProperty(@Body() body: uploadStatusSet): Promise<any> {
-        return await this.chunkService.setUploadStatus(body);
+    async setUploadProperty(@Body() body: uploadStatusSet, @AuthCaller() caller: UploadCaller): Promise<any> {
+        return await this.chunkService.setUploadStatus(body, caller);
     }
 
     @Get('status')
@@ -44,8 +44,8 @@ export class ChunkManagementController {
 
     
     @Post('upload-job')
-    async uploadJob(@Body() body: UploadJob): Promise<any> {
-        return await this.chunkService.uploadJob(body);
+    async uploadJob(@Body() body: UploadJob, @AuthCaller() caller: UploadCaller): Promise<any> {
+        return await this.chunkService.uploadJob(body, caller);
     }
 
 
