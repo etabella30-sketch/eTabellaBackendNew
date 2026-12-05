@@ -70,3 +70,62 @@ export async function caseFileAccess(
     }
     return res.data?.[0]?.bAllowed === true ? { ok: true, nCaseid } : { ok: false, status: 403 };
 }
+
+/**
+ * The case (lower-case uuid) a bucket object key belongs to, or null. Keys are never resolved on disk, so the key
+ * itself must already be normal: `doc/case<uuid>/<segment>[/<segment>...]`, no leading '/', and no segment that is
+ * empty, '.' or '..', or holds a backslash or a control character (so `doc/case<A>/../case<B>/x` is refused, not
+ * re-read as B). A segment is also judged once percent-decoded, so an encoded '.', '..', '/' or '\' (`%2e%2e`,
+ * `%2f`, `%5c`) is refused too. The upload app's caseOfObjectKey (get-file-url) is the same rule without that
+ * decoded check.
+ */
+export function caseOfObjectKey(key: unknown): string | null {
+    if (typeof key !== 'string' || key.length > 1024) return null;
+    const match = /^doc\/case([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\/(.+)$/.exec(key);
+    if (!match) return null;
+    // eslint-disable-next-line no-control-regex
+    const unsafe = (s: string) => !s || s === '.' || s === '..' || /[\\/\u0000-\u001f\u007f]/.test(s);
+    const decoded = (s: string) => {
+        try {
+            return decodeURIComponent(s);
+        } catch {
+            return s; // a bare '%' that is no escape: the text as it is
+        }
+    };
+    if (match[2].split('/').some((segment) => unsafe(segment) || unsafe(decoded(segment)))) return null;
+    return match[1].toLowerCase();
+}
+
+export type CaseObjectKeyAccess =
+    | { ok: true; nCaseid: string; scope: { bAdmin: boolean; nCaseids: string[] } }
+    | { ok: false; status: 400 | 403 | 500 };
+
+/**
+ * Read gate for a bucket object key, before any read or write of the bucket: 400 when the key is not a case key
+ * (caseOfObjectKey), 403 unless the caller (token nMasterid) is a member of the key's case or a global admin
+ * (KEY_CASE_ACCESS_SQL), 500 when the lookup failed. On success `scope` is the ModuleScope the Export / Download
+ * check takes (bAdmin from the same SQL, nCaseids = the member cases).
+ */
+export async function caseObjectKeyAccess(
+    db: { rowQuery(text: string, params?: any[]): Promise<any> },
+    nMasterid: unknown,
+    key: unknown,
+): Promise<CaseObjectKeyAccess> {
+    const nCaseid = caseOfObjectKey(key);
+    if (!nCaseid) return { ok: false, status: 400 };
+    if (typeof nMasterid !== 'string' || !UUID_RE.test(nMasterid)) return { ok: false, status: 403 };
+    let res: any;
+    try {
+        res = await db.rowQuery(KEY_CASE_ACCESS_SQL, [nMasterid, nCaseid, null]);
+    } catch (error) {
+        res = { success: false, error };
+    }
+    if (!res?.success) {
+        logger.error(`case object key access lookup failed: ${res?.error?.message ?? res?.error}`);
+        return { ok: false, status: 500 };
+    }
+    const row = res.data?.[0];
+    if (row?.bAllowed !== true) return { ok: false, status: 403 };
+    const nCaseids = Array.isArray(row.aCases) ? row.aCases.filter((c: unknown): c is string => typeof c === 'string') : [];
+    return { ok: true, nCaseid, scope: { bAdmin: row.bAdmin === true, nCaseids } };
+}

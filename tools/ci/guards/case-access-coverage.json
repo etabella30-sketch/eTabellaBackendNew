@@ -85,8 +85,8 @@
     "GET /contact/mentiontag/exists": "direct",
     "GET /doclink/docdetail": "uncovered",
     "GET /draft-recovery/keys/:draftId": "uncovered",
-    "GET /email/getattechment": "uncovered",
-    "GET /email/getemailparse": "uncovered",
+    "GET /email/getattechment": "resolved",
+    "GET /email/getemailparse": "resolved",
     "GET /export/getexportdata": "direct",
     "GET /export/getfiledata": "uncovered",
     "GET /fact/factcontact": "resolved",
@@ -632,8 +632,8 @@
     "GET /download/downloadfile": "resolved",
     "GET /download/hyperlink/downloadfile": "resolved",
     "GET /download/ticket": "none",
-    "GET /email/getattechment": "uncovered",
-    "GET /email/getemailparse": "uncovered"
+    "GET /email/getattechment": "resolved",
+    "GET /email/getemailparse": "resolved"
   },
   "export": {
     "GET /common/getannotations": "resolved",
@@ -645,8 +645,8 @@
     "GET /data/url": "resolved",
     "GET /download": "resolved",
     "GET /download/ticket": "none",
-    "GET /email/getattechment": "uncovered",
-    "GET /email/getemailparse": "uncovered",
+    "GET /email/getattechment": "resolved",
+    "GET /email/getemailparse": "resolved",
     "GET /export-file/startexportfile": "resolved",
     "POST /data/delete": "resolved",
     "POST /data/export": "resolved",

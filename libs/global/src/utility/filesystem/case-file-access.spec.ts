@@ -1,6 +1,6 @@
 import * as os from 'os';
 import * as path from 'path';
-import { caseFileAccess, caseOfAssetPath, KEY_CASE_ACCESS_SQL } from './case-file-access';
+import { caseFileAccess, caseObjectKeyAccess, caseOfAssetPath, caseOfObjectKey, KEY_CASE_ACCESS_SQL } from './case-file-access';
 import { resolveInside } from './safe-path';
 
 /**
@@ -87,6 +87,85 @@ describe('case-file-access', () => {
     it('the membership SQL is the download app one: global admin or TeamRelation member', () => {
       expect(KEY_CASE_ACCESS_SQL).toContain('"isAdmin" = true');
       expect(KEY_CASE_ACCESS_SQL).toContain('"TeamRelation"');
+    });
+  });
+
+  describe('caseOfObjectKey (bucket keys, nothing resolved on disk)', () => {
+    it.each([
+      [`doc/case${CASE}/mail.msg`, CASE],
+      [`doc/case${CASE}/12/Re hearing.msg`, CASE],
+      [`doc/case${CASE}/100% final.msg`, CASE], // a bare % that is no escape is just a character
+      [`doc/case${CASE}/a%20b.msg`, CASE], // an escape that decodes to an ordinary character is allowed
+      [`doc/case${CASE.toUpperCase()}/x.msg`, CASE],
+    ])('%s belongs to case %s', (key, expected) => {
+      expect(caseOfObjectKey(key)).toBe(expected);
+    });
+
+    it.each([
+      ['exports/x.msg'],
+      ['../x'],
+      [`/doc/case${CASE}/x.msg`],
+      [`doc/case${CASE}/`],
+      [`doc/case${CASE}`],
+      [`doc/case${CASE}/../case${OTHER}/x.msg`],
+      [`doc/case${CASE}/./x.msg`],
+      [`doc/case${CASE}//x.msg`],
+      [`doc/case${CASE}/a\\..\\x.msg`],
+      [`doc/case${CASE}/x\u0000.msg`],
+      [`doc/case${CASE}/%2e%2e/case${OTHER}/x.msg`],
+      [`doc/case${CASE}/%2E/x.msg`],
+      [`doc/case${CASE}/..%2fcase${OTHER}%2fx.msg`],
+      [`doc/case${CASE}/a%5cb.msg`],
+      ['doc/case1131/x.msg'],
+      [`doc/case${CASE}/` + 'a'.repeat(1100)],
+      [undefined], [null], [42], [''],
+    ])('%p is not a case key', (key) => {
+      expect(caseOfObjectKey(key)).toBeNull();
+    });
+  });
+
+  describe('caseObjectKeyAccess', () => {
+    const db = (answer: { bAllowed: boolean; bAdmin?: boolean; aCases?: string[] } | 'fail' | 'throw') => ({
+      rowQuery: jest.fn(async () => {
+        if (answer === 'throw') throw new Error('db down');
+        return answer === 'fail' ? { success: false, error: 'x' } : { success: true, data: [answer] };
+      }),
+    });
+    const KEY = `doc/case${CASE}/mail.msg`;
+
+    beforeEach(() => jest.spyOn(console, 'error').mockImplementation(() => undefined));
+    afterEach(() => jest.restoreAllMocks());
+
+    it('allows a member, with the Export / Download scope of the member cases', async () => {
+      const d = db({ bAllowed: true, bAdmin: false, aCases: [CASE] });
+      await expect(caseObjectKeyAccess(d, USER, KEY)).resolves.toEqual({ ok: true, nCaseid: CASE, scope: { bAdmin: false, nCaseids: [CASE] } });
+      expect(d.rowQuery).toHaveBeenCalledWith(KEY_CASE_ACCESS_SQL, [USER, CASE, null]);
+    });
+
+    it('allows a global admin on no team (admin scope, no case)', async () => {
+      await expect(caseObjectKeyAccess(db({ bAllowed: true, bAdmin: true, aCases: [] }), USER, KEY))
+        .resolves.toEqual({ ok: true, nCaseid: CASE, scope: { bAdmin: true, nCaseids: [] } });
+    });
+
+    it('refuses a non-member with 403', async () => {
+      await expect(caseObjectKeyAccess(db({ bAllowed: false, bAdmin: false, aCases: [] }), USER, `doc/case${OTHER}/x.msg`))
+        .resolves.toEqual({ ok: false, status: 403 });
+    });
+
+    it.each([['exports/x.msg'], ['../x'], [`/doc/case${CASE}/x.msg`]])('answers 400 for %s and asks the database nothing', async (key) => {
+      const d = db({ bAllowed: true, bAdmin: true });
+      await expect(caseObjectKeyAccess(d, USER, key)).resolves.toEqual({ ok: false, status: 400 });
+      expect(d.rowQuery).not.toHaveBeenCalled();
+    });
+
+    it.each([[undefined], ['not-a-uuid'], [42]])('refuses caller %p with 403 and asks nothing', async (who) => {
+      const d = db({ bAllowed: true, bAdmin: true });
+      await expect(caseObjectKeyAccess(d, who as any, KEY)).resolves.toEqual({ ok: false, status: 403 });
+      expect(d.rowQuery).not.toHaveBeenCalled();
+    });
+
+    it.each([['fail'], ['throw']])('answers 500 when the lookup %s', async (mode) => {
+      await expect(caseObjectKeyAccess(db(mode as any), USER, KEY)).resolves.toEqual({ ok: false, status: 500 });
     });
   });
 });

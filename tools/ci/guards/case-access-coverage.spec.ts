@@ -80,6 +80,13 @@ const LIMIT_HELPERS = [
  */
 const CHUNKS_SERVICE = 'apps/upload/src/services/chunks-upload/chunks-upload.service.ts';
 const CASEACTIVITY_SERVICE = 'apps/coreapi/src/services/caseactivity/caseactivity.service.ts';
+const EMAIL_CONTROLLER = 'apps/coreapi/src/controllers/email/email/email.controller.ts';
+// The e-mail routes' case is inside cPath (a bucket key): EmailController.allow() works it out and runs the limit itself.
+// CommonModule mounts the controller in coreapi, download and export, so each app credits it.
+const EMAIL_CHECKS: Record<string, [string, string]> = {
+  'GET /email/getattechment': [EMAIL_CONTROLLER, 'assertCaseAccessLimit(this.gate'],
+  'GET /email/getemailparse': [EMAIL_CONTROLLER, 'assertCaseAccessLimit(this.gate'],
+};
 const EXPLICIT_CHECKS: Record<string, Record<string, [string, string]>> = {
   upload: {
     'GET /upload/status': [CHUNKS_SERVICE, 'assertUploadWithinLimit(this.gate'],
@@ -91,7 +98,10 @@ const EXPLICIT_CHECKS: Record<string, Record<string, [string, string]>> = {
   // runs the helper itself.
   coreapi: {
     'GET /caseactivity/download': [CASEACTIVITY_SERVICE, 'assertCaseAccessLimit(this.gate'],
+    ...EMAIL_CHECKS,
   },
+  download: { ...EMAIL_CHECKS },
+  export: { ...EMAIL_CHECKS },
 };
 
 /**
