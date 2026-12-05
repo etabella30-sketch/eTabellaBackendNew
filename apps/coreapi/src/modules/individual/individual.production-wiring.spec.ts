@@ -9,6 +9,7 @@ import { DbService } from '@app/global/db/pg/db.service';
 import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
 import { CloudPlatformModule } from '@app/platform-cloud';
 import { IndividualModule } from './individual.module';
+import { withActiveAccountCache } from '@app/global/middleware/account-status.testing';
 
 const SECRET = 'individual-module-test-secret';
 const USER = '11111111-1111-4111-8111-111111111111';
@@ -31,7 +32,7 @@ describe('production IndividualModule fact route wiring', () => {
   beforeAll(async () => {
     const testing = await Test.createTestingModule({ imports: [ProductionIndividualHarness] })
       .overrideProvider(DbService).useValue(db)
-      .overrideProvider(RedisDbService).useValue({ getValue: jest.fn(async () => JSON.stringify({ id: 'browser-1', a: false })) })
+      .overrideProvider(RedisDbService).useValue({ getValue: jest.fn(withActiveAccountCache(async () => JSON.stringify({ id: 'browser-1', a: false }))) })
       .overrideProvider(ConfigService).useValue({ get: (key: string) => key === 'JWT_SECRET' ? SECRET : undefined })
       .overrideProvider(getRedisConnectionToken()).useValue({})
       .overrideProvider('KAFKA_SERVICE').useValue({ connect: jest.fn(), close: jest.fn(), emit: jest.fn(), send: jest.fn() })

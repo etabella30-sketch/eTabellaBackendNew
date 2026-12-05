@@ -2,7 +2,7 @@ import { HttpException, Logger } from '@nestjs/common';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { CASE_MEMBER_SQL } from '@app/permissions';
+import { ACTIVE_CASE_MEMBER_SQL } from '@app/permissions';
 import { CaseactivityService } from './caseactivity.service';
 
 // CaseactivityService.downloadFile with a fake express `res`: the branches an HTTP test cannot reach cleanly
@@ -60,7 +60,7 @@ describe('CaseactivityService.downloadFile (fake res)', () => {
   it('asks membership with the bound parameters (case, verified caller) and serves the resolved path', async () => {
     const res = fakeRes();
     await call(REL, res, MEMBER, false);
-    expect(rowQuery).toHaveBeenCalledWith(CASE_MEMBER_SQL, [CASE, MEMBER]);
+    expect(rowQuery).toHaveBeenCalledWith(ACTIVE_CASE_MEMBER_SQL, [CASE, MEMBER]);
     expect(res.download).toHaveBeenCalledWith(path.resolve(assets, REL), 'Pagination_1733300000000.xlsx', expect.any(Function));
   });
 
@@ -117,7 +117,7 @@ describe('CaseactivityService.downloadFile (fake res)', () => {
     rowQuery.mockImplementation(async () => ({ success: true, data: [] }));
     const res = fakeRes();
     expect(await refusal(call(REL, res, MEMBER, undefined))).toEqual({ status: 403, body: { msg: -1, value: 'Case access required' } });
-    expect(rowQuery).toHaveBeenCalledWith(CASE_MEMBER_SQL, [CASE, MEMBER]);
+    expect(rowQuery).toHaveBeenCalledWith(ACTIVE_CASE_MEMBER_SQL, [CASE, MEMBER]);
     expect(res.download).not.toHaveBeenCalled();
   });
 

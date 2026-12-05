@@ -6,9 +6,9 @@ import { caseAccessException, isCaseAccessEnforced } from './case-access.interce
 const logger = new Logger('CaseAccessLimit');
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** $1 = nUserid. The same admin test the download / export / upload access SQL uses (UserMaster.isAdmin). */
+/** $1 = nUserid. A platform admin whose account is active (UserMaster.isAdmin and cStatus 'A', as the download / export gates, G2). */
 export const CASE_ACCESS_ADMIN_SQL =
-  `SELECT EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true) AS "bAdmin"`;
+  `SELECT EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true AND u."cStatus" = 'A') AS "bAdmin"`;
 
 /**
  * The access limit for a handler that works the case out itself (the download, export and upload helpers), after it

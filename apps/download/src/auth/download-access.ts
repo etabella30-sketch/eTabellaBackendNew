@@ -59,7 +59,8 @@ FROM (
         SELECT DISTINCT s."nCaseid"::text
         FROM "BundleDetail" bd
         JOIN "SectionMaster" s ON s."nSectionid" = bd."nSectionid"
-        JOIN "TeamRelation" tr ON tr."nCaseid" = s."nCaseid" AND tr."nUserid" = $1::uuid
+        JOIN "TeamRelation" tr ON tr."nCaseid" = s."nCaseid" AND tr."nUserid" = $1::uuid AND tr."cStatus" = 'A'
+        JOIN "UserMaster" um ON um."nUserid" = tr."nUserid" AND um."cStatus" = 'A'
         WHERE bd."cPath" = $2
     ) AS "aCases"
 ) x
@@ -78,8 +79,8 @@ SELECT (
         SELECT 1 FROM "SectionMaster" s WHERE s."nSectionid" = $3::uuid AND s."nCaseid" = $2::uuid
     ))
     AND (
-        EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true)
-        OR EXISTS (SELECT 1 FROM "TeamRelation" tr WHERE tr."nCaseid" = $2::uuid AND tr."nUserid" = $1::uuid)
+        EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true AND u."cStatus" = 'A')
+        OR EXISTS (SELECT 1 FROM "TeamRelation" tr JOIN "UserMaster" um ON um."nUserid" = tr."nUserid" AND um."cStatus" = 'A' WHERE tr."nCaseid" = $2::uuid AND tr."nUserid" = $1::uuid AND tr."cStatus" = 'A')
     )
 ) AS "bAllowed"
 `;
@@ -223,7 +224,7 @@ export function presentReportCase(params: unknown): string | null {
  */
 export const KEY_OWN_CASES_SQL = `
 SELECT c."nCaseid"::text AS "nCaseid",
-       EXISTS (SELECT 1 FROM "TeamRelation" tr WHERE tr."nCaseid" = c."nCaseid" AND tr."nUserid" = $1::uuid) AS "bMember"
+       EXISTS (SELECT 1 FROM "TeamRelation" tr JOIN "UserMaster" um ON um."nUserid" = tr."nUserid" AND um."cStatus" = 'A' WHERE tr."nCaseid" = c."nCaseid" AND tr."nUserid" = $1::uuid AND tr."cStatus" = 'A') AS "bMember"
 FROM "CaseMaster" c
 WHERE c."nCaseid" = $2::uuid OR c."ZnCaseid" = $3::int
 `;
@@ -238,7 +239,8 @@ SELECT s."nCaseid"::text AS "nCaseid"
 FROM "BundleDetail" bd
 LEFT JOIN "BundleMaster" bm ON bm."nBundleid" = bd."nBundleid"
 JOIN "SectionMaster" s ON s."nSectionid" = COALESCE(bd."nSectionid", bm."nSectionid")
-JOIN "TeamRelation" tr ON tr."nCaseid" = s."nCaseid" AND tr."nUserid" = $1::uuid
+JOIN "TeamRelation" tr ON tr."nCaseid" = s."nCaseid" AND tr."nUserid" = $1::uuid AND tr."cStatus" = 'A'
+JOIN "UserMaster" um ON um."nUserid" = tr."nUserid" AND um."cStatus" = 'A'
 WHERE bd."cPath" = $2
 `;
 

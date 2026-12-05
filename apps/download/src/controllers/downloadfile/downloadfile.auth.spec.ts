@@ -16,6 +16,7 @@ import { DownloadModule } from '../../download.module';
 import { DownloadService } from '../../download.service';
 import { DownloadfileService } from '../../services/downloadfile/downloadfile.service';
 import { PresentReportService } from '../../services/present-report/present-report.service';
+import { withActiveAccountCache } from '@app/global/middleware/account-status.testing';
 
 // A real Nest HTTP app built from the download app's own controller list and its own
 // DownloadModule.configure() (the middleware wiring), with the global pipe and filter main.ts
@@ -93,7 +94,7 @@ const rowQuery = jest.fn(async (sql: string, p: any[]) => {
 const gate = { check: jest.fn(async (..._args: unknown[]): Promise<any> => ({ kind: 'pass' })) };
 const db = { rowQuery, executeRef };
 const rds = {
-    getValue: jest.fn(async (key: string) => JSON.stringify(BROWSERS[key.replace('user/', '')] ?? null)),
+    getValue: jest.fn(withActiveAccountCache(async (key: string) => JSON.stringify(BROWSERS[key.replace('user/', '')] ?? null))),
     deleteValue: jest.fn(),
 };
 const files = {

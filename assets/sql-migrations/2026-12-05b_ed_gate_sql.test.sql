@@ -10,7 +10,7 @@
 --     127.0.0.1:25433). It refuses any other database (etabella_tech_uuid included), and a database that already has
 --     a "UserMaster" table.
 --   * It creates the few tables the statements read (only the columns they touch, plus keys), three users (a member
---     of cases A and C, a global admin on no team, a member of case B, and for S23-S26 inactive memberships / accounts), and runs S01-S26. Each check prints
+--     of cases A and C, a global admin on no team, a member of case B, and for S23-S47 inactive memberships / accounts), and runs S01-S47. Each check prints
 --     "Snn ok" or stops with an ERROR naming what it got.
 --   * The statement texts below are copied verbatim from the apps; tools/ci/guards/ed-gate-sql.spec.ts fails when
 --     they drift, so regenerate this file after changing a gate's SQL.
@@ -60,6 +60,11 @@ INSERT INTO public."ExportMaster" VALUES ('e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1'
   ('ec1ec1ec-ec1e-4c1e-8c1e-c1ec1ec1ec1e', 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', '11111111-1111-4111-8111-111111111111', 'export/ex55/shared.pdf');
 INSERT INTO public."ExportDetail" ("nExportid", "cPath") VALUES ('e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1', 'export/ed987/modified.pdf');
 INSERT INTO public."OutputDataExport" VALUES ('da0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', '11111111-1111-4111-8111-111111111111');
+-- G2 (S27-S47): exports and case-data exports created by the inactive-row user (A), the inactive-account user (A) and the
+-- inactive global admin (B, a case they are not on), so the creator-bound re-run rules can be tried for each.
+INSERT INTO public."ExportMaster" VALUES ('e4e4e4e4-e4e4-4e4e-8e4e-e4e4e4e4e4e4', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', '44444444-4444-4444-8444-444444444444', 'export/ex4444/inactive-row.pdf'), ('e5e5e5e5-e5e5-4e5e-8e5e-e5e5e5e5e5e5', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', '55555555-5555-4555-8555-555555555555', 'export/ex5555/inactive-account.pdf'),
+  ('e6e6e6e6-e6e6-4e6e-8e6e-e6e6e6e6e6e6', 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', '66666666-6666-4666-8666-666666666666', 'export/ex6666/inactive-admin.pdf');
+INSERT INTO public."OutputDataExport" VALUES ('d4d4d4d4-d4d4-4d4d-8d4d-d4d4d4d4d4d4', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', '44444444-4444-4444-8444-444444444444'), ('d5d5d5d5-d5d5-4d5d-8d5d-d5d5d5d5d5d5', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', '55555555-5555-4555-8555-555555555555'), ('d6d6d6d6-d6d6-4d6d-8d6d-d6d6d6d6d6d6', 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', '66666666-6666-4666-8666-666666666666');
 
 -- The statements, verbatim from the apps.
 CREATE TEMP TABLE ed_gate_sql (name text PRIMARY KEY, sql text NOT NULL);
@@ -88,7 +93,8 @@ FROM (
         SELECT DISTINCT s."nCaseid"::text
         FROM "BundleDetail" bd
         JOIN "SectionMaster" s ON s."nSectionid" = bd."nSectionid"
-        JOIN "TeamRelation" tr ON tr."nCaseid" = s."nCaseid" AND tr."nUserid" = $1::uuid
+        JOIN "TeamRelation" tr ON tr."nCaseid" = s."nCaseid" AND tr."nUserid" = $1::uuid AND tr."cStatus" = 'A'
+        JOIN "UserMaster" um ON um."nUserid" = tr."nUserid" AND um."cStatus" = 'A'
         WHERE bd."cPath" = $2
     ) AS "aCases"
 ) x
@@ -97,15 +103,16 @@ $sql$);
 -- apps/downloadapi/src/auth/job-access.ts
 INSERT INTO ed_gate_sql VALUES ('JOB_ACCESS_SQL', $sql$
 SELECT (
-    EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true)
+    EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true AND u."cStatus" = 'A')
     OR EXISTS (
         SELECT 1
         FROM download."ProcessMaster" p
-        JOIN "TeamRelation" tr ON tr."nCaseid" = p."nCaseid" AND tr."nUserid" = $1::uuid
+        JOIN "TeamRelation" tr ON tr."nCaseid" = p."nCaseid" AND tr."nUserid" = $1::uuid AND tr."cStatus" = 'A'
+        JOIN "UserMaster" um ON um."nUserid" = tr."nUserid" AND um."cStatus" = 'A'
         WHERE p."nDPid" = $2::uuid
     )
 ) AS "bAllowed",
-EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true) AS "bAdmin",
+EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true AND u."cStatus" = 'A') AS "bAdmin",
 (SELECT p."nCaseid"::text FROM download."ProcessMaster" p WHERE p."nDPid" = $2::uuid) AS "nCaseid"
 $sql$);
 
@@ -122,14 +129,14 @@ WITH x AS (
 SELECT EXISTS (
     SELECT 1
     FROM x
-    WHERE EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true)
-       OR EXISTS (SELECT 1 FROM "TeamRelation" tr WHERE tr."nCaseid" = x."nCaseid" AND tr."nUserid" = $1::uuid)
+    WHERE EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true AND u."cStatus" = 'A')
+       OR EXISTS (SELECT 1 FROM "TeamRelation" tr JOIN "UserMaster" um ON um."nUserid" = tr."nUserid" AND um."cStatus" = 'A' WHERE tr."nCaseid" = x."nCaseid" AND tr."nUserid" = $1::uuid AND tr."cStatus" = 'A')
 ) AS "bAllowed",
-EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true) AS "bAdmin",
+EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true AND u."cStatus" = 'A') AS "bAdmin",
 ARRAY(
     SELECT DISTINCT x."nCaseid"::text
     FROM x
-    WHERE EXISTS (SELECT 1 FROM "TeamRelation" tr WHERE tr."nCaseid" = x."nCaseid" AND tr."nUserid" = $1::uuid)
+    WHERE EXISTS (SELECT 1 FROM "TeamRelation" tr JOIN "UserMaster" um ON um."nUserid" = tr."nUserid" AND um."cStatus" = 'A' WHERE tr."nCaseid" = x."nCaseid" AND tr."nUserid" = $1::uuid AND tr."cStatus" = 'A')
 ) AS "aCases"
 $sql$);
 
@@ -141,11 +148,11 @@ SELECT EXISTS (
     WHERE em."nExportid" = $2::uuid
       AND em."nUserid" = $1::uuid
       AND (
-        EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true)
-        OR EXISTS (SELECT 1 FROM "TeamRelation" tr WHERE tr."nCaseid" = em."nCaseid" AND tr."nUserid" = $1::uuid)
+        EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true AND u."cStatus" = 'A')
+        OR EXISTS (SELECT 1 FROM "TeamRelation" tr JOIN "UserMaster" um ON um."nUserid" = tr."nUserid" AND um."cStatus" = 'A' WHERE tr."nCaseid" = em."nCaseid" AND tr."nUserid" = $1::uuid AND tr."cStatus" = 'A')
       )
 ) AS "bAllowed",
-EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true) AS "bAdmin",
+EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true AND u."cStatus" = 'A') AS "bAdmin",
 (SELECT em."nCaseid"::text FROM "ExportMaster" em WHERE em."nExportid" = $2::uuid) AS "nCaseid"
 $sql$);
 
@@ -157,11 +164,11 @@ SELECT EXISTS (
     WHERE o."nExportid" = $2::uuid
       AND o."nCreateId" = $1::uuid
       AND (
-        EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true)
-        OR EXISTS (SELECT 1 FROM "TeamRelation" tr WHERE tr."nCaseid" = o."nCaseid" AND tr."nUserid" = $1::uuid)
+        EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true AND u."cStatus" = 'A')
+        OR EXISTS (SELECT 1 FROM "TeamRelation" tr JOIN "UserMaster" um ON um."nUserid" = tr."nUserid" AND um."cStatus" = 'A' WHERE tr."nCaseid" = o."nCaseid" AND tr."nUserid" = $1::uuid AND tr."cStatus" = 'A')
       )
 ) AS "bAllowed",
-EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true) AS "bAdmin",
+EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true AND u."cStatus" = 'A') AS "bAdmin",
 (SELECT o."nCaseid"::text FROM "OutputDataExport" o WHERE o."nExportid" = $2::uuid) AS "nCaseid"
 $sql$);
 
@@ -172,11 +179,11 @@ SELECT EXISTS (
     FROM "OutputDataExport" o
     WHERE o."nExportid" = $2::uuid
       AND (
-        EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true)
-        OR EXISTS (SELECT 1 FROM "TeamRelation" tr WHERE tr."nCaseid" = o."nCaseid" AND tr."nUserid" = $1::uuid)
+        EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true AND u."cStatus" = 'A')
+        OR EXISTS (SELECT 1 FROM "TeamRelation" tr JOIN "UserMaster" um ON um."nUserid" = tr."nUserid" AND um."cStatus" = 'A' WHERE tr."nCaseid" = o."nCaseid" AND tr."nUserid" = $1::uuid AND tr."cStatus" = 'A')
       )
 ) AS "bAllowed",
-EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true) AS "bAdmin",
+EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true AND u."cStatus" = 'A') AS "bAdmin",
 (SELECT o."nCaseid"::text FROM "OutputDataExport" o WHERE o."nExportid" = $2::uuid) AS "nCaseid"
 $sql$);
 
@@ -388,4 +395,172 @@ DO $t$ DECLARE got jsonb; BEGIN
   RAISE NOTICE 'S26 ok';
 END $t$;
 
-\echo 'ED gate SQL test: S01-S26 passed'
+-- S27 KEY_DOCUMENT_ACCESS_SQL: inactive TeamRelation row
+DO $t$ DECLARE got jsonb; BEGIN
+  EXECUTE 'SELECT to_jsonb(r) FROM (' || (SELECT sql FROM ed_gate_sql WHERE name = 'KEY_DOCUMENT_ACCESS_SQL') || ') r' INTO got USING '44444444-4444-4444-8444-444444444444'::text, 'doc/case1154/dc_77.pdf'::text;
+  IF got ? 'aCases' THEN got := jsonb_set(got, '{aCases}', COALESCE((SELECT jsonb_agg(v ORDER BY v) FROM jsonb_array_elements_text(got->'aCases') v), '[]'::jsonb)); END IF;
+  IF got IS DISTINCT FROM '{"bAllowed":false,"aCases":[]}'::jsonb THEN RAISE EXCEPTION 'S27 KEY_DOCUMENT_ACCESS_SQL (inactive TeamRelation row): got %', got; END IF;
+  RAISE NOTICE 'S27 ok';
+END $t$;
+
+-- S28 KEY_DOCUMENT_ACCESS_SQL: active row, inactive account
+DO $t$ DECLARE got jsonb; BEGIN
+  EXECUTE 'SELECT to_jsonb(r) FROM (' || (SELECT sql FROM ed_gate_sql WHERE name = 'KEY_DOCUMENT_ACCESS_SQL') || ') r' INTO got USING '55555555-5555-4555-8555-555555555555'::text, 'doc/case1154/dc_77.pdf'::text;
+  IF got ? 'aCases' THEN got := jsonb_set(got, '{aCases}', COALESCE((SELECT jsonb_agg(v ORDER BY v) FROM jsonb_array_elements_text(got->'aCases') v), '[]'::jsonb)); END IF;
+  IF got IS DISTINCT FROM '{"bAllowed":false,"aCases":[]}'::jsonb THEN RAISE EXCEPTION 'S28 KEY_DOCUMENT_ACCESS_SQL (active row, inactive account): got %', got; END IF;
+  RAISE NOTICE 'S28 ok';
+END $t$;
+
+-- S29 KEY_DOCUMENT_ACCESS_SQL: TeamRelation row with no status
+DO $t$ DECLARE got jsonb; BEGIN
+  EXECUTE 'SELECT to_jsonb(r) FROM (' || (SELECT sql FROM ed_gate_sql WHERE name = 'KEY_DOCUMENT_ACCESS_SQL') || ') r' INTO got USING '77777777-7777-4777-8777-777777777777'::text, 'doc/case1154/dc_77.pdf'::text;
+  IF got ? 'aCases' THEN got := jsonb_set(got, '{aCases}', COALESCE((SELECT jsonb_agg(v ORDER BY v) FROM jsonb_array_elements_text(got->'aCases') v), '[]'::jsonb)); END IF;
+  IF got IS DISTINCT FROM '{"bAllowed":false,"aCases":[]}'::jsonb THEN RAISE EXCEPTION 'S29 KEY_DOCUMENT_ACCESS_SQL (TeamRelation row with no status): got %', got; END IF;
+  RAISE NOTICE 'S29 ok';
+END $t$;
+
+-- S30 JOB_ACCESS_SQL: inactive TeamRelation row
+DO $t$ DECLARE got jsonb; BEGIN
+  EXECUTE 'SELECT to_jsonb(r) FROM (' || (SELECT sql FROM ed_gate_sql WHERE name = 'JOB_ACCESS_SQL') || ') r' INTO got USING '44444444-4444-4444-8444-444444444444'::text, 'c0c0a0a0-a0a0-4a0a-8a0a-a0a0a0a0a0a0'::text;
+  IF got ? 'aCases' THEN got := jsonb_set(got, '{aCases}', COALESCE((SELECT jsonb_agg(v ORDER BY v) FROM jsonb_array_elements_text(got->'aCases') v), '[]'::jsonb)); END IF;
+  IF got IS DISTINCT FROM '{"bAllowed":false,"bAdmin":false,"nCaseid":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}'::jsonb THEN RAISE EXCEPTION 'S30 JOB_ACCESS_SQL (inactive TeamRelation row): got %', got; END IF;
+  RAISE NOTICE 'S30 ok';
+END $t$;
+
+-- S31 JOB_ACCESS_SQL: active row, inactive account
+DO $t$ DECLARE got jsonb; BEGIN
+  EXECUTE 'SELECT to_jsonb(r) FROM (' || (SELECT sql FROM ed_gate_sql WHERE name = 'JOB_ACCESS_SQL') || ') r' INTO got USING '55555555-5555-4555-8555-555555555555'::text, 'c0c0a0a0-a0a0-4a0a-8a0a-a0a0a0a0a0a0'::text;
+  IF got ? 'aCases' THEN got := jsonb_set(got, '{aCases}', COALESCE((SELECT jsonb_agg(v ORDER BY v) FROM jsonb_array_elements_text(got->'aCases') v), '[]'::jsonb)); END IF;
+  IF got IS DISTINCT FROM '{"bAllowed":false,"bAdmin":false,"nCaseid":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}'::jsonb THEN RAISE EXCEPTION 'S31 JOB_ACCESS_SQL (active row, inactive account): got %', got; END IF;
+  RAISE NOTICE 'S31 ok';
+END $t$;
+
+-- S32 JOB_ACCESS_SQL: global admin with an inactive account
+DO $t$ DECLARE got jsonb; BEGIN
+  EXECUTE 'SELECT to_jsonb(r) FROM (' || (SELECT sql FROM ed_gate_sql WHERE name = 'JOB_ACCESS_SQL') || ') r' INTO got USING '66666666-6666-4666-8666-666666666666'::text, 'c0c0a0a0-a0a0-4a0a-8a0a-a0a0a0a0a0a0'::text;
+  IF got ? 'aCases' THEN got := jsonb_set(got, '{aCases}', COALESCE((SELECT jsonb_agg(v ORDER BY v) FROM jsonb_array_elements_text(got->'aCases') v), '[]'::jsonb)); END IF;
+  IF got IS DISTINCT FROM '{"bAllowed":false,"bAdmin":false,"nCaseid":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}'::jsonb THEN RAISE EXCEPTION 'S32 JOB_ACCESS_SQL (global admin with an inactive account): got %', got; END IF;
+  RAISE NOTICE 'S32 ok';
+END $t$;
+
+-- S33 EXPORT_KEY_ACCESS_SQL: inactive TeamRelation row
+DO $t$ DECLARE got jsonb; BEGIN
+  EXECUTE 'SELECT to_jsonb(r) FROM (' || (SELECT sql FROM ed_gate_sql WHERE name = 'EXPORT_KEY_ACCESS_SQL') || ') r' INTO got USING '44444444-4444-4444-8444-444444444444'::text, 'export/ex1234/final.pdf'::text;
+  IF got ? 'aCases' THEN got := jsonb_set(got, '{aCases}', COALESCE((SELECT jsonb_agg(v ORDER BY v) FROM jsonb_array_elements_text(got->'aCases') v), '[]'::jsonb)); END IF;
+  IF got IS DISTINCT FROM '{"bAllowed":false,"bAdmin":false,"aCases":[]}'::jsonb THEN RAISE EXCEPTION 'S33 EXPORT_KEY_ACCESS_SQL (inactive TeamRelation row): got %', got; END IF;
+  RAISE NOTICE 'S33 ok';
+END $t$;
+
+-- S34 EXPORT_KEY_ACCESS_SQL: active row, inactive account
+DO $t$ DECLARE got jsonb; BEGIN
+  EXECUTE 'SELECT to_jsonb(r) FROM (' || (SELECT sql FROM ed_gate_sql WHERE name = 'EXPORT_KEY_ACCESS_SQL') || ') r' INTO got USING '55555555-5555-4555-8555-555555555555'::text, 'export/ed987/modified.pdf'::text;
+  IF got ? 'aCases' THEN got := jsonb_set(got, '{aCases}', COALESCE((SELECT jsonb_agg(v ORDER BY v) FROM jsonb_array_elements_text(got->'aCases') v), '[]'::jsonb)); END IF;
+  IF got IS DISTINCT FROM '{"bAllowed":false,"bAdmin":false,"aCases":[]}'::jsonb THEN RAISE EXCEPTION 'S34 EXPORT_KEY_ACCESS_SQL (active row, inactive account): got %', got; END IF;
+  RAISE NOTICE 'S34 ok';
+END $t$;
+
+-- S35 EXPORT_KEY_ACCESS_SQL: global admin with an inactive account
+DO $t$ DECLARE got jsonb; BEGIN
+  EXECUTE 'SELECT to_jsonb(r) FROM (' || (SELECT sql FROM ed_gate_sql WHERE name = 'EXPORT_KEY_ACCESS_SQL') || ') r' INTO got USING '66666666-6666-4666-8666-666666666666'::text, 'export/ex1234/final.pdf'::text;
+  IF got ? 'aCases' THEN got := jsonb_set(got, '{aCases}', COALESCE((SELECT jsonb_agg(v ORDER BY v) FROM jsonb_array_elements_text(got->'aCases') v), '[]'::jsonb)); END IF;
+  IF got IS DISTINCT FROM '{"bAllowed":false,"bAdmin":false,"aCases":[]}'::jsonb THEN RAISE EXCEPTION 'S35 EXPORT_KEY_ACCESS_SQL (global admin with an inactive account): got %', got; END IF;
+  RAISE NOTICE 'S35 ok';
+END $t$;
+
+-- S36 EXPORT_KEY_ACCESS_SQL: own export, inactive TeamRelation row
+DO $t$ DECLARE got jsonb; BEGIN
+  EXECUTE 'SELECT to_jsonb(r) FROM (' || (SELECT sql FROM ed_gate_sql WHERE name = 'EXPORT_KEY_ACCESS_SQL') || ') r' INTO got USING '44444444-4444-4444-8444-444444444444'::text, 'export/ex4444/inactive-row.pdf'::text;
+  IF got ? 'aCases' THEN got := jsonb_set(got, '{aCases}', COALESCE((SELECT jsonb_agg(v ORDER BY v) FROM jsonb_array_elements_text(got->'aCases') v), '[]'::jsonb)); END IF;
+  IF got IS DISTINCT FROM '{"bAllowed":false,"bAdmin":false,"aCases":[]}'::jsonb THEN RAISE EXCEPTION 'S36 EXPORT_KEY_ACCESS_SQL (own export, inactive TeamRelation row): got %', got; END IF;
+  RAISE NOTICE 'S36 ok';
+END $t$;
+
+-- S37 EXPORT_RERUN_ACCESS_SQL: creator, inactive TeamRelation row
+DO $t$ DECLARE got jsonb; BEGIN
+  EXECUTE 'SELECT to_jsonb(r) FROM (' || (SELECT sql FROM ed_gate_sql WHERE name = 'EXPORT_RERUN_ACCESS_SQL') || ') r' INTO got USING '44444444-4444-4444-8444-444444444444'::text, 'e4e4e4e4-e4e4-4e4e-8e4e-e4e4e4e4e4e4'::text;
+  IF got ? 'aCases' THEN got := jsonb_set(got, '{aCases}', COALESCE((SELECT jsonb_agg(v ORDER BY v) FROM jsonb_array_elements_text(got->'aCases') v), '[]'::jsonb)); END IF;
+  IF got IS DISTINCT FROM '{"bAllowed":false,"bAdmin":false,"nCaseid":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}'::jsonb THEN RAISE EXCEPTION 'S37 EXPORT_RERUN_ACCESS_SQL (creator, inactive TeamRelation row): got %', got; END IF;
+  RAISE NOTICE 'S37 ok';
+END $t$;
+
+-- S38 EXPORT_RERUN_ACCESS_SQL: creator, active row, inactive account
+DO $t$ DECLARE got jsonb; BEGIN
+  EXECUTE 'SELECT to_jsonb(r) FROM (' || (SELECT sql FROM ed_gate_sql WHERE name = 'EXPORT_RERUN_ACCESS_SQL') || ') r' INTO got USING '55555555-5555-4555-8555-555555555555'::text, 'e5e5e5e5-e5e5-4e5e-8e5e-e5e5e5e5e5e5'::text;
+  IF got ? 'aCases' THEN got := jsonb_set(got, '{aCases}', COALESCE((SELECT jsonb_agg(v ORDER BY v) FROM jsonb_array_elements_text(got->'aCases') v), '[]'::jsonb)); END IF;
+  IF got IS DISTINCT FROM '{"bAllowed":false,"bAdmin":false,"nCaseid":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}'::jsonb THEN RAISE EXCEPTION 'S38 EXPORT_RERUN_ACCESS_SQL (creator, active row, inactive account): got %', got; END IF;
+  RAISE NOTICE 'S38 ok';
+END $t$;
+
+-- S39 EXPORT_RERUN_ACCESS_SQL: creator, global admin with an inactive account
+DO $t$ DECLARE got jsonb; BEGIN
+  EXECUTE 'SELECT to_jsonb(r) FROM (' || (SELECT sql FROM ed_gate_sql WHERE name = 'EXPORT_RERUN_ACCESS_SQL') || ') r' INTO got USING '66666666-6666-4666-8666-666666666666'::text, 'e6e6e6e6-e6e6-4e6e-8e6e-e6e6e6e6e6e6'::text;
+  IF got ? 'aCases' THEN got := jsonb_set(got, '{aCases}', COALESCE((SELECT jsonb_agg(v ORDER BY v) FROM jsonb_array_elements_text(got->'aCases') v), '[]'::jsonb)); END IF;
+  IF got IS DISTINCT FROM '{"bAllowed":false,"bAdmin":false,"nCaseid":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"}'::jsonb THEN RAISE EXCEPTION 'S39 EXPORT_RERUN_ACCESS_SQL (creator, global admin with an inactive account): got %', got; END IF;
+  RAISE NOTICE 'S39 ok';
+END $t$;
+
+-- S40 DATA_EXPORT_RERUN_ACCESS_SQL: creator, inactive TeamRelation row
+DO $t$ DECLARE got jsonb; BEGIN
+  EXECUTE 'SELECT to_jsonb(r) FROM (' || (SELECT sql FROM ed_gate_sql WHERE name = 'DATA_EXPORT_RERUN_ACCESS_SQL') || ') r' INTO got USING '44444444-4444-4444-8444-444444444444'::text, 'd4d4d4d4-d4d4-4d4d-8d4d-d4d4d4d4d4d4'::text;
+  IF got ? 'aCases' THEN got := jsonb_set(got, '{aCases}', COALESCE((SELECT jsonb_agg(v ORDER BY v) FROM jsonb_array_elements_text(got->'aCases') v), '[]'::jsonb)); END IF;
+  IF got IS DISTINCT FROM '{"bAllowed":false,"bAdmin":false,"nCaseid":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}'::jsonb THEN RAISE EXCEPTION 'S40 DATA_EXPORT_RERUN_ACCESS_SQL (creator, inactive TeamRelation row): got %', got; END IF;
+  RAISE NOTICE 'S40 ok';
+END $t$;
+
+-- S41 DATA_EXPORT_RERUN_ACCESS_SQL: creator, active row, inactive account
+DO $t$ DECLARE got jsonb; BEGIN
+  EXECUTE 'SELECT to_jsonb(r) FROM (' || (SELECT sql FROM ed_gate_sql WHERE name = 'DATA_EXPORT_RERUN_ACCESS_SQL') || ') r' INTO got USING '55555555-5555-4555-8555-555555555555'::text, 'd5d5d5d5-d5d5-4d5d-8d5d-d5d5d5d5d5d5'::text;
+  IF got ? 'aCases' THEN got := jsonb_set(got, '{aCases}', COALESCE((SELECT jsonb_agg(v ORDER BY v) FROM jsonb_array_elements_text(got->'aCases') v), '[]'::jsonb)); END IF;
+  IF got IS DISTINCT FROM '{"bAllowed":false,"bAdmin":false,"nCaseid":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}'::jsonb THEN RAISE EXCEPTION 'S41 DATA_EXPORT_RERUN_ACCESS_SQL (creator, active row, inactive account): got %', got; END IF;
+  RAISE NOTICE 'S41 ok';
+END $t$;
+
+-- S42 DATA_EXPORT_RERUN_ACCESS_SQL: creator, global admin with an inactive account
+DO $t$ DECLARE got jsonb; BEGIN
+  EXECUTE 'SELECT to_jsonb(r) FROM (' || (SELECT sql FROM ed_gate_sql WHERE name = 'DATA_EXPORT_RERUN_ACCESS_SQL') || ') r' INTO got USING '66666666-6666-4666-8666-666666666666'::text, 'd6d6d6d6-d6d6-4d6d-8d6d-d6d6d6d6d6d6'::text;
+  IF got ? 'aCases' THEN got := jsonb_set(got, '{aCases}', COALESCE((SELECT jsonb_agg(v ORDER BY v) FROM jsonb_array_elements_text(got->'aCases') v), '[]'::jsonb)); END IF;
+  IF got IS DISTINCT FROM '{"bAllowed":false,"bAdmin":false,"nCaseid":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"}'::jsonb THEN RAISE EXCEPTION 'S42 DATA_EXPORT_RERUN_ACCESS_SQL (creator, global admin with an inactive account): got %', got; END IF;
+  RAISE NOTICE 'S42 ok';
+END $t$;
+
+-- S43 DATA_EXPORT_READ_ACCESS_SQL: inactive TeamRelation row
+DO $t$ DECLARE got jsonb; BEGIN
+  EXECUTE 'SELECT to_jsonb(r) FROM (' || (SELECT sql FROM ed_gate_sql WHERE name = 'DATA_EXPORT_READ_ACCESS_SQL') || ') r' INTO got USING '44444444-4444-4444-8444-444444444444'::text, 'da0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a'::text;
+  IF got ? 'aCases' THEN got := jsonb_set(got, '{aCases}', COALESCE((SELECT jsonb_agg(v ORDER BY v) FROM jsonb_array_elements_text(got->'aCases') v), '[]'::jsonb)); END IF;
+  IF got IS DISTINCT FROM '{"bAllowed":false,"bAdmin":false,"nCaseid":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}'::jsonb THEN RAISE EXCEPTION 'S43 DATA_EXPORT_READ_ACCESS_SQL (inactive TeamRelation row): got %', got; END IF;
+  RAISE NOTICE 'S43 ok';
+END $t$;
+
+-- S44 DATA_EXPORT_READ_ACCESS_SQL: active row, inactive account
+DO $t$ DECLARE got jsonb; BEGIN
+  EXECUTE 'SELECT to_jsonb(r) FROM (' || (SELECT sql FROM ed_gate_sql WHERE name = 'DATA_EXPORT_READ_ACCESS_SQL') || ') r' INTO got USING '55555555-5555-4555-8555-555555555555'::text, 'da0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a'::text;
+  IF got ? 'aCases' THEN got := jsonb_set(got, '{aCases}', COALESCE((SELECT jsonb_agg(v ORDER BY v) FROM jsonb_array_elements_text(got->'aCases') v), '[]'::jsonb)); END IF;
+  IF got IS DISTINCT FROM '{"bAllowed":false,"bAdmin":false,"nCaseid":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}'::jsonb THEN RAISE EXCEPTION 'S44 DATA_EXPORT_READ_ACCESS_SQL (active row, inactive account): got %', got; END IF;
+  RAISE NOTICE 'S44 ok';
+END $t$;
+
+-- S45 DATA_EXPORT_READ_ACCESS_SQL: global admin with an inactive account
+DO $t$ DECLARE got jsonb; BEGIN
+  EXECUTE 'SELECT to_jsonb(r) FROM (' || (SELECT sql FROM ed_gate_sql WHERE name = 'DATA_EXPORT_READ_ACCESS_SQL') || ') r' INTO got USING '66666666-6666-4666-8666-666666666666'::text, 'da0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a'::text;
+  IF got ? 'aCases' THEN got := jsonb_set(got, '{aCases}', COALESCE((SELECT jsonb_agg(v ORDER BY v) FROM jsonb_array_elements_text(got->'aCases') v), '[]'::jsonb)); END IF;
+  IF got IS DISTINCT FROM '{"bAllowed":false,"bAdmin":false,"nCaseid":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}'::jsonb THEN RAISE EXCEPTION 'S45 DATA_EXPORT_READ_ACCESS_SQL (global admin with an inactive account): got %', got; END IF;
+  RAISE NOTICE 'S45 ok';
+END $t$;
+
+-- S46 DATA_EXPORT_READ_ACCESS_SQL: TeamRelation row with no status
+DO $t$ DECLARE got jsonb; BEGIN
+  EXECUTE 'SELECT to_jsonb(r) FROM (' || (SELECT sql FROM ed_gate_sql WHERE name = 'DATA_EXPORT_READ_ACCESS_SQL') || ') r' INTO got USING '77777777-7777-4777-8777-777777777777'::text, 'da0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a'::text;
+  IF got ? 'aCases' THEN got := jsonb_set(got, '{aCases}', COALESCE((SELECT jsonb_agg(v ORDER BY v) FROM jsonb_array_elements_text(got->'aCases') v), '[]'::jsonb)); END IF;
+  IF got IS DISTINCT FROM '{"bAllowed":false,"bAdmin":false,"nCaseid":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}'::jsonb THEN RAISE EXCEPTION 'S46 DATA_EXPORT_READ_ACCESS_SQL (TeamRelation row with no status): got %', got; END IF;
+  RAISE NOTICE 'S46 ok';
+END $t$;
+
+-- S47 JOB_ACCESS_SQL: TeamRelation row with no status
+DO $t$ DECLARE got jsonb; BEGIN
+  EXECUTE 'SELECT to_jsonb(r) FROM (' || (SELECT sql FROM ed_gate_sql WHERE name = 'JOB_ACCESS_SQL') || ') r' INTO got USING '77777777-7777-4777-8777-777777777777'::text, 'c0c0a0a0-a0a0-4a0a-8a0a-a0a0a0a0a0a0'::text;
+  IF got ? 'aCases' THEN got := jsonb_set(got, '{aCases}', COALESCE((SELECT jsonb_agg(v ORDER BY v) FROM jsonb_array_elements_text(got->'aCases') v), '[]'::jsonb)); END IF;
+  IF got IS DISTINCT FROM '{"bAllowed":false,"bAdmin":false,"nCaseid":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}'::jsonb THEN RAISE EXCEPTION 'S47 JOB_ACCESS_SQL (TeamRelation row with no status): got %', got; END IF;
+  RAISE NOTICE 'S47 ok';
+END $t$;
+
+\echo 'ED gate SQL test: S01-S47 passed'
