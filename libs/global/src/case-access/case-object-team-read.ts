@@ -1,5 +1,7 @@
 import { ForbiddenException, InternalServerErrorException, Logger } from '@nestjs/common';
-import { DOCLINK_OWNER_SESSION_ASSIGNED_SQL, FACT_OWNER_SESSION_ASSIGNED_SQL, isObjectId } from '@app/permissions';
+import {
+  CASE_OBJECTS_ACCESS_SQL, CaseObjectAccessRow, CaseObjectKind, caseObjectsVerdict, DOCLINK_OWNER_SESSION_ASSIGNED_SQL, FACT_OWNER_SESSION_ASSIGNED_SQL, isObjectId,
+} from '@app/permissions';
 import type { DbService } from '../db/pg/db.service';
 import type { CaseAccessGateService } from './case-access-gate';
 import { assertCaseAccessLimit } from './case-access-assert';
@@ -130,4 +132,141 @@ async function ownDocLinksBySessionAssignment(
   return rows
     .filter((row) => row?.bOwnerAssigned === true && isObjectId(row.nRefid) && isObjectId(row.nCaseid) && asked.has(row.nRefid.toLowerCase()))
     .map((row) => ({ nDocid: (row.nRefid as string).toLowerCase(), nCaseid: (row.nCaseid as string).toLowerCase() }));
+}
+
+/*
+ * Task 26 (controller ruling 2026-12-06): the remaining C1 routes (owner / share scoped rows: the assign reads and
+ * writes, coreapi fact/factdetail and fact/factissuelinks, the quick-mark, DocLink, web-link and saved-search deletes)
+ * take B2's rule above for reads AND writes, for any CASE_OBJECTS_ACCESS_SQL kind: a platform admin; an ACTIVE member
+ * of the object's case (resolved on the server); or the object's OWNER assigned to a session of that case, as the kind's
+ * own-work text answers (@app/permissions case-membership.ts: DOCLINK_ / QUICK_MARK_ / WEBLINK_ /
+ * SAVED_SEARCH_OWNER_SESSION_ASSIGNED_SQL, DOCUMENT_SESSION_ASSIGNED_SQL; FACT_OWN_WORK below for a FACT); then the
+ * access limit (assertCaseAccessLimit, switched by CASE_ACCESS_ENFORCE) of every case kept, in every branch. The
+ * route's own rule (owner, share, view) stays the route's and runs as before.
+ */
+
+/** A row of an own-work text: the object id asked, its case and whether the caller owns it and is session-assigned there. */
+export interface OwnWorkRow {
+  readonly nRefid?: unknown;
+  readonly nCaseid?: unknown;
+  readonly bOwnerAssigned?: unknown;
+}
+
+/** An own-work look-up: a batch text ($1 = the caller, $2 = the object ids, uuid[]) or a reader that answers the same rows. */
+export type OwnWorkLookup = string | ((db: Pick<DbService, 'rowQuery'>, userId: string, ids: readonly string[]) => Promise<OwnWorkRow[]>);
+
+/** A FACT's own work: FACT_OWNER_SESSION_ASSIGNED_SQL (one FACT per query, the text fix round 2 shipped), per id. */
+export const FACT_OWN_WORK: OwnWorkLookup = async (db, userId, ids) => {
+  const rows: OwnWorkRow[] = [];
+  for (const id of ids) {
+    const res: any = await db.rowQuery(FACT_OWNER_SESSION_ASSIGNED_SQL, [userId, id]);
+    if (!res?.success || !Array.isArray(res.data)) throw new Error(String(res?.error?.message ?? res?.error ?? 'no result'));
+    if (res.data[0]) rows.push({ ...res.data[0], nRefid: id });
+  }
+  return rows;
+};
+
+/** What the team rule kept, in the order asked (lower case, no duplicates); `ownWork`: those kept only by the own-work exception. */
+export interface TeamCaseObjects {
+  readonly kept: string[];
+  readonly ownWork: string[];
+}
+
+/** Runs a team look-up; any failure is the fixed 500 (the error logged only, never answered). */
+async function teamRows<T>(what: string, run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    logger.error(`${what} look-up failed: ${(error as Error)?.message ?? error}`);
+    throw new InternalServerErrorException({ msg: -1, value: CASE_OBJECT_CHECK_FAILED });
+  }
+}
+
+/** The verdict per id (no access limit yet): kept ids, the own-work ones, the cases of what was kept, and the admin answer. */
+async function teamVerdict(
+  db: Pick<DbService, 'rowQuery'>,
+  kind: CaseObjectKind,
+  userId: string,
+  asked: readonly string[],
+  ownWork: OwnWorkLookup,
+): Promise<{ kept: Set<string>; own: Set<string>; cases: Set<string>; isAdmin: boolean }> {
+  const rows = await teamRows<CaseObjectAccessRow[]>(kind, async () => {
+    const res: any = await db.rowQuery(CASE_OBJECTS_ACCESS_SQL[kind], [userId, asked]);
+    if (!res?.success || !Array.isArray(res.data)) throw new Error(String(res?.error?.message ?? res?.error ?? 'no result'));
+    return res.data;
+  });
+  const isAdmin = rows.length > 0 && rows.every((row) => row?.bAdmin === true);
+  const kept = new Set<string>();
+  const own = new Set<string>();
+  const cases = new Set<string>();
+  for (const id of asked) {
+    const verdict = caseObjectsVerdict(rows, [id], { isAdmin, refuseEnded: false });
+    if (!verdict.allowed) continue;
+    kept.add(id);
+    for (const nCaseid of verdict.cases) cases.add(nCaseid);
+  }
+  const dropped = asked.filter((id) => !kept.has(id));
+  if (dropped.length) {
+    const owned = await teamRows<OwnWorkRow[]>(`${kind} own-work`, async () => {
+      if (typeof ownWork !== 'string') return ownWork(db, userId, dropped);
+      const res: any = await db.rowQuery(ownWork, [userId, dropped]);
+      if (!res?.success || !Array.isArray(res.data)) throw new Error(String(res?.error?.message ?? res?.error ?? 'no result'));
+      return res.data;
+    });
+    for (const row of owned) {
+      if (row?.bOwnerAssigned !== true || !isObjectId(row.nRefid) || !isObjectId(row.nCaseid)) continue;
+      const id = row.nRefid.toLowerCase();
+      if (!dropped.includes(id)) continue;
+      kept.add(id);
+      own.add(id);
+      cases.add(row.nCaseid.toLowerCase());
+    }
+  }
+  return { kept, own, cases, isAdmin };
+}
+
+/**
+ * Reads (filter form): the ids among `ids` the token user `userId` may read under the rule above, in the order asked
+ * (lower case, no duplicates). Unknown, caseless and foreign ids are dropped; none (no look-up) when the caller is not
+ * a user id or no id is an object id. The access limit runs on the cases of the ids kept (403 case_access_ended / 503
+ * leave as they are). A failed look-up is a 500 with CASE_OBJECT_CHECK_FAILED.
+ */
+export async function teamCaseObjectIds(
+  gate: Pick<CaseAccessGateService, 'check'>,
+  db: Pick<DbService, 'rowQuery'>,
+  kind: CaseObjectKind,
+  userId: unknown,
+  ids: readonly unknown[],
+  ownWork: OwnWorkLookup,
+): Promise<TeamCaseObjects> {
+  const asked = [...new Set(ids.filter((id): id is string => isObjectId(id)).map((id) => id.toLowerCase()))];
+  if (!isObjectId(userId) || !asked.length) return { kept: [], ownWork: [] };
+  const verdict = await teamVerdict(db, kind, userId, asked, ownWork);
+  if (verdict.kept.size) {
+    await assertCaseAccessLimit(gate, db, userId, [...verdict.cases].map((nCaseid) => ({ nCaseid })), undefined, verdict.isAdmin);
+  }
+  return { kept: asked.filter((id) => verdict.kept.has(id)), ownWork: asked.filter((id) => verdict.own.has(id)) };
+}
+
+/**
+ * Writes (all or nothing), before any SP: 403 `{msg: -1, value: refused}` unless the caller is a user id, `ids` names
+ * at least one object id, every entry is an object id and every one passes the rule above; then the access limit of
+ * every case (its 403 / 503). A failed look-up is a 500 with CASE_OBJECT_CHECK_FAILED.
+ */
+export async function assertCanChangeCaseObjectsAsTeam(
+  gate: Pick<CaseAccessGateService, 'check'>,
+  db: Pick<DbService, 'rowQuery'>,
+  kind: CaseObjectKind,
+  userId: unknown,
+  ids: readonly unknown[],
+  ownWork: OwnWorkLookup,
+  refused: string,
+): Promise<TeamCaseObjects> {
+  const refusal = new ForbiddenException({ msg: -1, value: refused });
+  if (!isObjectId(userId) || !ids.length || !ids.every((id) => isObjectId(id))) throw refusal;
+  const asked = [...new Set((ids as string[]).map((id) => id.toLowerCase()))];
+  const verdict = await teamVerdict(db, kind, userId, asked, ownWork);
+  if (asked.some((id) => !verdict.kept.has(id))) throw refusal;
+  await assertCaseAccessLimit(gate, db, userId, [...verdict.cases].map((nCaseid) => ({ nCaseid })), undefined, verdict.isAdmin);
+  return { kept: asked, ownWork: asked.filter((id) => verdict.own.has(id)) };
 }

@@ -133,3 +133,54 @@ export const DOCLINK_OWNER_SESSION_ASSIGNED_SQL = `SELECT dm."nDocid"::text AS "
                 WHERE r."nCaseid" = dm."nCaseid" AND r."dDelDt" IS NULL AND d."nUserid" = $1::uuid
                   AND NOT public.et_case_access_ended($1::uuid, dm."nCaseid"))) AS "bOwnerAssigned"
  FROM "DocMaster" dm WHERE dm."nDocid" = ANY($2::uuid[]) AND dm."nCaseid" IS NOT NULL`;
+
+/*
+ * Task 26 (controller ruling 2026-12-06: the remaining C1 routes take Task 20 fix round 3 B2's rule for reads AND
+ * writes): the own-work exception for the other objects those routes name. Each is the DocLink text above over another
+ * table, word for word: the owner test is the object's own "nUserid" (the owner test of the route's SP / gate), the
+ * assignment clause is the FACT text's, one row per object of a case in $2. case-membership.own-work.spec.ts pins every
+ * one to the FACT / DocLink texts, so they cannot drift. $1 = the caller (uuid), $2 = object ids (uuid[]).
+ */
+
+/** Quick marks (RHighlights; owner "nUserid", the owner test of QUICK_MARK_OWNER_SQL): issue/deleteHighlights, issue/removemultihighlights, fact/deleteHighlights. */
+export const QUICK_MARK_OWNER_SESSION_ASSIGNED_SQL = `SELECT h."nHid"::text AS "nRefid", h."nCaseid"::text AS "nCaseid",
+  (h."nUserid" = $1::uuid
+   AND EXISTS (SELECT 1 FROM "RSessionMaster" r JOIN "RSessionDetail" d ON d."nSesid" = r."nSesid"
+                WHERE r."nCaseid" = h."nCaseid" AND r."dDelDt" IS NULL AND d."nUserid" = $1::uuid
+                  AND NOT public.et_case_access_ended($1::uuid, h."nCaseid"))) AS "bOwnerAssigned"
+ FROM "RHighlights" h WHERE h."nHid" = ANY($2::uuid[]) AND h."nCaseid" IS NOT NULL`;
+
+/** Web links (WebMaster; owner "nUserid", the owner test of public.et_web_delete): weblink/deleteweb. */
+export const WEBLINK_OWNER_SESSION_ASSIGNED_SQL = `SELECT w."nWebid"::text AS "nRefid", w."nCaseid"::text AS "nCaseid",
+  (w."nUserid" = $1::uuid
+   AND EXISTS (SELECT 1 FROM "RSessionMaster" r JOIN "RSessionDetail" d ON d."nSesid" = r."nSesid"
+                WHERE r."nCaseid" = w."nCaseid" AND r."dDelDt" IS NULL AND d."nUserid" = $1::uuid
+                  AND NOT public.et_case_access_ended($1::uuid, w."nCaseid"))) AS "bOwnerAssigned"
+ FROM "WebMaster" w WHERE w."nWebid" = ANY($2::uuid[]) AND w."nCaseid" IS NOT NULL`;
+
+/** Saved searches (SavedSearch; owner "nUserid", the owner test of public.et_savedsearch_delete): DELETE bundles/saved-search. */
+export const SAVED_SEARCH_OWNER_SESSION_ASSIGNED_SQL = `SELECT ss."nSearchid"::text AS "nRefid", ss."nCaseid"::text AS "nCaseid",
+  (ss."nUserid" = $1::uuid
+   AND EXISTS (SELECT 1 FROM "RSessionMaster" r JOIN "RSessionDetail" d ON d."nSesid" = r."nSesid"
+                WHERE r."nCaseid" = ss."nCaseid" AND r."dDelDt" IS NULL AND d."nUserid" = $1::uuid
+                  AND NOT public.et_case_access_ended($1::uuid, ss."nCaseid"))) AS "bOwnerAssigned"
+ FROM "SavedSearch" ss WHERE ss."nSearchid" = ANY($2::uuid[]) AND ss."nCaseid" IS NOT NULL`;
+
+/**
+ * Documents named by the assign routes (assign/viewcontact, viewtag, viewTask, assignContact, assigntag,
+ * unassigncontact, unassigntag). Those routes only ever read or write the CALLER'S OWN rows (BDContacts / BDTags with
+ * "nUserid" = nMasterid; et_assign_task_list's own tasks are kept by TASKS_OWNED_SQL below), so ownership is given by
+ * the SP and the exception is the assignment clause alone, over the document's case (CASE_OBJECTS_ACCESS_SQL.document's
+ * resolver, word for word). One row per document of a case in $2; "bOwnerAssigned" keeps the column name the team
+ * helper reads.
+ */
+export const DOCUMENT_SESSION_ASSIGNED_SQL = `SELECT i.id::text AS "nRefid", t."nCaseid"::text AS "nCaseid",
+  (EXISTS (SELECT 1 FROM "RSessionMaster" r JOIN "RSessionDetail" d ON d."nSesid" = r."nSesid"
+                WHERE r."nCaseid" = t."nCaseid" AND r."dDelDt" IS NULL AND d."nUserid" = $1::uuid
+                  AND NOT public.et_case_access_ended($1::uuid, t."nCaseid"))) AS "bOwnerAssigned"
+ FROM unnest($2::uuid[]) AS i(id)
+ JOIN LATERAL (SELECT s."nCaseid" FROM "BundleDetail" b LEFT JOIN "BundleMaster" bm ON bm."nBundleid" = b."nBundleid"
+     JOIN "SectionMaster" s ON s."nSectionid" = COALESCE(b."nSectionid", bm."nSectionid") WHERE b."nBundledetailid" = i.id LIMIT 1) t ON t."nCaseid" IS NOT NULL`;
+
+/** $1 = the caller (uuid), $2 = task ids (uuid[]): the tasks among them the caller owns (TaskMaster."nUserid", the owner test of et_assign_task_list). */
+export const TASKS_OWNED_SQL = `SELECT t."nTaskid"::text AS "nTaskid" FROM "TaskMaster" t WHERE t."nTaskid" = ANY($2::uuid[]) AND t."nUserid" = $1::uuid`;

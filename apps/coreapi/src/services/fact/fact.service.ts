@@ -10,7 +10,7 @@ import { assertSameTeamRecipients, factCaseOf } from '@app/permissions';
 import { PgRowQuery } from '@app/platform-cloud';
 import { normalizeShareRecipients, shareListJson, shareRecipientIds } from '@app/rt-features/factsheet';
 import { factShareChanges, factShareWriteNotifications, priorFactShares, PriorShare } from '@app/permissions/share-notifications';
-import { assertCanReadFactAsTeam, CaseAccessGateService, isCaseObjectRefusal } from '@app/global/case-access';
+import { assertCanReadFactAsTeam, CaseAccessGateService, FACT_OWN_WORK, isCaseObjectRefusal, teamCaseObjectIds } from '@app/global/case-access';
 
 /** The team rule's refusal text for the single-FACT reads (never answered: the routes answer their hidden body). */
 const FACT_TEAM_REFUSED = 'You are not permitted to view this fact';
@@ -69,6 +69,24 @@ export class FactService {
             if (error instanceof InternalServerErrorException) return 'failed';
             throw error;
         }
+    }
+
+    /**
+     * Task 26 (C1 reads, audit §3.2): the read rule of the multi-FACT reads (factdetail, factissuelinks). After the fact
+     * view rule (viewableFactIds), each id is kept only for a platform admin, an ACTIVE member of the FACT's case or the
+     * FACT's owner assigned to a session of that case (Task 20 fix round 3 B2's rule; teamCaseObjectIds with
+     * FACT_OWN_WORK), and the access limit of the kept cases runs (its 403 / 503 are thrown). The ids keep their
+     * original spelling and order. null when a look-up failed (the routes answer their failure body).
+     */
+    private async teamReadableFactIds(nMasterid: string, visible: string[]): Promise<string[] | null> {
+        let kept: Set<string>;
+        try {
+            kept = new Set((await teamCaseObjectIds(this.gate, this.db, 'fact', nMasterid, visible, FACT_OWN_WORK)).kept);
+        } catch (error) {
+            if (error instanceof InternalServerErrorException) return null;
+            throw error;
+        }
+        return visible.filter((id) => kept.has(id.toLowerCase()));
     }
 
     async insertFact(body: InsertFact, caller?: Caller | null): Promise<resInsertFact> {
@@ -205,7 +223,10 @@ export class FactService {
         const visible = await viewableFactIds(this.db, query.nMasterid, query.jFSids);
         if (!visible) return fetchFailed();
         if (!visible.length) return emptyRows();
-        query.jFSids = JSON.stringify(visible);
+        const readable = await this.teamReadableFactIds(query.nMasterid, visible);
+        if (!readable) return fetchFailed();
+        if (!readable.length) return emptyRows();
+        query.jFSids = JSON.stringify(readable);
         try {
             const res = await this.db.executeRef('fact_get_detail', query);
             if (res.success) {
@@ -307,7 +328,10 @@ export class FactService {
         const visible = await viewableFactIds(this.db, query.nMasterid, query.jFSids);
         if (!visible) return fetchFailed();
         if (!visible.length) return emptyRows(2); // [issues, links]
-        query.jFSids = JSON.stringify(visible);
+        const readable = await this.teamReadableFactIds(query.nMasterid, visible);
+        if (!readable) return fetchFailed();
+        if (!readable.length) return emptyRows(2); // [issues, links]
+        query.jFSids = JSON.stringify(readable);
         try {
             query["ref"] = 2;
             const res = await this.db.executeRef('fact_get_issue_links', query);

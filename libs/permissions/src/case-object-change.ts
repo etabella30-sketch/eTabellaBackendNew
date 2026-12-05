@@ -91,6 +91,11 @@ export const CASE_OBJECTS_ACCESS_SQL = Object.freeze({
   webLink: caseObjectsAccessSql(`SELECT w."nCaseid" FROM "WebMaster" w WHERE w."nWebid" = i.id LIMIT 1`),
   /** A batch-file log (Batchlog.nBlogid). */
   batchLog: caseObjectsAccessSql(`SELECT b."nCaseid" FROM "Batchlog" b WHERE b."nBlogid" = i.id LIMIT 1`),
+  // Task 26: the C1 writes that name these objects by their own id (the quick-mark deletes, DELETE bundles/saved-search).
+  /** A quick mark (RHighlights.nHid). */
+  quickMark: caseObjectsAccessSql(`SELECT h."nCaseid" FROM "RHighlights" h WHERE h."nHid" = i.id LIMIT 1`),
+  /** A saved search (SavedSearch.nSearchid; nCaseid NOT NULL, assets/sql-migrations/2026-06-04_savedsearch.up.sql). */
+  savedSearch: caseObjectsAccessSql(`SELECT ss."nCaseid" FROM "SavedSearch" ss WHERE ss."nSearchid" = i.id LIMIT 1`),
 });
 
 export type CaseObjectKind = keyof typeof CASE_OBJECTS_ACCESS_SQL;

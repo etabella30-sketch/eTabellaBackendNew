@@ -85,6 +85,7 @@ const BATCH_LIMIT = 'return assertCaseAccessLimit(this.gate, this.db, nMasterid,
 const CASEACTIVITY_SERVICE = 'apps/coreapi/src/services/caseactivity/caseactivity.service.ts';
 const DRAFT_RECOVERY_SERVICE = 'apps/coreapi/src/services/draft-recovery/draft-recovery.service.ts';
 const COREAPI_FACT_SERVICE = 'apps/coreapi/src/services/fact/fact.service.ts';
+const COREAPI_FACT_TEAM_MULTI = "kept = new Set((await teamCaseObjectIds(this.gate, this.db, 'fact', nMasterid, visible, FACT_OWN_WORK)).kept);";
 const COREAPI_FACT_TEAM_READ: [string, ...string[]] = [
   'await assertCanReadFactAsTeam(this.gate, this.db, query.nMasterid, query.nFSid, FACT_TEAM_REFUSED);',
   'const access = await this.factListReadAccess(query);',
@@ -103,6 +104,10 @@ const CASE_OBJECT_TEAM_READ_LIMITS = [
   'await assertCaseAccessLimit(gate, db, nMasterid, [{ nCaseid: row.nCaseid.toLowerCase() }], undefined, false);',
   "const kept = new Set(await readableCaseObjectIds(gate, db, 'docLink', userId, asked));",
   'await assertCaseAccessLimit(gate, db, userId, cases.map((nCaseid) => ({ nCaseid })), undefined, false);',
+  // Task 26 (C1): the generic team rule (teamCaseObjectIds, reads; assertCanChangeCaseObjectsAsTeam, writes).
+  'const verdict = await teamVerdict(db, kind, userId, asked, ownWork);',
+  'await assertCaseAccessLimit(gate, db, userId, [...verdict.cases].map((nCaseid) => ({ nCaseid })), undefined, verdict.isAdmin);',
+  'if (asked.some((id) => !verdict.kept.has(id))) throw refusal;',
 ];
 const EXPLICIT_CHECKS: Record<string, Record<string, [string, string, ...string[]]>> = {
   upload: {
@@ -168,6 +173,10 @@ const EXPLICIT_CHECKS: Record<string, Record<string, [string, string, ...string[
     'GET /fact/factcontact': [COREAPI_FACT_SERVICE, ...COREAPI_FACT_TEAM_READ],
     'GET /fact/factshared': [COREAPI_FACT_SERVICE, ...COREAPI_FACT_TEAM_READ],
     'GET /fact/facttask': [COREAPI_FACT_SERVICE, ...COREAPI_FACT_TEAM_READ],
+    // Task 26 (C1 reads): the multi-FACT reads (jFSids) keep, after the view rule, only the FACTs the caller may read as
+    // a platform admin, an active member or the session-assigned owner, and run the limit of those cases. Before: uncovered.
+    'GET /fact/factdetail': [COREAPI_FACT_SERVICE, 'const readable = await this.teamReadableFactIds(query.nMasterid, visible);', COREAPI_FACT_TEAM_MULTI],
+    'GET /fact/factissuelinks': [COREAPI_FACT_SERVICE, 'const readable = await this.teamReadableFactIds(query.nMasterid, visible);', COREAPI_FACT_TEAM_MULTI],
   },
   // Task 19: same, for a pagination job and a presentation schedule row. Task 21: stopping a pagination job is a Case
   // Admin action; its gate resolves the job's case the same way and runs the same access-limit check (still resolved).
