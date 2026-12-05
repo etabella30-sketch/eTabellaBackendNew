@@ -54,6 +54,7 @@ import { DOCLINK_LEGACY_SHAPES } from '@app/rt-features/doclink';
 import { LogService } from '@app/global/utility/log/log.service';
 import { WinstonConfigModule } from '@app/global/modules/winston.module';
 import { TranscriptModule } from './modules/transcript/transcript.module';
+import { TranscriptExportFileController } from './controllers/transcript/transcript-exportfile.controller';
 import { FeedController } from './controllers/feed/feed.controller';
 import { FeedService } from './feed/feed.service';
 import { MarknavController } from './controllers/marknav/marknav.controller';
@@ -140,7 +141,9 @@ import {
     // RT_MARK_EVENTS=0 turns it off.
     MarkEventsModule,
   ],
-  controllers: [RealtimeEntryController, CaseModeController, CaseParticipantsController, FeedController,RealtimeServerController, SessionController, IssueController, SyncController, UploadController, MarknavController, MarkNavNeedsReviewController, FactController, CaseTupleController, AuthEventsController],
+  // TranscriptExportFileController (GET transcript/exportfile, Task 23) sits here rather than in TranscriptModule: it
+  // needs CaseAccessModule's gate, which this module imports.
+  controllers: [RealtimeEntryController, CaseModeController, CaseParticipantsController, FeedController,RealtimeServerController, SessionController, IssueController, SyncController, UploadController, MarknavController, MarkNavNeedsReviewController, FactController, CaseTupleController, AuthEventsController, TranscriptExportFileController],
   providers: [
     // The access check goes first: a refused request must not open a transaction or do any work.
     { provide: APP_INTERCEPTOR, useClass: CaseAccessInterceptor },
@@ -168,7 +171,7 @@ export class RealtimeServerModule implements NestModule {
     consumer
       .apply(RealtimeAuthMiddleware)
       .exclude(...VENUE_SESSION_ROUTES, ...SERVICE_OR_ADMIN_ROUTES, ...TARGET_USER_ROUTES)
-      .forRoutes(RealtimeEntryController, CaseModeController, CaseParticipantsController, IssueController, IssuesController, RealtimeCodeTableController, CommentsController, DocumentsController, MarknavController, MarkNavNeedsReviewController, MarkNavigatorController, FeedController, UploadController, CaseTupleController, SessionController);
+      .forRoutes(RealtimeEntryController, CaseModeController, CaseParticipantsController, IssueController, IssuesController, RealtimeCodeTableController, CommentsController, DocumentsController, MarknavController, MarkNavNeedsReviewController, MarkNavigatorController, FeedController, UploadController, CaseTupleController, SessionController, TranscriptExportFileController);
     // Registered after the auth middleware above, which sets req.user for these routes.
     consumer.apply(RealtimeAdminMiddleware).forRoutes(...SESSION_ADMIN_ROUTES, ...UPLOAD_ADMIN_ROUTES);
     consumer.apply(RealtimeVenueAuthMiddleware).forRoutes(SyncController, ...VENUE_SESSION_ROUTES);

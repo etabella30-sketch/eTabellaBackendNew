@@ -44,8 +44,8 @@ export { ALLOWED_METHODS, refuseHeadRequests } from '@app/global/utility/http-su
  * Task 23 (owner 2026-12-05, "Close public access"): realtime-transcripts/exports was the one entry. The
  * export writers put users' transcripts with their own marks there (s_<nSesid>.pdf, t_<cTransid>_<user>.pdf,
  * output<nSesid>.html, ...), so the folder is no longer published. Its files reach a client only through
- * authenticated routes (GET transcript/download: global admins). Every path under it now answers the
- * guard's 404.
+ * authenticated routes (GET transcript/download: global admins; GET transcript/exportfile: the caller's own
+ * transcript export PDF, services/export/export-file-access.ts). Every path under it now answers the guard's 404.
  */
 export const PUBLIC_STATIC_PREFIXES: ReadonlyArray<readonly string[]> = [];
 
