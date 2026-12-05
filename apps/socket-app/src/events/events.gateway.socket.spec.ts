@@ -19,8 +19,7 @@ import { RealtimeService } from '../services/realtime/realtime.service';
 import { UploadService } from '../services/upload/upload.service';
 import { UsersService } from '../services/users/users.service';
 import { EventsGateway } from './events.gateway';
-import { PRESENT_ROLE_SQL } from './socket-room-access';
-import { CASE_OF_REF_SQL, CASES_LIST_AUDIENCE_LIMIT_OFF_SQL, CASES_LIST_AUDIENCE_SQL } from '@app/permissions';
+import { PRESENT_ROLE_SQL, PRESENT_STANDING_SQL } from './socket-room-access';
 
 /**
  * End-to-end over a real socket.io server on an ephemeral localhost port: WsAuthIoAdapter (as
@@ -67,9 +66,10 @@ describe('socket-app EventsGateway over socket.io with WsAuthIoAdapter', () => {
         if (params[1] === ME) return { success: true, data: [{ isHost: true, isMember: false }] };
         if (params[1] === OTHER) return { success: true, data: [{ isHost: false, isMember: true }] };
       }
-      // Task 24: both people stand in the presentation's case (an active team row).
-      if (sql === CASE_OF_REF_SQL.present && params[0] === PRES) return { success: true, data: [{ nCaseid: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' }] };
-      if ((sql === CASES_LIST_AUDIENCE_SQL || sql === CASES_LIST_AUDIENCE_LIMIT_OFF_SQL) && [ME, OTHER].includes(params[1])) return { success: true, data: [{ nCaseid: params[0][0] }] };
+      // Task 24 (fix round 1): both people are active members of the presentation's case.
+      if (sql === PRESENT_STANDING_SQL && params[0] === PRES && [ME, OTHER].includes(params[1])) {
+        return { success: true, data: [{ nCaseid: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', bAccountActive: true, bAdmin: false, bHasRow: true, bActiveRow: true, bEnded: false }] };
+      }
       return { success: true, data: [] };
     }),
   };

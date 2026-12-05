@@ -12,6 +12,8 @@
  * apps/socket-app/src/events/socket-room-access.ts, SQL text unchanged. Storage is reached through the ROW_QUERY port.
  */
 import { isUuidText, RowQuery } from '@app/api-kernel';
+import { CASE_OBJECTS_ACCESS_SQL, CaseObjectAccessRow, caseObjectsVerdict } from './case-object-change';
+import { FACT_OWNER_SESSION_ASSIGNED_SQL } from './case-membership';
 
 /** Everyone who may view one fact ($1 nFSid): one row per user id. */
 export const FACT_VIEWERS_SQL = `SELECT f."nUserid"::text AS "nUserid" FROM "FactMaster" f WHERE f."nFSid" = $1
@@ -54,6 +56,62 @@ export async function factViewers(db: RowQuery, nFSid: unknown): Promise<string[
     viewers.push(id);
   }
   return viewers;
+}
+
+/** factTeamRead's answer: may read; the fact's case ('' when none / unknown); refused because the access limit passed. */
+export interface FactTeamReadVerdict {
+  readonly ok: boolean;
+  readonly nCaseid: string;
+  readonly ended: boolean;
+}
+
+/**
+ * Task 24 fix round 1 (I2 / C1, controller ruling): the team part of the FACT read rule the owner approved in Task 20
+ * fix round 3 B2 ("team only", plus the own-work exception and the access limit following the switch), the rule
+ * @app/global assertCanReadFactAsTeam applies to the HTTP FACT reads, for one person over the ROW_QUERY port with the
+ * SAME texts: CASE_OBJECTS_ACCESS_SQL.fact (platform admin, or an active member of the fact's case; caseObjectsVerdict
+ * without the ended test), else FACT_OWNER_SESSION_ASSIGNED_SQL (the fact's owner assigned to a session of its case);
+ * then, for a non-admin and only while `enforced` (CASE_ACCESS_ENFORCE, read by the host), the access limit (bEnded,
+ * public.et_case_access_ended). The view rule (FACT_VIEW_SQL / FACT_VIEWERS_SQL) is the caller's, checked first.
+ * A failed read throws as the port does; ids that are not uuids are a refusal without a read.
+ */
+export async function factTeamRead(db: RowQuery, nFSid: unknown, userId: unknown, enforced: boolean): Promise<FactTeamReadVerdict> {
+  if (!isUuidText(nFSid) || !isUuidText(userId)) return { ok: false, nCaseid: '', ended: false };
+  const id = nFSid.toLowerCase();
+  const rows = await db.rows<CaseObjectAccessRow>(CASE_OBJECTS_ACCESS_SQL.fact, [userId, [id]]);
+  const row = rows[0];
+  const nCaseid = isUuidText(row?.nCaseid) ? row.nCaseid.toLowerCase() : '';
+  const verdict = caseObjectsVerdict(rows, [id], { refuseEnded: false });
+  if (verdict.allowed && verdict.isAdmin) return { ok: true, nCaseid, ended: false };
+  if (!nCaseid) return { ok: false, nCaseid: '', ended: false };
+  let team = verdict.allowed;
+  if (!team) {
+    const owner = await db.rows<{ bOwnerAssigned?: unknown }>(FACT_OWNER_SESSION_ASSIGNED_SQL, [userId, id]);
+    team = owner[0]?.bOwnerAssigned === true;
+  }
+  if (!team) return { ok: false, nCaseid, ended: false };
+  if (enforced && row?.bEnded === true) return { ok: false, nCaseid, ended: true };
+  return { ok: true, nCaseid, ended: false };
+}
+
+/**
+ * The people among `userIds` who may read fact `nFSid` under factTeamRead (the comment fan-out to U rooms, C1), in the
+ * order given, once each. Fails closed per person: one whose look-up throws is left out and counted in `failed`.
+ */
+export async function factTeamReaders(db: RowQuery, nFSid: unknown, userIds: readonly unknown[], enforced: boolean): Promise<{ readers: string[]; failed: number }> {
+  const out = { readers: [] as string[], failed: 0 };
+  if (!isUuidText(nFSid)) return out;
+  const seen = new Set<string>();
+  for (const user of userIds) {
+    if (!isUuidText(user) || seen.has(user.toLowerCase())) continue;
+    seen.add(user.toLowerCase());
+    try {
+      if ((await factTeamRead(db, nFSid, user, enforced)).ok) out.readers.push(user);
+    } catch {
+      out.failed++;
+    }
+  }
+  return out;
 }
 
 /** Whether `userId` may view fact `nFSid` (FACT_VIEW_SQL); false without a read when either is not a uuid. */

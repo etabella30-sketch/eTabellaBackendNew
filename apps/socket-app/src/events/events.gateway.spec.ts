@@ -1,7 +1,7 @@
 import { EventsGateway } from './events.gateway';
 import { UsersService } from '../services/users/users.service';
-import { FACT_VIEW_SQL, PRESENT_ROLE_SQL } from './socket-room-access';
-import { CASE_OF_REF_SQL, CASES_LIST_AUDIENCE_LIMIT_OFF_SQL, CASES_LIST_AUDIENCE_SQL } from '@app/permissions';
+import { FACT_VIEW_SQL, PRESENT_ROLE_SQL, PRESENT_STANDING_SQL } from './socket-room-access';
+import { CASE_OBJECTS_ACCESS_SQL } from '@app/permissions';
 
 const CASE = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
 
@@ -73,10 +73,10 @@ describe('EventsGateway (socket-app)', () => {
         if (sql === FACT_VIEW_SQL) {
           return { success: true, data: params[0] === FACT && factViewers.has(params[1]) ? [{}] : [] };
         }
-        // Task 24: everyone here stands in the presentation's / fact's case (standing is covered in events.gateway.revocation.spec.ts).
-        if (sql === CASE_OF_REF_SQL.present) return { success: true, data: params[0] === PRES ? [{ nCaseid: CASE }] : [] };
-        if (sql === CASE_OF_REF_SQL.fact) return { success: true, data: params[0] === FACT ? [{ nCaseid: CASE }] : [] };
-        if (sql === CASES_LIST_AUDIENCE_SQL || sql === CASES_LIST_AUDIENCE_LIMIT_OFF_SQL) return { success: true, data: [{ nCaseid: CASE }] };
+        // Task 24 (fix round 1): everyone here is an active member of the presentation's / fact's case (the rules are
+        // covered in events.gateway.revocation.spec.ts).
+        if (sql === PRESENT_STANDING_SQL) return { success: true, data: params[0] === PRES ? [{ nCaseid: CASE, bAccountActive: true, bAdmin: false, bHasRow: true, bActiveRow: true, bEnded: false }] : [] };
+        if (sql === CASE_OBJECTS_ACCESS_SQL.fact) return { success: true, data: [{ nRefid: params[1][0], nCaseid: params[1][0] === FACT ? CASE : null, bAdmin: false, bMember: true, bEnded: false }] };
         return { success: false, error: 'unexpected query' };
       }),
     };

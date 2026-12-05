@@ -9,20 +9,27 @@ import {
   roomNameOf,
   userIdOfRoom,
 } from './socket-room-access';
-import { CASE_OF_REF_SQL, CASES_LIST_AUDIENCE_LIMIT_OFF_SQL, CASES_LIST_AUDIENCE_SQL } from '@app/permissions';
+import { CASE_OBJECTS_ACCESS_SQL } from '@app/permissions';
+import { PRESENT_STANDING_SQL } from './socket-room-access';
 
 const CASE = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
 
 /*
- * Task 24: presentRole / canViewFact also ask whether the person stands in the object's case. These specs are about
- * the role / view query, so the standing lookups get their own "yes" here and `rowQuery` keeps seeing only the role /
- * view queries (its call counts are unchanged). Standing itself is covered in events.gateway.revocation.spec.ts.
+ * Task 24 (fix round 1, I2): presentRole also asks PRESENT_STANDING_SQL (account / team row) and canViewFact the Task
+ * 20 B2 read rule (CASE_OBJECTS_ACCESS_SQL.fact). These specs are about the role / view query, so those lookups get
+ * their own "yes" here and `rowQuery` keeps seeing only the role / view queries (its call counts are unchanged). The
+ * rules themselves are covered in events.gateway.revocation.spec.ts.
  */
-const STANDING_SQL = new Set<string>([CASE_OF_REF_SQL.present, CASE_OF_REF_SQL.fact, CASES_LIST_AUDIENCE_SQL, CASES_LIST_AUDIENCE_LIMIT_OFF_SQL]);
 const withStanding = (rowQuery: jest.Mock) => ({
-  rowQuery: (sql: string, params: any[]) => STANDING_SQL.has(sql)
-    ? Promise.resolve({ success: true, data: [{ nCaseid: CASE }] })
-    : rowQuery(sql, params),
+  rowQuery: (sql: string, params: any[]) => {
+    if (sql === PRESENT_STANDING_SQL) {
+      return Promise.resolve({ success: true, data: [{ nCaseid: CASE, bAccountActive: true, bAdmin: false, bHasRow: true, bActiveRow: true, bEnded: false }] });
+    }
+    if (sql === CASE_OBJECTS_ACCESS_SQL.fact) {
+      return Promise.resolve({ success: true, data: [{ nRefid: params[1][0], nCaseid: CASE, bAdmin: false, bMember: true, bEnded: false }] });
+    }
+    return rowQuery(sql, params);
+  },
 });
 const USER = '11111111-1111-4111-8111-111111111111';
 const PRES = '33333333-3333-4333-8333-333333333333';
