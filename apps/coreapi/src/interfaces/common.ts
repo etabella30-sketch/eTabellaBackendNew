@@ -1,7 +1,7 @@
 import { IsItUUID } from "@app/global/decorator/is-uuid-nullable.decorator";
 import { ApiProperty } from "@nestjs/swagger";
 import { Transform } from "class-transformer";
-import { IsNumber, IsOptional, IsString, isString, IsNotEmpty } from 'class-validator';
+import { IsInt, IsNumber, IsOptional, IsString, IsUUID, isString, IsNotEmpty, Max, Min } from 'class-validator';
 
 
 // ComboCodeReq / ComboCodeRes (GET common/getcode) moved to @app/rt-features/code-tables (CodeTableQuery, CodeRow),
@@ -14,8 +14,10 @@ export class EmailparseReq {
   cPath: string;
 
 
-  @ApiProperty({ example: "uuid-string", description: '' })
-  @IsItUUID()
+  // The e-mail's own document (BundleDetail.nBundledetailid): it names the S3 folder id_<nId> the attachment copies
+  // go to, so it is required and must be a plain uuid; the controller checks it is the document stored at cPath.
+  @ApiProperty({ example: "uuid-string", description: 'nBundledetailid of the e-mail document stored at cPath' })
+  @IsUUID()
   nId: string;
 
   @IsItUUID()
@@ -25,8 +27,13 @@ export class EmailparseReq {
 
 
 export class EmailAttachment {
-  @ApiProperty({ example: "uuid-string", description: '' })
-  @IsNumber()
+  // The attachment's index in the e-mail (0, 1, ...). The legacy 2.0 caller sends it as a query string, which
+  // @IsNumber alone never accepted (every call was 400): read 1-4 digits as a number, anything else stays as sent and fails.
+  @ApiProperty({ example: 0, description: 'attachment index, 0-9999' })
+  @Transform(({ value }) => (typeof value === 'string' && /^[0-9]{1,4}$/.test(value) ? Number(value) : value), { toClassOnly: true })
+  @IsInt()
+  @Min(0)
+  @Max(9999)
   nId: number;
 
   @ApiProperty({ example: '', description: '' })
