@@ -22,6 +22,7 @@ const SECRET = 'coreapi-surface-secret';
 const ME = '11111111-1111-4111-8111-111111111111';
 const OWNER = '22222222-2222-4222-8222-222222222222';
 const FACT = '55555555-5555-4555-8555-555555555555';
+const CASE = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 
 const db = {
     executeRef: jest.fn(async (name: string, params: any) => {
@@ -31,6 +32,13 @@ const db = {
         }
         return { success: true, data: [[{ nFSid: FACT, cFname: 'Secret', cLname: 'Contact' }]] };
     }),
+    // Task 20 fix round 3 (B2): fact/factcontact also asks the FACT's case team after the view rule
+    // (CASE_OBJECTS_ACCESS_SQL.fact). The FACT's owner is an active member of its case here; the team rule itself is
+    // covered in controllers/fact/fact.reads.case-team.spec.ts.
+    rowQuery: jest.fn(async (_sql: string, params: any[]) => ({
+        success: true,
+        data: (params[1] as string[]).map((nRefid) => ({ nRefid, nCaseid: CASE, bAdmin: false, bMember: params[0] === OWNER, bEnded: false })),
+    })),
 };
 const rds = { getValue: jest.fn(async () => JSON.stringify({ id: 'browser-1', a: false })), deleteValue: jest.fn() };
 

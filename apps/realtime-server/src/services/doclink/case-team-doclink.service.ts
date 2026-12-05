@@ -1,4 +1,4 @@
-import { Inject, Injectable, InternalServerErrorException } from '@nestjs/common';
+import { Inject, Injectable, InternalServerErrorException, Optional } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { Caller, ROW_QUERY, RowQuery, SP_EXECUTOR, SpExecutor } from '@app/api-kernel';
 import { CaseAccessGateService, teamReadableDocLinkIds } from '@app/global/case-access';
@@ -30,7 +30,10 @@ export class CaseTeamDocLinkService extends DocLinkService {
     @Inject(SP_EXECUTOR) sp: SpExecutor,
     @Inject(ROW_QUERY) rows: RowQuery,
     @Inject(DOCLINK_WRITES) writes: DocLinkWrites,
-    private readonly gate: CaseAccessGateService,
+    // The global CaseAccessModule of RealtimeServerModule provides it. @Optional() lets a module that does not load it
+    // (transcript.production-wiring.spec.ts builds TranscriptModule alone) still build: the team rule still runs, and
+    // the access limit then cannot pass while CASE_ACCESS_ENFORCE is on (fails closed, 503), as realtime FactService.
+    @Optional() private readonly gate: CaseAccessGateService | undefined,
     private readonly moduleRef: ModuleRef,
   ) {
     super(sp, rows, writes);

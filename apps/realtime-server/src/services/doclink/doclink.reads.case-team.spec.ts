@@ -54,7 +54,7 @@ const caller = (userId: string, family: Caller['family'] = 'cloud-jwt'): Caller 
 const ask = (...ids: string[]) => ({ jDocids: JSON.stringify(ids), nMasterid: 'forged-by-client' });
 const one = (nDocid: string) => ({ nDocid, nMasterid: 'forged-by-client' }) as any;
 
-function build() {
+function build(opts: { noGate?: boolean } = {}) {
   const world = caseObjectWorld({ docLink: DOC_CASE });
   let failOwner = false;
   const rowQuery = jest.fn(async (sql: string, params: any[]): Promise<any> => {
@@ -83,7 +83,7 @@ function build() {
   const writes: DocLinkWrites = { insert: jest.fn(), remove: jest.fn() };
   const moduleRef = { get: jest.fn(() => db) };
   const Ops: any = boundOperations();
-  const ops: DocLinkOperations = new Ops(new PgSpExecutor(db as any), new PgRowQuery(db as any), writes, world.gate, moduleRef);
+  const ops: DocLinkOperations = new Ops(new PgSpExecutor(db as any), new PgRowQuery(db as any), writes, opts.noGate ? undefined : world.gate, moduleRef);
   const detailIds = () => executeRef.mock.calls.filter(([name]) => name === 'doc_detail').map(([, p]: any[]) => JSON.parse(p.jDocids));
   const sharedCalls = () => executeRef.mock.calls.filter(([name]) => name === 'doc_get_shared');
   return { ops, world, rowQuery, executeRef, detailIds, sharedCalls, failOwnerNext: () => { failOwner = true; } };
@@ -105,6 +105,17 @@ describe('realtime-server doclink/docdetail and doclink/docshared: the DocLink v
     const Ops = boundOperations();
     expect(Ops).not.toBe(DocLinkService);
     expect(Object.getPrototypeOf(Ops)).toBe(DocLinkService);
+  });
+
+  // The gate is @Optional() so a module without the global CaseAccessModule still builds (transcript.production-wiring
+  // .spec.ts builds TranscriptModule alone). Without it the team rule still runs and the limit fails closed.
+  it('built without CaseAccessGateService: a stranger\'s ids are still dropped; an active member is refused 503 while the limit is enforced, never served', async () => {
+    const b = build({ noGate: true });
+    await expect(b.ops.detail(caller(STRANGER), ask(DL_A))).resolves.toEqual(NONE);
+    await expect(b.ops.detail(caller(MEMBER), ask(DL_A))).rejects.toMatchObject({ status: 503 });
+    await expect(b.ops.shared(caller(MEMBER), one(DL_A))).rejects.toMatchObject({ status: 503 });
+    expect(b.detailIds()).toEqual([]);
+    expect(b.sharedCalls()).toEqual([]);
   });
 
   describe('GET doclink/docdetail (many ids: refused ones are dropped)', () => {

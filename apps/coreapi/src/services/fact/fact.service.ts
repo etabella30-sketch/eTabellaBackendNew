@@ -1,5 +1,5 @@
 import { DbService } from '@app/global/db/pg/db.service';
-import { Injectable, HttpException, HttpStatus, InternalServerErrorException } from '@nestjs/common';
+import { Injectable, HttpException, HttpStatus, InternalServerErrorException, Optional } from '@nestjs/common';
 import { addhighlight, factConvertMDL, factDetail, factDetailSingle, factNoteUpdateReq, factUpdate, highlightDelete, InsertFact, InsertFactV2, InsertQuickFact, InsertQuickFactV2, quickfactUpdate, resInsertData, resInsertFact } from '../../interfaces/fact.interface';
 import { UtilityService } from '../utility/utility.service';
 import { notificationReq } from '../../interfaces/notification.interface';
@@ -38,12 +38,14 @@ const fetchFailed = (): resInsertData => ({ msg: -1, value: 'Fetch failed' });
 
 @Injectable()
 export class FactService {
-    // gate: Nest injects it (CaseAccessGateService, CaseAccessModule); the `?` only lets a spec that builds the service
-    // by hand leave it out (the access limit then cannot pass while CASE_ACCESS_ENFORCE is on: fails closed).
+    // gate: Nest injects it (CaseAccessGateService, the global CaseAccessModule of CoreapiModule); @Optional() lets a
+    // module that does not load CaseAccessModule (an HTTP harness such as http-surface.spec.ts), or a spec that builds
+    // the service by hand, leave it out: the team rule still runs, and the access limit then cannot pass while
+    // CASE_ACCESS_ENFORCE is on (fails closed, 503).
     constructor(private db: DbService,
         private utility: UtilityService,
         // , private factFgaService: FactFgaService
-        private readonly gate?: CaseAccessGateService,
+        @Optional() private readonly gate?: CaseAccessGateService,
     ) { }
 
     /**
