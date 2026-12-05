@@ -137,12 +137,14 @@ export const CASE_MEMBER_SQL = `SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid"
  AND NOT public.et_case_access_ended($2, $1) LIMIT 1`;
 
 /**
- * Who may list a case's sessions: its team (TeamRelation), or anyone assigned (RSessionDetail) to one
- * of its sessions that is not deleted. The second half keeps the legacy RT toolbar working for users
- * assigned to a session without a team row, who can already open that session (SESSION_ACCESS_SQL).
+ * Who may list a case's sessions: an ACTIVE member of its team (TeamRelation, cStatus 'A'), or anyone assigned
+ * (RSessionDetail) to one of its sessions that is not deleted; both only while their access to the case has not
+ * ended. The second half keeps the legacy RT toolbar working for users assigned to a session without a team row,
+ * who can already open that session (SESSION_ACCESS_SQL). Task 20 fix round 2, F1 (owner 2026-12-05 "Yes, refuse
+ * those too"): the active test was added, so an inactive team row alone lists nothing (it was any status).
  */
 export const CASE_SESSIONS_AUDIENCE_SQL = `SELECT 1
- WHERE EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = $1 AND t."nUserid" = $2
+ WHERE EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = $1 AND t."nUserid" = $2 AND t."cStatus" = 'A'
                  AND NOT public.et_case_access_ended($2, $1))
     OR EXISTS (SELECT 1 FROM "RSessionMaster" r JOIN "RSessionDetail" d ON d."nSesid" = r."nSesid"
                 WHERE r."nCaseid" = $1 AND r."dDelDt" IS NULL AND d."nUserid" = $2
@@ -151,14 +153,11 @@ export const CASE_SESSIONS_AUDIENCE_SQL = `SELECT 1
 /**
  * The case-list form of CASE_SESSIONS_AUDIENCE_SQL: which of the case ids in $1 (uuid[]) user $2 may list. Its
  * two EXISTS tests are CASE_SESSIONS_AUDIENCE_SQL's with `$1` read as `c.id` (session-access-gate.spec.ts checks
- * that), so a batch and a single read cannot disagree. Global admins never reach it.
+ * that), so a batch and a single read cannot disagree. Global admins never reach it. Fix round 2, F1: with the active
+ * test it is exactly @app/permissions CASES_LIST_AUDIENCE_SQL (session/caselist's rule since fix round 1), so it IS
+ * that text: one active-only case-list rule.
  */
-export const CASES_SESSIONS_AUDIENCE_BATCH_SQL = `SELECT c.id AS "nCaseid" FROM unnest($1::uuid[]) AS c(id)
- WHERE EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = c.id AND t."nUserid" = $2
-                 AND NOT public.et_case_access_ended($2, c.id))
-    OR EXISTS (SELECT 1 FROM "RSessionMaster" r JOIN "RSessionDetail" d ON d."nSesid" = r."nSesid"
-                WHERE r."nCaseid" = c.id AND r."dDelDt" IS NULL AND d."nUserid" = $2
-                  AND NOT public.et_case_access_ended($2, c.id))`;
+export const CASES_SESSIONS_AUDIENCE_BATCH_SQL = CASES_LIST_AUDIENCE_SQL;
 
 /**
  * session/getSessionsByCaseIds: the case ids in `ids` (lower-cased) whose sessions the token user may list, in one
@@ -183,8 +182,9 @@ export async function casesCallerCanList(db: RowQueryDb, user: RealtimeUser | un
  * token user may LIST, for session/list, session/todaysessions (sessions) and session/caselist (cases): the rules of
  * visibleSessionIds / casesCallerCanList with an ACTIVE team row required (@app/permissions SESSIONS_LIST_ACCESS_SQL,
  * CASES_LIST_AUDIENCE_SQL; session-list-access.spec.ts pins the one added test). The assignment path and the global
- * admin are as there. No user, no UUIDs or a failed lookup gives none. visibleSessionIds and casesCallerCanList keep
- * the any-status rule for their other callers (transcript reads, session/getSessionsByCaseIds).
+ * admin are as there. No user, no UUIDs or a failed lookup gives none. visibleSessionIds keeps the any-status rule
+ * for its other callers (transcript reads); fix round 2, F1: casesCallerCanList (session/getSessionsByCaseIds) now
+ * runs the same CASES_LIST_AUDIENCE_SQL.
  */
 export async function sessionsCallerMayList(db: RowQueryDb, user: RealtimeUser | undefined, ids: unknown[]): Promise<Set<string>> {
   return listableIds(db, user, ids, SESSIONS_LIST_ACCESS_SQL, 'nSesid');

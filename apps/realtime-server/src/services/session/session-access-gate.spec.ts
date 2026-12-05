@@ -171,9 +171,10 @@ describe('the access-limit clause in the session access SQL', () => {
                    AND NOT public.et_case_access_ended($2, r."nCaseid")))`));
   });
 
+  // Task 20 fix round 2, F1 (owner "Yes, refuse those too"): the two case-list texts need an ACTIVE team row.
   it('CASE_SESSIONS_AUDIENCE_SQL', () => {
     expect(norm(CASE_SESSIONS_AUDIENCE_SQL)).toBe(norm(`SELECT 1
- WHERE EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = $1 AND t."nUserid" = $2
+ WHERE EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = $1 AND t."nUserid" = $2 AND t."cStatus" = 'A'
                   AND NOT public.et_case_access_ended($2, $1))
     OR EXISTS (SELECT 1 FROM "RSessionMaster" r JOIN "RSessionDetail" d ON d."nSesid" = r."nSesid"
                 WHERE r."nCaseid" = $1 AND r."dDelDt" IS NULL AND d."nUserid" = $2
@@ -182,11 +183,16 @@ describe('the access-limit clause in the session access SQL', () => {
 
   it('CASES_SESSIONS_AUDIENCE_BATCH_SQL', () => {
     expect(norm(CASES_SESSIONS_AUDIENCE_BATCH_SQL)).toBe(norm(`SELECT c.id AS "nCaseid" FROM unnest($1::uuid[]) AS c(id)
- WHERE EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = c.id AND t."nUserid" = $2
+ WHERE EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = c.id AND t."nUserid" = $2 AND t."cStatus" = 'A'
                   AND NOT public.et_case_access_ended($2, c.id))
     OR EXISTS (SELECT 1 FROM "RSessionMaster" r JOIN "RSessionDetail" d ON d."nSesid" = r."nSesid"
                 WHERE r."nCaseid" = c.id AND r."dDelDt" IS NULL AND d."nUserid" = $2
                   AND NOT public.et_case_access_ended($2, c.id))`));
+  });
+
+  it('the single-case and the case-list texts cannot disagree: same two tests, $1 read as c.id', () => {
+    const tests = (sql: string) => norm(sql).replace(/^.*? WHERE EXISTS/, 'EXISTS');
+    expect(tests(CASES_SESSIONS_AUDIENCE_BATCH_SQL)).toBe(tests(CASE_SESSIONS_AUDIENCE_SQL).split('$1').join('c.id'));
   });
 
   it('CASE_MEMBER_SQL', () => {

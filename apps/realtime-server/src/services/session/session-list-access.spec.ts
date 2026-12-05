@@ -14,6 +14,9 @@ import {
  * admin. Their rules (@app/permissions SESSIONS_LIST_ACCESS_SQL / CASES_LIST_AUDIENCE_SQL) are this app's any-status
  * rules with the active test added to the TeamRelation clause, nothing else. The any-status rules stay for their other
  * callers (transcript reads, session/getSessionsByCaseIds): visibleSessionIds and casesCallerCanList are unchanged.
+ *
+ * Fix round 2, F1 (owner "Yes, refuse those too"): session/getSessionsByCaseIds needs the active row too, so its text
+ * (CASES_SESSIONS_AUDIENCE_BATCH_SQL, casesCallerCanList) IS CASES_LIST_AUDIENCE_SQL now: one case-list rule.
  */
 
 const ME = '11111111-1111-4111-8111-111111111111';
@@ -35,7 +38,8 @@ function db(answer: (text: string, params: any[]) => any) {
 describe('session-list rules (fix round 1)', () => {
   it('are the any-status session rules with the active test on the TeamRelation clause only', () => {
     expect(norm(SESSIONS_LIST_ACCESS_SQL)).toBe(withActiveTeam(SESSIONS_ACCESS_BATCH_SQL));
-    expect(norm(CASES_LIST_AUDIENCE_SQL)).toBe(withActiveTeam(CASES_SESSIONS_AUDIENCE_BATCH_SQL));
+    // Fix round 2, F1: the case-list text of session/getSessionsByCaseIds is this one, active test included.
+    expect(CASES_SESSIONS_AUDIENCE_BATCH_SQL).toBe(CASES_LIST_AUDIENCE_SQL);
   });
 
   it.each([
@@ -55,11 +59,11 @@ describe('session-list rules (fix round 1)', () => {
     expect((await fn(db(() => { throw new Error('down'); }), { userId: ME, isAdmin: false } as any, [SES_A])).size).toBe(0);
   });
 
-  it('the any-status helpers keep their own texts for their other callers', async () => {
+  it('visibleSessionIds keeps its own text; casesCallerCanList runs the case-list rule (fix round 2, F1)', async () => {
     const seen: string[] = [];
     const any = db((text) => { seen.push(text); return { success: true, data: [] }; });
     await visibleSessionIds(any, { userId: ME, isAdmin: false } as any, [SES_A]);
     await casesCallerCanList(any, { userId: ME, isAdmin: false } as any, [SES_A]);
-    expect(seen).toEqual([SESSIONS_ACCESS_BATCH_SQL, CASES_SESSIONS_AUDIENCE_BATCH_SQL]);
+    expect(seen).toEqual([SESSIONS_ACCESS_BATCH_SQL, CASES_LIST_AUDIENCE_SQL]);
   });
 });

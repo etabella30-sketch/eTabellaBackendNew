@@ -1,5 +1,5 @@
 import { SessionController } from '../../controllers/session/session.controller';
-import { CASES_SESSIONS_AUDIENCE_BATCH_SQL, SESSIONS_ACCESS_BATCH_SQL } from './session-access-gate';
+import { CASES_LIST_AUDIENCE_SQL, SESSIONS_LIST_ACCESS_SQL } from '@app/permissions';
 import { SessionService } from './session.service';
 
 /*
@@ -38,15 +38,7 @@ const TEAM: Record<string, Record<string, string>> = { [CASE]: { [ME]: 'A', [END
 const ASSIGNED: Record<string, string[]> = { [S_ASSIGNED]: [ME], [S_MINE2]: [INACTIVE_ASSIGNED] };
 const ENDED: Record<string, string[]> = { [CASE]: [ENDED_ME] };
 
-const norm = (sql: string) => sql.replace(/\s+/g, ' ').trim();
 const ACTIVE_TEAM = `t."cStatus" = 'A'`;
-/** The any-status text with the active test added to its TeamRelation clause only (the d. assignment clause is untouched). */
-function withActiveTeam(sql: string): string {
-  const text = norm(sql);
-  const at = 't."nUserid" = $2 AND NOT';
-  if (text.split(at).length !== 2) throw new Error('the TeamRelation clause is not where the rule keeps it');
-  return text.replace(at, `t."nUserid" = $2 AND ${ACTIVE_TEAM} AND NOT`);
-}
 
 const SESSION_ROWS = [S_MINE, S_OTHER, S_ASSIGNED, S_MINE2].map((nSesid) => ({ nSesid, cName: `secret ${nSesid.slice(-1)}`, nCaseid: SESSION_CASE[nSesid] }));
 const CASE_ROWS = [CASE, OTHER_CASE, ASSIGNED_CASE].map((nCaseid) => ({ nCaseid, cCasename: `secret case ${nCaseid.slice(0, 1)}`, nSectionid: 'x' }));
@@ -92,14 +84,14 @@ const admin = { userId: ME, isAdmin: true };
 const ids = (rows: any) => rows.map((row: any) => row.nSesid ?? row.nCaseid);
 
 /**
- * [route, controller method, SP, query, the ids `member` keeps, the ids `ended` keeps, the any-status rule the list
- * rule extends (fix round 1: the same text with the active test on its TeamRelation clause), the ids
- * `inactiveAssigned` keeps (its assignment only)]
+ * [route, controller method, SP, query, the ids `member` keeps, the ids `ended` keeps, the list rule the route runs
+ * (fix round 1: @app/permissions SESSIONS_LIST_ACCESS_SQL / CASES_LIST_AUDIENCE_SQL; session-list-access.spec.ts pins
+ * them as the any-status session rules plus the active test), the ids `inactiveAssigned` keeps (its assignment only)]
  */
 const ROUTES: Array<[string, string, string, Record<string, any>, string[], string[], string, string[]]> = [
-  ['session/list', 'getList', 'realtime_sessionlist', { pageNumber: 1, cUnicuserid: 'ropqr1x1yu' }, [S_MINE, S_ASSIGNED, S_MINE2], [], SESSIONS_ACCESS_BATCH_SQL, [S_MINE2]],
-  ['session/todaysessions', 'toSessions', 'realtime_todays_sessions', { dDate: '2025-04-04', cUnicuserid: 'ropqr1x1yu' }, [S_MINE, S_ASSIGNED, S_MINE2], [], SESSIONS_ACCESS_BATCH_SQL, [S_MINE2]],
-  ['session/caselist', 'getCaseList', 'realtime_caselist', { cUnicuserid: 'ropqr1x1yu' }, [CASE, ASSIGNED_CASE], [], CASES_SESSIONS_AUDIENCE_BATCH_SQL, [CASE]],
+  ['session/list', 'getList', 'realtime_sessionlist', { pageNumber: 1, cUnicuserid: 'ropqr1x1yu' }, [S_MINE, S_ASSIGNED, S_MINE2], [], SESSIONS_LIST_ACCESS_SQL, [S_MINE2]],
+  ['session/todaysessions', 'toSessions', 'realtime_todays_sessions', { dDate: '2025-04-04', cUnicuserid: 'ropqr1x1yu' }, [S_MINE, S_ASSIGNED, S_MINE2], [], SESSIONS_LIST_ACCESS_SQL, [S_MINE2]],
+  ['session/caselist', 'getCaseList', 'realtime_caselist', { cUnicuserid: 'ropqr1x1yu' }, [CASE, ASSIGNED_CASE], [], CASES_LIST_AUDIENCE_SQL, [CASE]],
 ];
 
 describe('realtime session lists keyed by cUnicuserid keep only what the caller may see (Task 20)', () => {
@@ -110,8 +102,8 @@ describe('realtime session lists keyed by cUnicuserid keep only what the caller 
       expect(ids(res)).toEqual(mine);
       expect(db.executeRef.mock.calls).toEqual([[sp, query]]);
       expect(db.rowQuery).toHaveBeenCalledTimes(1);
-      // Fix round 1: the any-status rule (`rule`) plus the active test on its TeamRelation clause, nothing else.
-      expect(norm(db.rowQuery.mock.calls[0][0])).toBe(withActiveTeam(rule));
+      // Fix round 1: the list rule (`rule`, the any-status rule plus the active test; pinned in session-list-access.spec.ts).
+      expect(db.rowQuery.mock.calls[0][0]).toBe(rule);
       expect(db.rowQuery.mock.calls[0][1][1]).toBe(ME);
     });
 
