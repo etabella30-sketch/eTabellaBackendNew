@@ -1,7 +1,7 @@
 import { BadRequestException, ForbiddenException, InternalServerErrorException, Logger } from '@nestjs/common';
 import { absentId } from '@app/api-kernel';
 import { CASE_ACCESS_ADMIN_SQL } from '@app/global/case-access';
-import { isObjectId } from '@app/permissions';
+import { CASES_LIST_AUDIENCE_SQL, isObjectId, SESSIONS_LIST_ACCESS_SQL } from '@app/permissions';
 import { RealtimeSessionAccess, RowQueryDb } from '../../events/realtime-socket-access';
 import type { RealtimeUser } from '../../middleware/realtime-auth.middleware';
 import { isUuid } from '../utility/safe-path';
@@ -173,6 +173,36 @@ export async function casesCallerCanList(db: RowQueryDb, user: RealtimeUser | un
     const res: any = await db.rowQuery(CASES_SESSIONS_AUDIENCE_BATCH_SQL, [asked, user.userId]);
     if (!res?.success || !Array.isArray(res.data)) return new Set();
     return new Set(res.data.map((row: any) => String(row?.nCaseid ?? '').toLowerCase()).filter((id: string) => asked.includes(id)));
+  } catch {
+    return new Set();
+  }
+}
+
+/**
+ * Task 20 fix round 1 (review I2, owner 2026-12-05 "Yes, refuse inactive"): the ids in `ids` (lower-cased) that the
+ * token user may LIST, for session/list, session/todaysessions (sessions) and session/caselist (cases): the rules of
+ * visibleSessionIds / casesCallerCanList with an ACTIVE team row required (@app/permissions SESSIONS_LIST_ACCESS_SQL,
+ * CASES_LIST_AUDIENCE_SQL; session-list-access.spec.ts pins the one added test). The assignment path and the global
+ * admin are as there. No user, no UUIDs or a failed lookup gives none. visibleSessionIds and casesCallerCanList keep
+ * the any-status rule for their other callers (transcript reads, session/getSessionsByCaseIds).
+ */
+export async function sessionsCallerMayList(db: RowQueryDb, user: RealtimeUser | undefined, ids: unknown[]): Promise<Set<string>> {
+  return listableIds(db, user, ids, SESSIONS_LIST_ACCESS_SQL, 'nSesid');
+}
+
+/** session/caselist: see sessionsCallerMayList. */
+export async function casesCallerMayList(db: RowQueryDb, user: RealtimeUser | undefined, ids: unknown[]): Promise<Set<string>> {
+  return listableIds(db, user, ids, CASES_LIST_AUDIENCE_SQL, 'nCaseid');
+}
+
+async function listableIds(db: RowQueryDb, user: RealtimeUser | undefined, ids: unknown[], text: string, key: 'nSesid' | 'nCaseid'): Promise<Set<string>> {
+  const asked = [...new Set(ids.filter(isUuid).map((id) => id.toLowerCase()))];
+  if (!user?.userId || !isUuid(user.userId) || !asked.length) return new Set();
+  if (user.isAdmin === true) return new Set(asked);
+  try {
+    const res: any = await db.rowQuery(text, [asked, user.userId]);
+    if (!res?.success || !Array.isArray(res.data)) return new Set();
+    return new Set(res.data.map((row: any) => String(row?.[key] ?? '').toLowerCase()).filter((id: string) => asked.includes(id)));
   } catch {
     return new Set();
   }

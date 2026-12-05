@@ -1,22 +1,17 @@
 import { InternalServerErrorException, Logger } from '@nestjs/common';
 import { DbService } from '@app/global/db/pg/db.service';
-import { isObjectId } from '@app/permissions';
+import { isObjectId, SESSIONS_LIST_ACCESS_SQL } from '@app/permissions';
 
 const logger = new Logger('DashSessionsAccess');
 
 /**
- * Task 20: which of the sessions in $1 (uuid[]) user $2 may see. realtime-server's SESSIONS_ACCESS_BATCH_SQL
- * (apps/realtime-server/src/services/session/session-access-gate.ts), word for word (user-dashboard.dashinfo.access.spec.ts
- * compares them), so the dashboard's live-session list and session/list cannot disagree: assigned to the session
- * (RSessionDetail) or on its case's team (TeamRelation, any status), access to that case not ended, session not deleted.
- * Platform admins never reach it.
+ * Task 20: which of the sessions in $1 (uuid[]) user $2 may see. The one text realtime-server's session/list and
+ * session/todaysessions run (@app/permissions SESSIONS_LIST_ACCESS_SQL), so the dashboard's live-session list and
+ * session/list cannot disagree: assigned to the session (RSessionDetail) or an ACTIVE member of its case's team
+ * (TeamRelation cStatus 'A': fix round 1, review I2, owner 2026-12-05 "Yes, refuse inactive"), access to that case not
+ * ended, session not deleted. Platform admins never reach it.
  */
-export const DASH_SESSIONS_ACCESS_SQL = `SELECT r."nSesid" FROM "RSessionMaster" r
- WHERE r."nSesid" = ANY($1::uuid[]) AND r."dDelDt" IS NULL
-   AND (EXISTS (SELECT 1 FROM "RSessionDetail" d WHERE d."nSesid" = r."nSesid" AND d."nUserid" = $2
-                  AND NOT public.et_case_access_ended($2, r."nCaseid"))
-     OR EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = r."nCaseid" AND t."nUserid" = $2
-                  AND NOT public.et_case_access_ended($2, r."nCaseid")))`;
+export const DASH_SESSIONS_ACCESS_SQL = SESSIONS_LIST_ACCESS_SQL;
 
 export const DASH_SESSIONS_CHECK_FAILED = 'Could not check access to these sessions';
 

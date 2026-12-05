@@ -34,3 +34,35 @@ export function caseMemberParams(nCaseid: unknown, nUserid: unknown): readonly [
 export function hasCaseMemberRow(rows: readonly unknown[] | null | undefined): boolean {
   return Array.isArray(rows) && rows.length > 0;
 }
+
+/*
+ * The stricter form for the session LISTS (Task 20 fix round 1, review I2; owner 2026-12-05: "Yes, refuse inactive" -
+ * an inactive team member must not see a case's sessions). One text for both hosts, so they cannot drift:
+ *  - realtime-server session/list and session/todaysessions (session rows) and session/caselist (case rows),
+ *    session-access-gate.ts sessionsCallerMayList / casesCallerMayList;
+ *  - coreapi user-dashboard/dashinfo's live-session card (dash-sessions-access.ts).
+ * Each is realtime-server's any-status session rule (session-access-gate.ts SESSIONS_ACCESS_BATCH_SQL and
+ * CASES_SESSIONS_AUDIENCE_BATCH_SQL; session-list-access.spec.ts there pins the difference) with one test added to the
+ * TeamRelation path: `t."cStatus" = 'A'`, the active-member test of CASE_OBJECTS_ACCESS_SQL's bMember
+ * (case-object-change.ts). The assignment path (RSessionDetail) and the ended test (public.et_case_access_ended, on
+ * both paths) are unchanged, and global admins never reach these texts. So a global admin, an active team member whose
+ * access has not ended, or a person assigned to the session whose access has not ended lists it; an inactive team row
+ * alone lists nothing. Behaviour change: those four routes only. The any-status texts stay for their other callers
+ * (the socket / session-open rule SESSION_ACCESS_SQL, transcript reads, session/getSessionsByCaseId(s)).
+ */
+
+/** $1 = session ids (uuid[]), $2 = the caller: the ids of sessions, not deleted, the caller may list. */
+export const SESSIONS_LIST_ACCESS_SQL = `SELECT r."nSesid" FROM "RSessionMaster" r
+ WHERE r."nSesid" = ANY($1::uuid[]) AND r."dDelDt" IS NULL
+   AND (EXISTS (SELECT 1 FROM "RSessionDetail" d WHERE d."nSesid" = r."nSesid" AND d."nUserid" = $2
+                  AND NOT public.et_case_access_ended($2, r."nCaseid"))
+     OR EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = r."nCaseid" AND t."nUserid" = $2 AND t."cStatus" = 'A'
+                  AND NOT public.et_case_access_ended($2, r."nCaseid")))`;
+
+/** $1 = case ids (uuid[]), $2 = the caller: the cases whose sessions the caller may list. */
+export const CASES_LIST_AUDIENCE_SQL = `SELECT c.id AS "nCaseid" FROM unnest($1::uuid[]) AS c(id)
+ WHERE EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = c.id AND t."nUserid" = $2 AND t."cStatus" = 'A'
+                 AND NOT public.et_case_access_ended($2, c.id))
+    OR EXISTS (SELECT 1 FROM "RSessionMaster" r JOIN "RSessionDetail" d ON d."nSesid" = r."nSesid"
+                WHERE r."nCaseid" = c.id AND r."dDelDt" IS NULL AND d."nUserid" = $2
+                  AND NOT public.et_case_access_ended($2, c.id))`;

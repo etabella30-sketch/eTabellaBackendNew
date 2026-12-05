@@ -22,7 +22,7 @@ import { EclipseSessionService } from '../eclipse-session/eclipse-session.servic
 import { schemaType } from '@app/global/interfaces/db.interface';
 import * as moment from 'moment-timezone';
 import { isSafeBasename, isUuid } from '../utility/safe-path';
-import { CASE_OF_BUNDLE_DETAIL_SQL, CASE_OF_BUNDLE_SQL, CASE_OF_SECTION_SQL, callerCanListCaseSessions, callerCanSeeSession, callerIsOnCase, caseOf, casesCallerCanList, sessionIsLive, visibleSessionIds } from './session-access-gate';
+import { CASE_OF_BUNDLE_DETAIL_SQL, CASE_OF_BUNDLE_SQL, CASE_OF_SECTION_SQL, callerCanListCaseSessions, callerCanSeeSession, callerIsOnCase, caseOf, casesCallerCanList, casesCallerMayList, sessionIsLive, sessionsCallerMayList } from './session-access-gate';
 import type { RealtimeUser } from '../../middleware/realtime-auth.middleware';
 import { CompletenessVerdict, TranscriptCompletenessService, acknowledgementRequested, completenessSummary, toBlockedResponse } from '../transcript-completeness/transcript-completeness.service';
 import { EDGE_ASSIGN_PUSH, EdgeAssignPush } from '../transcript-completeness/edge-assign-push';
@@ -75,26 +75,28 @@ export class SessionService implements OnApplicationBootstrap {
      * et_realtime_todays_sessions, et_realtime_caselist) list the sessions (or the cases) of a realtime operator code
      * (cUnicuserid) in every case, whoever asks, and name no case before they run. So the SP runs with its arguments
      * unchanged and its rows are then cut to what the token user (req.user from RealtimeAuthMiddleware, never a query
-     * id) may see, by the rules this app already applies:
-     *  - session rows: visibleSessionIds (SESSIONS_ACCESS_BATCH_SQL, the socket / session-read rule): assigned to the
-     *    session or on its case's team, access to the case not ended, session not deleted;
-     *  - case rows: casesCallerCanList (CASES_SESSIONS_AUDIENCE_BATCH_SQL, session/getSessionsByCaseIds' rule).
+     * id) may see, by the rules this app already applies, with an ACTIVE team row required (fix round 1, review I2,
+     * owner 2026-12-05 "Yes, refuse inactive"):
+     *  - session rows: sessionsCallerMayList (@app/permissions SESSIONS_LIST_ACCESS_SQL: the socket / session-read rule
+     *    with TeamRelation cStatus 'A'): assigned to the session or an active member of its case, access to the case
+     *    not ended, session not deleted;
+     *  - case rows: casesCallerMayList (CASES_LIST_AUDIENCE_SQL: session/getSessionsByCaseIds' rule, same change).
      * A global admin keeps every row with no look-up. No user, a failed look-up or a row without a usable id keeps
      * nothing (fails closed, as getSessionsByCaseIdsAsCaller). The SP's own failure answer and an empty page are
      * returned as before. Rows keep the SP's order; a page may come back shorter than the SP's page size.
      */
     async getSessionsAsCaller(body: SessionListReq, user: RealtimeUser | undefined): Promise<any> {
-        return this.keepRowsCallerMaySee(await this.getSessions(body), user, 'nSesid', visibleSessionIds);
+        return this.keepRowsCallerMaySee(await this.getSessions(body), user, 'nSesid', sessionsCallerMayList);
     }
 
     /** GET session/todaysessions: see getSessionsAsCaller. */
     async getTodaySessionsAsCaller(body: any, user: RealtimeUser | undefined): Promise<any> {
-        return this.keepRowsCallerMaySee(await this.getTodaySessions(body), user, 'nSesid', visibleSessionIds);
+        return this.keepRowsCallerMaySee(await this.getTodaySessions(body), user, 'nSesid', sessionsCallerMayList);
     }
 
     /** GET session/caselist: see getSessionsAsCaller. */
     async getCaseListAsCaller(body: CaseListReq, user: RealtimeUser | undefined): Promise<any> {
-        return this.keepRowsCallerMaySee(await this.getCaseList(body), user, 'nCaseid', casesCallerCanList);
+        return this.keepRowsCallerMaySee(await this.getCaseList(body), user, 'nCaseid', casesCallerMayList);
     }
 
     private async keepRowsCallerMaySee(

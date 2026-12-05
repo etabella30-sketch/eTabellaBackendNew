@@ -7,7 +7,7 @@ import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
 import { HttpErrorFilter } from '@app/global/middleware/exception';
 import { EventLogService } from '@app/global/utility/event-log/event-log.service';
 import {
-    ADMIN, bearer, CASE_A, CASE_B, caseObjectWorld, ENDED, INACTIVE, jwtConfig, MEMBER, STRANGER,
+    ADMIN, bearer, CASE_A, CASE_B, caseObjectWorld, ENDED, INACTIVE, INACTIVE_CASE_ADMIN, jwtConfig, MEMBER, STRANGER,
 } from '@app/global/testing/case-object-world';
 import { SESSIONS_ACCESS_BATCH_SQL as REALTIME_SESSIONS_ACCESS_BATCH_SQL } from '../../../../realtime-server/src/services/session/session-access-gate';
 import { UserDashboardModule } from '../../modules/user-dashboard/user-dashboard.module';
@@ -24,6 +24,10 @@ import { UserDashboardController } from './user-dashboard.controller';
  * session not deleted. A platform admin keeps every row, as there. Harness: UserDashboardModule's own wiring
  * (JwtMiddleware on UserDashboardController), the real controller and service, main.ts' pipe and filter; Redis and the
  * database are stand-ins.
+ *
+ * Task 20 fix round 1 (review I2, owner 2026-12-05 "Yes, refuse inactive"): the team path needs an ACTIVE
+ * TeamRelation row (cStatus 'A'), as on realtime-server's session lists; the assignment path and the platform admin are
+ * unchanged. The stand-in reads the rule's text: it applies the active test only when the TeamRelation clause carries it.
  */
 
 const S_A = 'f1000000-0000-4000-8000-0000000000a1'; // a live session of CASE_A
@@ -31,9 +35,15 @@ const S_A2 = 'f1000000-0000-4000-8000-0000000000a2'; // another live session of 
 const S_B = 'f1000000-0000-4000-8000-0000000000b1'; // a live session of CASE_B, MEMBER assigned to it
 const S_B2 = 'f1000000-0000-4000-8000-0000000000b2'; // a live session of CASE_B
 const SESSION_CASE: Record<string, string> = { [S_A]: CASE_A, [S_A2]: CASE_A, [S_B]: CASE_B, [S_B2]: CASE_B };
-const ASSIGNED: Record<string, string[]> = { [S_B]: [MEMBER] };
-const TEAM: Record<string, string[]> = { [CASE_A]: [MEMBER, ENDED, INACTIVE], [CASE_B]: [STRANGER] }; // any cStatus
+const ASSIGNED: Record<string, string[]> = { [S_B]: [MEMBER], [S_A2]: [INACTIVE_CASE_ADMIN] };
+/** TeamRelation rows: case -> user -> cStatus (INACTIVE and INACTIVE_CASE_ADMIN: 'I', as in case-object-world). */
+const TEAM: Record<string, Record<string, string>> = {
+    [CASE_A]: { [MEMBER]: 'A', [ENDED]: 'A', [INACTIVE]: 'I', [INACTIVE_CASE_ADMIN]: 'I' },
+    [CASE_B]: { [STRANGER]: 'A' },
+};
 const ENDED_ON: Record<string, string[]> = { [CASE_A]: [ENDED] };
+const ACTIVE_TEAM = `t."cStatus" = 'A'`;
+const norm = (sql: string) => sql.replace(/\s+/g, ' ').trim();
 
 const TICKETS = [{ totaltickets: 2, nCaseid: CASE_A }];
 const SESSIONS = [S_A, S_B, S_A2, S_B2].map((nSesid) => ({ nSesid, cName: `Day ${nSesid.slice(-2)}`, nCaseid: SESSION_CASE[nSesid], dStartDt: '2026-12-05T09:00:00' }));
@@ -45,10 +55,12 @@ const rowQuery = jest.fn(async (sql: string, params: any[]): Promise<any> => {
     if (sql !== DASH_SESSIONS_ACCESS_SQL) return world.rowQuery(sql, params);
     if (failLookup) { failLookup = false; throw new Error('connect ECONNREFUSED 10.0.0.9:5432 select * from secret_table'); }
     const [ids, user] = params;
+    const activeOnly = sql.includes(ACTIVE_TEAM);
     const visible = ids.filter((id: string) => {
         const nCaseid = SESSION_CASE[id];
         if (!nCaseid || ENDED_ON[nCaseid]?.includes(user)) return false;
-        return !!ASSIGNED[id]?.includes(user) || !!TEAM[nCaseid]?.includes(user);
+        const status = TEAM[nCaseid]?.[user];
+        return !!ASSIGNED[id]?.includes(user) || (status !== undefined && (!activeOnly || status === 'A'));
     });
     return { success: true, data: visible.map((nSesid: string) => ({ nSesid })) };
 });
@@ -95,8 +107,10 @@ describe('GET /user-dashboard/dashinfo: the live-session list holds only session
 
     beforeEach(() => jest.clearAllMocks());
 
-    it('the batch rule is realtime-server\'s SESSIONS_ACCESS_BATCH_SQL, word for word', () => {
-        expect(DASH_SESSIONS_ACCESS_SQL).toBe(REALTIME_SESSIONS_ACCESS_BATCH_SQL);
+    it('the batch rule is realtime-server\'s SESSIONS_ACCESS_BATCH_SQL with the active test on its TeamRelation clause only (fix round 1)', () => {
+        const at = 't."nUserid" = $2 AND NOT';
+        expect(norm(REALTIME_SESSIONS_ACCESS_BATCH_SQL).split(at).length).toBe(2);
+        expect(norm(DASH_SESSIONS_ACCESS_SQL)).toBe(norm(REALTIME_SESSIONS_ACCESS_BATCH_SQL).replace(at, `t."nUserid" = $2 AND ${ACTIVE_TEAM} AND NOT`));
     });
 
     it('drops the sessions of cases the caller is not on (an assigned session kept), in the SP\'s order; other cursors unchanged', async () => {
@@ -113,7 +127,10 @@ describe('GET /user-dashboard/dashinfo: the live-session list holds only session
     it('a member of another case sees only that case\'s sessions; an ended member sees none of the ended case', async () => {
         expect(sessionIds((await dashinfo(STRANGER)).body)).toEqual([S_B, S_B2]);
         expect(sessionIds((await dashinfo(ENDED)).body)).toEqual([]);
-        expect(sessionIds((await dashinfo(INACTIVE)).body)).toEqual([S_A, S_A2]); // the session rule: TeamRelation, any status
+        // Fix round 1 (owner: "Yes, refuse inactive"): was [S_A, S_A2] (TeamRelation of any status). An inactive member with
+        // no assignment sees none of the case; one assigned to a session keeps that session only.
+        expect(sessionIds((await dashinfo(INACTIVE)).body)).toEqual([]);
+        expect(sessionIds((await dashinfo(INACTIVE_CASE_ADMIN)).body)).toEqual([S_A2]);
     });
 
     it('a platform admin keeps every row, no look-up', async () => {

@@ -1,0 +1,33 @@
+import { CASES_LIST_AUDIENCE_SQL, SESSIONS_LIST_ACCESS_SQL } from './case-membership';
+
+/*
+ * Task 20 fix round 1 (review I2, owner 2026-12-05 "Yes, refuse inactive"): the session lists (realtime-server
+ * session/list, session/todaysessions, session/caselist) and the dashboard's live-session card (coreapi
+ * user-dashboard/dashinfo) list a case's sessions to an ACTIVE team member (TeamRelation cStatus 'A', the test of
+ * CASE_OBJECTS_ACCESS_SQL's bMember, case-object-change.ts) or to a person assigned to the session; an inactive team
+ * row alone lists nothing. The texts are pinned here; realtime-server's session-list-access.spec.ts pins that they are
+ * its any-status session rules with only that test added.
+ */
+
+const norm = (sql: string) => sql.replace(/\s+/g, ' ').trim();
+const TEAM_CLAUSE = /EXISTS \(SELECT 1 FROM "TeamRelation" t WHERE ([^]*?) AND NOT public\.et_case_access_ended/;
+const ASSIGNMENT_CLAUSE = /"RSessionDetail" d[^]*?d\."nUserid" = \$2 AND NOT public\.et_case_access_ended/;
+
+describe('session-list access texts', () => {
+  it.each([['SESSIONS_LIST_ACCESS_SQL', SESSIONS_LIST_ACCESS_SQL], ['CASES_LIST_AUDIENCE_SQL', CASES_LIST_AUDIENCE_SQL]])(
+    '%s: the team path needs an active TeamRelation row; the assignment path carries no team test; both keep the ended test',
+    (_name, sql) => {
+      const text = norm(sql);
+      expect(text.match(TEAM_CLAUSE)?.[1]).toMatch(/t\."nUserid" = \$2 AND t\."cStatus" = 'A'$/);
+      expect(text).toMatch(ASSIGNMENT_CLAUSE);
+      expect(text.match(/"cStatus"/g)).toHaveLength(1);
+      expect(text.match(/NOT public\.et_case_access_ended\(\$2, /g)).toHaveLength(2);
+    },
+  );
+
+  it('the session text lists only sessions not deleted, by the ids in $1; the case text lists the case ids in $1', () => {
+    expect(norm(SESSIONS_LIST_ACCESS_SQL)).toMatch(/^SELECT r\."nSesid" FROM "RSessionMaster" r WHERE r\."nSesid" = ANY\(\$1::uuid\[\]\) AND r\."dDelDt" IS NULL AND \(/);
+    expect(norm(CASES_LIST_AUDIENCE_SQL)).toMatch(/^SELECT c\.id AS "nCaseid" FROM unnest\(\$1::uuid\[\]\) AS c\(id\) WHERE EXISTS/);
+    expect(norm(CASES_LIST_AUDIENCE_SQL)).toContain('r."dDelDt" IS NULL AND d."nUserid" = $2');
+  });
+});
