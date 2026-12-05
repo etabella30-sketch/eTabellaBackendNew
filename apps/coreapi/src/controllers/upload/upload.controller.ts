@@ -4,6 +4,8 @@ import { UploadService } from '../../services/upload/upload.service';
 import { bundleDetailMDL, caseDetailMDL, checkDuplicacyMDL, clearCompleteMDL, ocrdataMDL, replaceMDL, sectionDetailMDL, uploadDetailMDL, uploadLogMDL, uploadSummaryMDL } from '../../interfaces/upload.interface';
 import { LogInterceptor } from '@app/global/interceptor/log.interceptor';
 import { ApiId } from '@app/global/decorator/apiid';
+import { DbService } from '@app/global/db/pg/db.service';
+import { assertCanChangeCaseObject, CaseAccessGateService } from '@app/global/case-access';
 
 
 @ApiBearerAuth('JWT')
@@ -11,7 +13,9 @@ import { ApiId } from '@app/global/decorator/apiid';
 @Controller('upload')
 export class UploadController {
 
-    constructor(private readonly uploadService: UploadService) {
+    constructor(private readonly uploadService: UploadService,
+        private readonly db: DbService,
+        private readonly gate: CaseAccessGateService) {
 
     }
     @Get('casedetail')
@@ -72,6 +76,11 @@ export class UploadController {
 
     @Post('replacefile')
     async replaceFIleDetail(@Body() body: replaceMDL): Promise<any> {
+        // et_upload_replacefile overwrites the UploadDetail row (and its document's status) by nUDid alone: the token
+        // user (nMasterid, stamped by JwtMiddleware) must be able to use the case of the row's upload job first, the
+        // upload app's rule (apps/upload/src/auth/upload-access.ts UPLOAD_CASE_ACCESS_SQL). Task 19.
+        await assertCanChangeCaseObject(this.gate, this.db, 'uploadRow', body?.nMasterid, body?.nUDid,
+            { required: 'An upload file id is required', refused: 'You are not permitted to replace this file' });
         return await this.uploadService.replaceFIleDetail(body);
     }
 
