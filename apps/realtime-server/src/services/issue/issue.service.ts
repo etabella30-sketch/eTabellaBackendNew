@@ -510,7 +510,8 @@ export class IssueService {
     if (!caller) return missingCaller();
     const nCaseid = objectIdOf(param?.nCaseid, 'A case id is required');
     await assertCallerCanChangeCaseObjects(this.db, caller, 'case', [nCaseid], 'You are not permitted to change this case');
-    const res = await this.db.executeRef('realtime_demo_issues_delete', param);
+    // Fix round 1 (M5): the SP deletes the marks of its nUserid: always the token user, never the body's.
+    const res = await this.db.executeRef('realtime_demo_issues_delete', { ...param, nUserid: caller });
 
     if (res.success) {
       return res.data[0];

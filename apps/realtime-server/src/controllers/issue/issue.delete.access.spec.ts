@@ -322,6 +322,16 @@ describe('realtime issue deletes: only a member of the object\'s case (a mark: i
       expect(world.lookups()).toEqual([['case', STRANGER, [CASE_A]], ['case', MEMBER, [CASE_A]]]);
       expect(writes()).toEqual([['realtime_demo_issues_delete', { nCaseid: CASE_A, nUserid: MEMBER }]]);
     });
+
+    it('fix round 1 (M5): the SP always gets the token user as nUserid, never the body\'s, even when the body sends none', async () => {
+      expect((await demo(MEMBER, { nCaseid: CASE_A })).status).toBe(201);
+      // The service itself, past the middleware (which only overwrites a body nUserid that was sent).
+      await app.get(IssueService).deleteDemoIssueDetails({ nCaseid: CASE_A, nUserid: STRANGER }, MEMBER);
+      expect(writes()).toEqual([
+        ['realtime_demo_issues_delete', { nCaseid: CASE_A, nUserid: MEMBER }],
+        ['realtime_demo_issues_delete', { nCaseid: CASE_A, nUserid: MEMBER }],
+      ]);
+    });
   });
 
   describe('DELETE issue/deleteCategory is not open (evidence, unchanged by Task 19)', () => {
