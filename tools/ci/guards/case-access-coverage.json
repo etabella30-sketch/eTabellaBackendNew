@@ -83,7 +83,7 @@
     "GET /contact/getcontactlist": "direct",
     "GET /contact/getcontactrole": "direct",
     "GET /contact/mentiontag/exists": "direct",
-    "GET /doclink/docdetail": "uncovered",
+    "GET /doclink/docdetail": "resolved",
     "GET /draft-recovery/keys/:draftId": "uncovered",
     "GET /email/getattechment": "uncovered",
     "GET /email/getemailparse": "resolved",

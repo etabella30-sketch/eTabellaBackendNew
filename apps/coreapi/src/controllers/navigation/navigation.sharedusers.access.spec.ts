@@ -20,28 +20,40 @@ import { NavigationController } from './navigation.controller';
  * DocLink ('D', DMShared), a fact ('F', FMShared) or a web link ('W', WMShared) is shared with, by the id alone, in
  * whatever case it is (Part A: a member of another case got the list). Harness: NavigationModule's own wiring
  * (JwtMiddleware on NavigationController), the real controller and service, main.ts' pipe and filter; Redis, the
- * database and the access-limit gate are stand-ins. Rules, per type, the neighbour's that reads the object:
+ * database and the access-limit gate are stand-ins. Rules, per type:
  *  - D: the DocLink view rule (libs/permissions doclink.ts DOCLINK_VIEW_SQL, coreapi doclink-access.ts
  *    viewableDocLinkIds): the owner or a DMShared recipient, no platform-admin bypass;
  *  - F: the fact view rule (et_fact_permissions.bCanView, coreapi fact-access.ts assertCanViewFact);
- *  - W: the web link's case (CASE_OBJECTS_ACCESS_SQL.webLink): a platform admin or an active member of it;
- * then, for all three, the access limit of the object's case.
+ * then, for all three, the object's case (CASE_OBJECTS_ACCESS_SQL.docLink / fact / webLink, resolved on the server):
+ * a platform admin or an active member of it (TeamRelation cStatus 'A'), and the access limit of that case
+ * (assertCanReadCaseObjects). Task 20 fix round 1 (review I1, owner 2026-12-05 "No, team only": a DocLink or fact is
+ * never shared outside the case's team) added the membership test to 'D' and 'F': before it, a recipient who had
+ * left the team (no row) or whose row was switched off still read the share list.
  */
 
 const DL_A = 'b0000000-0000-4000-8000-0000000000a1'; // a DocLink of CASE_A: owner MEMBER, shared with ENDED and INACTIVE
 const DL_B = 'b0000000-0000-4000-8000-0000000000b1'; // a DocLink of CASE_B: owner STRANGER
+// A DocLink of CASE_A, owner MEMBER, shared while they were on the team with STRANGER (no CASE_A row now: removed),
+// INACTIVE (row switched off) and ADMIN (a platform admin on no team).
+const DL_A_SHARED_OUT = 'b0000000-0000-4000-8000-0000000000a2';
 const FS_A = 'c0000000-0000-4000-8000-0000000000a1'; // a fact of CASE_A: MEMBER and ENDED may view it
 const FS_B = 'c0000000-0000-4000-8000-0000000000b1'; // a fact of CASE_B: STRANGER may view it
+// A fact of CASE_A the fact view rule lets MEMBER, STRANGER (removed from CASE_A's team), INACTIVE and ADMIN view.
+const FS_A_SHARED_OUT = 'c0000000-0000-4000-8000-0000000000a2';
 const W_A = 'a0000000-0000-4000-8000-0000000000a1';
 const W_B = 'a0000000-0000-4000-8000-0000000000b1';
 const UNKNOWN = 'e0000000-0000-4000-8000-0000000000ff';
 
-const DOCLINK_AUDIENCE: Record<string, string[]> = { [DL_A]: [MEMBER, ENDED, INACTIVE], [DL_B]: [STRANGER] };
-const FACT_VIEWERS: Record<string, string[]> = { [FS_A]: [MEMBER, ENDED], [FS_B]: [STRANGER] };
+const DOCLINK_AUDIENCE: Record<string, string[]> = {
+    [DL_A]: [MEMBER, ENDED, INACTIVE], [DL_B]: [STRANGER], [DL_A_SHARED_OUT]: [MEMBER, STRANGER, INACTIVE, ADMIN],
+};
+const FACT_VIEWERS: Record<string, string[]> = {
+    [FS_A]: [MEMBER, ENDED], [FS_B]: [STRANGER], [FS_A_SHARED_OUT]: [MEMBER, STRANGER, INACTIVE, ADMIN],
+};
 
 const world = caseObjectWorld({
-    docLink: { [DL_A]: CASE_A, [DL_B]: CASE_B },
-    fact: { [FS_A]: CASE_A, [FS_B]: CASE_B },
+    docLink: { [DL_A]: CASE_A, [DL_B]: CASE_B, [DL_A_SHARED_OUT]: CASE_A },
+    fact: { [FS_A]: CASE_A, [FS_B]: CASE_B, [FS_A_SHARED_OUT]: CASE_A },
     webLink: { [W_A]: CASE_A, [W_B]: CASE_B },
 });
 let failDocView = false;
@@ -111,7 +123,7 @@ describe('GET /navigation/sharedusers: only a caller who may read the DocLink, f
         if (saved === undefined) delete process.env.CASE_ACCESS_ENFORCE; else process.env.CASE_ACCESS_ENFORCE = saved;
     });
 
-    describe("cType 'D' (DocLink view rule: owner or recipient, no admin bypass)", () => {
+    describe("cType 'D' (DocLink view rule: owner or recipient, no admin bypass; then an active member of its case or a platform admin)", () => {
         const REFUSED = { msg: -1, value: 'You are not permitted to read this DocLink' };
 
         it('refuses a caller who neither owns nor was shared the DocLink (a platform admin included) and an unknown one: 403, no SP', async () => {
@@ -123,15 +135,37 @@ describe('GET /navigation/sharedusers: only a caller who may read the DocLink, f
             expect(spCalls()).toEqual([]);
         });
 
-        it('serves the owner and a recipient, with the same SP arguments as before, after the access limit of its case', async () => {
-            let res = await shared(MEMBER, { nId: DL_A, cType: 'D' });
+        it('serves an active member who owns it or was shared it, with the same rows and SP arguments as before, after the access limit of its case', async () => {
+            for (const nId of [DL_A, DL_A_SHARED_OUT]) {
+                jest.clearAllMocks();
+                const res = await shared(MEMBER, { nId, cType: 'D' });
+                expect(res.status).toBe(200);
+                expect(res.body).toEqual(USERS);
+                expect(spCalls()).toEqual([['navigate_shared_users', { nId, cType: 'D', nMasterid: MEMBER }]]);
+                expect(world.lookups()).toEqual([['docLink', MEMBER, [nId]]]);
+                expect(world.gate.check).toHaveBeenCalledWith({ userId: MEMBER, isAdmin: false }, [{ nCaseid: CASE_A }]);
+            }
+        });
+
+        // Fix round 1 (review I1, owner "No, team only"). Before it the INACTIVE recipient got 200 here (the old line 133:
+        // "a recipient: the neighbour rule asks no membership"), and so did a recipient who had left the team.
+        it('refuses a recipient who is no longer on the case team (no row) or whose row is inactive: 403 in the route\'s body, no SP', async () => {
+            for (const [user, nId] of [[STRANGER, DL_A_SHARED_OUT], [INACTIVE, DL_A], [INACTIVE, DL_A_SHARED_OUT]] as const) {
+                const res = await shared(user, { nId, cType: 'D' });
+                expect({ user, nId, status: res.status }).toEqual({ user, nId, status: 403 });
+                expect(JSON.parse(res.body.detailedError)).toEqual(REFUSED);
+            }
+            expect(spCalls()).toEqual([]);
+            expect(world.gate.check).not.toHaveBeenCalled();
+        });
+
+        it('serves a platform admin the view rule allows (a recipient), on no team, the access limit not asked', async () => {
+            const res = await shared(ADMIN, { nId: DL_A_SHARED_OUT, cType: 'D' });
             expect(res.status).toBe(200);
             expect(res.body).toEqual(USERS);
-            expect(spCalls()).toEqual([['navigate_shared_users', { nId: DL_A, cType: 'D', nMasterid: MEMBER }]]);
-            expect(world.lookups()).toEqual([['docLink', MEMBER, [DL_A]]]);
-            expect(world.gate.check).toHaveBeenCalledWith({ userId: MEMBER, isAdmin: false }, [{ nCaseid: CASE_A }]);
-            res = await shared(INACTIVE, { nId: DL_A, cType: 'D' }); // a recipient: the neighbour rule asks no membership
-            expect(res.status).toBe(200);
+            expect(spCalls()).toEqual([['navigate_shared_users', { nId: DL_A_SHARED_OUT, cType: 'D', nMasterid: ADMIN }]]);
+            expect(world.lookups()).toEqual([['docLink', ADMIN, [DL_A_SHARED_OUT]]]);
+            expect(world.gate.check).not.toHaveBeenCalled();
         });
 
         it('refuses an ended recipient with the access-limit 403 and runs no SP', async () => {
@@ -151,7 +185,7 @@ describe('GET /navigation/sharedusers: only a caller who may read the DocLink, f
         });
     });
 
-    describe("cType 'F' (fact view rule, et_fact_permissions.bCanView)", () => {
+    describe("cType 'F' (fact view rule, et_fact_permissions.bCanView; then an active member of its case or a platform admin)", () => {
         const REFUSED = { msg: -1, value: 'You are not permitted to view this fact' };
 
         it('refuses a caller who may not view the fact and an unknown fact: 403, no SP', async () => {
@@ -163,12 +197,37 @@ describe('GET /navigation/sharedusers: only a caller who may read the DocLink, f
             expect(spCalls()).toEqual([]);
         });
 
-        it('serves a viewer, with the same SP arguments as before, after the access limit of its case', async () => {
-            const res = await shared(MEMBER, { nId: FS_A, cType: 'F' });
+        it('serves a viewer who is an active member, with the same rows and SP arguments as before, after the access limit of its case', async () => {
+            for (const nId of [FS_A, FS_A_SHARED_OUT]) {
+                jest.clearAllMocks();
+                const res = await shared(MEMBER, { nId, cType: 'F' });
+                expect(res.status).toBe(200);
+                expect(res.body).toEqual(USERS);
+                expect(spCalls()).toEqual([['navigate_shared_users', { nId, cType: 'F', nMasterid: MEMBER }]]);
+                expect(executeRef).toHaveBeenCalledWith('fact_permissions', { nUserid: MEMBER, nFSid: nId });
+                expect(world.lookups()).toEqual([['fact', MEMBER, [nId]]]);
+                expect(world.gate.check).toHaveBeenCalledWith({ userId: MEMBER, isAdmin: false }, [{ nCaseid: CASE_A }]);
+            }
+        });
+
+        // Fix round 1 (review I1, owner "No, team only"): before it the fact view rule alone decided, so a viewer who had
+        // left the team or whose row was switched off still read the share list.
+        it('refuses a viewer who is no longer on the case team (no row) or whose row is inactive: 403 in the route\'s body, no SP', async () => {
+            for (const [user, nId] of [[STRANGER, FS_A_SHARED_OUT], [INACTIVE, FS_A_SHARED_OUT]] as const) {
+                const res = await shared(user, { nId, cType: 'F' });
+                expect({ user, nId, status: res.status }).toEqual({ user, nId, status: 403 });
+                expect(JSON.parse(res.body.detailedError)).toEqual(REFUSED);
+            }
+            expect(spCalls()).toEqual([]);
+            expect(world.gate.check).not.toHaveBeenCalled();
+        });
+
+        it('serves a platform admin the fact view rule allows, on no team, the access limit not asked', async () => {
+            const res = await shared(ADMIN, { nId: FS_A_SHARED_OUT, cType: 'F' });
             expect(res.status).toBe(200);
-            expect(spCalls()).toEqual([['navigate_shared_users', { nId: FS_A, cType: 'F', nMasterid: MEMBER }]]);
-            expect(executeRef).toHaveBeenCalledWith('fact_permissions', { nUserid: MEMBER, nFSid: FS_A });
-            expect(world.gate.check).toHaveBeenCalledWith({ userId: MEMBER, isAdmin: false }, [{ nCaseid: CASE_A }]);
+            expect(res.body).toEqual(USERS);
+            expect(spCalls()).toEqual([['navigate_shared_users', { nId: FS_A_SHARED_OUT, cType: 'F', nMasterid: ADMIN }]]);
+            expect(world.gate.check).not.toHaveBeenCalled();
         });
 
         it('refuses an ended viewer with the access-limit 403 and runs no SP', async () => {

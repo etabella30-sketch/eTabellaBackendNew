@@ -1,7 +1,7 @@
 import { ForbiddenException, InternalServerErrorException } from '@nestjs/common';
 import { CASE_OBJECTS_ACCESS_SQL } from '@app/permissions';
 import { ADMIN, CASE_A, CASE_B, caseObjectWorld, ENDED, INACTIVE, MEMBER, STRANGER } from '../testing/case-object-world';
-import { assertCanReadCaseObjects, assertCaseObjectsWithinLimit, CASE_OBJECT_CHECK_FAILED } from './case-object-change-gate';
+import { assertCanReadCaseObjects, assertCaseObjectsWithinLimit, CASE_OBJECT_CHECK_FAILED, readableCaseObjectIds } from './case-object-change-gate';
 
 /*
  * Task 20: the read gate of the JWT-app routes that name case objects by their own ids (tabinfo, file_metadata,
@@ -90,11 +90,69 @@ describe('assertCanReadCaseObjects (JWT apps\' read gate for objects named by id
 });
 
 /*
- * The access limit alone, for a read whose own (neighbour's) rule already allowed the caller: navigation/sharedusers
- * 'D' (the DocLink view rule) and 'F' (the fact view rule). Membership is not asked again; only an ended caller of the
- * object's case is refused (while the limit is on).
+ * Task 20 fix round 1 (review I1): the filter form of the read gate, for coreapi doclink/docdetail, which drops what
+ * the caller may not read instead of refusing. Same rule per id: platform admin, or active member of the id's case;
+ * then the access limit on the cases kept.
  */
-describe('assertCaseObjectsWithinLimit (the access limit for an object a neighbour rule allowed)', () => {
+describe('readableCaseObjectIds (the read gate as a filter)', () => {
+  const saved = process.env.CASE_ACCESS_ENFORCE;
+  let world: ReturnType<typeof caseObjectWorld>;
+  const readable = (userId: unknown, ids: string[]) => readableCaseObjectIds(world.gate, { rowQuery: world.rowQuery }, 'document', userId, ids);
+
+  beforeEach(() => {
+    world = caseObjectWorld({ document: { [D_A1]: CASE_A, [D_A2]: CASE_A, [D_B]: CASE_B, [D_NONE]: null } });
+    process.env.CASE_ACCESS_ENFORCE = 'true';
+    jest.spyOn(console, 'error').mockImplementation(() => undefined);
+  });
+  afterEach(() => {
+    if (saved === undefined) delete process.env.CASE_ACCESS_ENFORCE; else process.env.CASE_ACCESS_ENFORCE = saved;
+    jest.restoreAllMocks();
+  });
+
+  it('keeps the ids of cases the caller is an active member of, in the order asked (lower case, no duplicates); one look-up, then the limit on those cases', async () => {
+    const unknown = 'd0000000-0000-4000-8000-0000000000ff';
+    await expect(readable(MEMBER, [D_B, D_A2.toUpperCase(), D_NONE, unknown, D_A1, D_A2])).resolves.toEqual([D_A2, D_A1]);
+    expect(world.rowQuery.mock.calls).toEqual([[CASE_OBJECTS_ACCESS_SQL.document, [MEMBER, [D_B, D_A2, D_NONE, unknown, D_A1]]]]);
+    expect(world.gate.check).toHaveBeenCalledWith({ userId: MEMBER, isAdmin: false }, [{ nCaseid: CASE_A }]);
+  });
+
+  it('keeps nothing for a caller with no team row on the case, or an inactive one; the limit is not asked', async () => {
+    await expect(readable(STRANGER, [D_A1])).resolves.toEqual([]);
+    await expect(readable(INACTIVE, [D_A1, D_A2])).resolves.toEqual([]);
+    expect(world.gate.check).not.toHaveBeenCalled();
+  });
+
+  it('a platform admin keeps every id, caseless ones included, the access limit not asked', async () => {
+    await expect(readable(ADMIN, [D_A1, D_B, D_NONE])).resolves.toEqual([D_A1, D_B, D_NONE]);
+    expect(world.gate.check).not.toHaveBeenCalled();
+  });
+
+  it('an ended member gets the access-limit 403 while it is on; with the switch off the ids are kept', async () => {
+    await expect(readable(ENDED, [D_A1])).rejects.toMatchObject({ status: 403, response: { cCode: 'case_access_ended', nCaseid: CASE_A } });
+    delete process.env.CASE_ACCESS_ENFORCE;
+    await expect(readable(ENDED, [D_A1])).resolves.toEqual([D_A1]);
+  });
+
+  it('no look-up for a caller that is not a user id or for no id that could match', async () => {
+    for (const [who, ids] of [[undefined, [D_A1]], ['x', [D_A1]], [MEMBER, []], [MEMBER, ['x', '']]] as const) {
+      await expect(readable(who, [...ids])).resolves.toEqual([]);
+    }
+    expect(world.rowQuery).not.toHaveBeenCalled();
+  });
+
+  it('500 with the fixed text when the look-up fails', async () => {
+    world.failNext();
+    await expect(readable(MEMBER, [D_A1])).rejects.toEqual(new InternalServerErrorException({ msg: -1, value: CASE_OBJECT_CHECK_FAILED }));
+  });
+});
+
+/*
+ * The access limit alone, for a read whose own rule already allowed the caller. Membership is not asked: only an
+ * ended caller of the object's case is refused (while the limit is on). Since Task 20 fix round 1 (review I1) no route
+ * calls it: navigation/sharedusers 'D' and 'F', its only callers, now run assertCanReadCaseObjects (the route's spec,
+ * navigation.sharedusers.access.spec.ts, pins that a recipient on no team or on an inactive row is refused there).
+ */
+describe('assertCaseObjectsWithinLimit (the access limit for an object a neighbour rule allowed; no route calls it)', () => {
   const saved = process.env.CASE_ACCESS_ENFORCE;
   let world: ReturnType<typeof caseObjectWorld>;
   const limit = (userId: string, ids: string[]) => assertCaseObjectsWithinLimit(world.gate, { rowQuery: world.rowQuery }, 'document', userId, ids);
@@ -109,7 +167,7 @@ describe('assertCaseObjectsWithinLimit (the access limit for an object a neighbo
     jest.restoreAllMocks();
   });
 
-  it('asks the limit for the object\'s case, without asking membership (a recipient on no team passes)', async () => {
+  it('asks the limit for the object\'s case only: membership is NOT asked (a caller on no team passes, which is why it is never a read\'s only check)', async () => {
     await expect(limit(STRANGER, [D_A1])).resolves.toEqual([CASE_A]);
     expect(world.rowQuery.mock.calls).toEqual([[CASE_OBJECTS_ACCESS_SQL.document, [STRANGER, [D_A1]]]]);
     expect(world.gate.check).toHaveBeenCalledWith({ userId: STRANGER, isAdmin: false }, [{ nCaseid: CASE_A }]);

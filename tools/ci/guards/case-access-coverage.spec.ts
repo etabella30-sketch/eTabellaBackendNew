@@ -76,11 +76,12 @@ const LIMIT_HELPERS = [
 
 /**
  * Routes whose handler hands the check to a service (the handler body never names a helper): the service file must
- * still contain the call, so a removed check fails here. { app: { route: [file, text] } }.
+ * still contain the call, so a removed check fails here. { app: { route: [file, text, ...more texts] } }: every text
+ * must be in the file (more than one where one route takes several paths, as navigation/sharedusers' three types).
  */
 const CHUNKS_SERVICE = 'apps/upload/src/services/chunks-upload/chunks-upload.service.ts';
 const CASEACTIVITY_SERVICE = 'apps/coreapi/src/services/caseactivity/caseactivity.service.ts';
-const EXPLICIT_CHECKS: Record<string, Record<string, [string, string]>> = {
+const EXPLICIT_CHECKS: Record<string, Record<string, [string, string, ...string[]]>> = {
   upload: {
     'GET /upload/status': [CHUNKS_SERVICE, 'assertUploadWithinLimit(this.gate'],
     'POST /upload/complete-upload': [CHUNKS_SERVICE, 'assertUploadWithinLimit(this.gate'],
@@ -112,9 +113,18 @@ const EXPLICIT_CHECKS: Record<string, Record<string, [string, string]>> = {
     'GET /upload/ocrdata': ['apps/coreapi/src/controllers/upload/upload.controller.ts', "assertCanReadCaseObjects(this.gate, this.db, body?.nMasterid, [{ kind: 'uploadRow'"],
     'GET /contact/getcontactdetail': ['apps/coreapi/src/controllers/contact/contact.controller.ts', "assertCanReadCaseObjects(this.gate, this.db, query?.nMasterid, [{ kind: 'contact'"],
     'GET /weblink/getweblinklist': ['apps/coreapi/src/controllers/weblink/weblink.controller.ts', "assertCanReadCaseObjects(this.gate, this.db, query?.nMasterid, [{ kind: 'webLink'"],
-    // The neighbour read rule of a DocLink / fact / web link, then the limit of its case (assertCaseObjectsWithinLimit
-    // for 'D' and 'F', assertCanReadCaseObjects for 'W'), in shared-users-gate.ts.
-    'GET /navigation/sharedusers': ['apps/coreapi/src/services/navigation/shared-users-gate.ts', "assertCaseObjectsWithinLimit(gate, db, 'docLink'"],
+    // 'D' and 'F' first run the neighbour's view rule; then every type ('D', 'F', 'W') resolves the object's case and
+    // runs the read gate (platform admin or active member, then the limit) through one call whose kind comes from the
+    // type map (Task 20 fix round 1, review I1 and M5: both texts are pinned, so dropping a type from the gate fails).
+    'GET /navigation/sharedusers': [
+      'apps/coreapi/src/services/navigation/shared-users-gate.ts',
+      'await assertCanReadCaseObjects(gate, db, nMasterid, [{ kind: SHARED_USERS_KIND[cType], ids: [id] }], refused);',
+      "{ D: 'docLink', F: 'fact', W: 'webLink' }",
+    ],
+    // Task 20 fix round 1 (review I1): coreapi binds CaseTeamDocLinkService to the shared DocLink routes; its docdetail
+    // keeps the DocLinks of cases the caller is an active member of (or all, for a platform admin) and runs the limit
+    // of those cases (readableCaseObjectIds). realtime-server's docdetail (the shared DocLinkService) is unchanged.
+    'GET /doclink/docdetail': ['apps/coreapi/src/services/doclink/case-team-doclink.service.ts', "readableCaseObjectIds(this.gate, this.db(), 'docLink'"],
   },
   // Task 19: same, for a pagination job and a presentation schedule row. Task 21: stopping a pagination job is a Case
   // Admin action; its gate resolves the job's case the same way and runs the same access-limit check (still resolved).
@@ -303,9 +313,10 @@ describe('case access coverage: committed classification', () => {
 
   it('every explicit check still contains its call', () => {
     for (const [app, rows] of Object.entries(EXPLICIT_CHECKS)) {
-      for (const [route, [file, text]] of Object.entries(rows)) {
+      for (const [route, [file, ...texts]] of Object.entries(rows)) {
         expect(computed[app]?.[route]).toBeDefined();
-        expect(fs.readFileSync(path.join(REPO, file), 'utf8')).toContain(text);
+        const source = fs.readFileSync(path.join(REPO, file), 'utf8');
+        for (const text of texts) expect({ app, route, text, found: source.includes(text) }).toEqual({ app, route, text, found: true });
       }
     }
   });

@@ -140,11 +140,45 @@ export async function assertCanReadCaseObjects(
 }
 
 /**
- * The per-case access limit alone, for a read whose own rule already allowed the caller: a neighbour's rule that asks
- * no case membership (navigation/sharedusers 'D': the DocLink view rule; 'F': the fact view rule). Resolves the cases
- * of `ids` (CASE_OBJECTS_ACCESS_SQL[kind]; an unknown or caseless object adds none) and runs assertCaseAccessLimit on
- * them (an ended caller gets the interceptor's 403 `case_access_ended`; a platform admin passes). Membership is not
- * asked. A failed look-up is a 500 with CASE_OBJECT_CHECK_FAILED. Answers the distinct cases.
+ * The filter form of assertCanReadCaseObjects, for a read that drops what the caller may not see instead of refusing
+ * the request (Task 20 fix round 1, review I1: coreapi doclink/docdetail, whose answer for "nothing you may read" is
+ * the SP's empty result). Same rule, per id: kept when the caller (`userId`, the token user) is a platform admin, or the
+ * id resolves (CASE_OBJECTS_ACCESS_SQL[kind]) to a case the caller is an active member of (TeamRelation cStatus 'A');
+ * an unknown, caseless or foreign id is dropped. Then the per-case access limit (assertCaseAccessLimit) on the cases
+ * of the ids kept: an ended member gets its 403 `case_access_ended` while the limit is on. Answers the ids kept, in
+ * the order asked (lower case, no duplicates); none when the caller is not a user id or nothing is asked (no look-up).
+ * A failed look-up is a 500 with CASE_OBJECT_CHECK_FAILED (the error is logged only).
+ */
+export async function readableCaseObjectIds(
+  gate: Pick<CaseAccessGateService, 'check'>,
+  db: Pick<DbService, 'rowQuery'>,
+  kind: CaseObjectKind,
+  userId: unknown,
+  ids: readonly string[],
+): Promise<string[]> {
+  const asked = [...new Set(ids.filter((id) => isObjectId(id)).map((id) => id.toLowerCase()))];
+  if (!isObjectId(userId) || !asked.length) return [];
+  const rows = await caseObjectRows(db, kind, userId, asked);
+  const isAdmin = rows.length > 0 && rows.every((row) => row?.bAdmin === true);
+  const kept: string[] = [];
+  const cases = new Set<string>();
+  for (const id of asked) {
+    const verdict = caseObjectsVerdict(rows, [id], { isAdmin, refuseEnded: false });
+    if (!verdict.allowed) continue;
+    kept.push(id);
+    for (const nCaseid of verdict.cases) cases.add(nCaseid);
+  }
+  if (kept.length) await assertCaseAccessLimit(gate, db, userId, [...cases].map((nCaseid) => ({ nCaseid })), undefined, isAdmin);
+  return kept;
+}
+
+/**
+ * The per-case access limit alone, for a read whose own rule already allowed the caller and that asks no case
+ * membership. Resolves the cases of `ids` (CASE_OBJECTS_ACCESS_SQL[kind]; an unknown or caseless object adds none)
+ * and runs assertCaseAccessLimit on them (an ended caller gets the interceptor's 403 `case_access_ended`; a platform
+ * admin passes). Membership is NOT asked, so it must never be a read's only case check: since Task 20 fix round 1
+ * (review I1) no route calls it (navigation/sharedusers 'D' and 'F' now run assertCanReadCaseObjects). A failed
+ * look-up is a 500 with CASE_OBJECT_CHECK_FAILED. Answers the distinct cases.
  */
 export async function assertCaseObjectsWithinLimit(
   gate: Pick<CaseAccessGateService, 'check'>,
