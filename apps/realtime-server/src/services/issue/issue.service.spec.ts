@@ -28,7 +28,8 @@ const SES = '88888888-8888-4888-8888-888888888888';
  * ME is an active member of the case of every claim / issue / case asked and the open author of every mark.
  */
 function gateRows(sql: string, params: any[]): any[] {
-  if (sql === CASE_OBJECTS_ACCESS_SQL.claim || sql === CASE_OBJECTS_ACCESS_SQL.issue || sql === CASE_OBJECTS_ACCESS_SQL.case) {
+  // Task 26 (quick-mark deletes; refusals: services/fact/quick-mark.delete.case-team.spec.ts): also every mark's case.
+  if (sql === CASE_OBJECTS_ACCESS_SQL.claim || sql === CASE_OBJECTS_ACCESS_SQL.issue || sql === CASE_OBJECTS_ACCESS_SQL.case || sql === CASE_OBJECTS_ACCESS_SQL.quickMark) {
     return params[1].map((id: string) => ({ nRefid: id, nCaseid: CASE, bAdmin: false, bMember: params[0] === ME, bEnded: false }));
   }
   if (sql === ISSUE_DETAIL_SCOPE_SQL) return [{ nSesid: SES, nCaseid: CASE, nOwner: ME, bOwnerOpen: true }];

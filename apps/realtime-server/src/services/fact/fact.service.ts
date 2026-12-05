@@ -1,6 +1,6 @@
 import { DbService } from '@app/global/db/pg/db.service';
 import { ForbiddenException, Inject, Injectable, InternalServerErrorException, Optional } from '@nestjs/common';
-import { assertCanReadFactAsTeam, CASE_OBJECT_CHECK_FAILED, CaseAccessGateService, isCaseObjectRefusal } from '@app/global/case-access';
+import { assertCanChangeCaseObjectsAsTeam, assertCanReadFactAsTeam, CASE_OBJECT_CHECK_FAILED, CaseAccessGateService, isCaseObjectRefusal } from '@app/global/case-access';
 import { KafkaGlobalService } from '@app/global/utility/kafka/kafka.shared.service';
 import { FeedDataService } from '../feed-data/feed-data.service';
 import type { MarkEventsService } from '../marks/mark-events.service';
@@ -13,7 +13,7 @@ import { assertCanEditFact, assertCanViewFact, callerCanViewFact } from '../fact
 import { assertCanCreateFact } from './fact-create-gate';
 import { assertCanAddQuickMark, assertCanDeleteQuickMark } from '../session/quick-mark-gate';
 import { isDomainError } from '@app/api-kernel';
-import { assertCaseModeWrite, assertQfactShareWrite, assertSameTeamRecipients, FACT_NOT_VIEWABLE } from '@app/permissions';
+import { assertCaseModeWrite, assertQfactShareWrite, assertSameTeamRecipients, FACT_NOT_VIEWABLE, QUICK_MARK_DELETE_REFUSED, QUICK_MARK_OWNER_SESSION_ASSIGNED_SQL } from '@app/permissions';
 import { PgRowQuery } from '@app/platform-cloud';
 import { normalizeShareRecipients, shareListJson, shareRecipientIds } from '@app/rt-features/factsheet';
 import { factShareChanges, factShareWriteNotifications, priorFactShares, PriorShare } from '@app/permissions/share-notifications';
@@ -665,11 +665,37 @@ export class FactService {
     }
   }
 
+  /**
+   * Task 26 (C1 writes, audit §3.2): the quick-mark deletes (fact/deleteHighlights, also the box relay row
+   * fact.quickmark.delete with the person's edge token; issue/deleteHighlights; issue/removemultihighlights). All or
+   * nothing, for the verified caller, before the owner rule: a platform admin, an ACTIVE member of every mark's case,
+   * or the mark's owner assigned to a session of that case (QUICK_MARK_OWNER_SESSION_ASSIGNED_SQL); a mark with no case
+   * is refused for a non-admin. Then the access limit of those cases (403 case_access_ended / 503 pass). A refusal is
+   * the owner rule's own 403 words; a failed look-up a 500 with fixed text.
+   */
+  async assertCanDeleteQuickMarksAsTeam(userId: unknown, nHids: readonly unknown[]): Promise<void> {
+    try {
+      await assertCanChangeCaseObjectsAsTeam(this.gate, this.db, 'quickMark', userId, nHids, QUICK_MARK_OWNER_SESSION_ASSIGNED_SQL, QUICK_MARK_DELETE_REFUSED);
+    } catch (error) {
+      if (isCaseObjectRefusal(error, QUICK_MARK_DELETE_REFUSED)) throw new ForbiddenException(QUICK_MARK_DELETE_REFUSED);
+      if (error instanceof InternalServerErrorException) throw new InternalServerErrorException(CASE_OBJECT_CHECK_FAILED);
+      throw error;
+    }
+  }
+
   async deleteHighlights(
     body: deleteHighlightsRequestBody,
     permission: 'I' | 'D',
     isAdmin = false,
   ): Promise<any> {
+    // Task 26 (C1 writes): first the case team of the mark (assertCanDeleteQuickMarksAsTeam); a failed look-up
+    // answers the failure row, never a delete. Its 403s (refusal, access limit) and 503 pass.
+    try {
+      await this.assertCanDeleteQuickMarksAsTeam(body.nMasterid, [body.nHid]);
+    } catch (error) {
+      if (error instanceof InternalServerErrorException) return { msg: -1, value: 'Failed to handle issue highlights', error: CASE_OBJECT_CHECK_FAILED };
+      throw error;
+    }
     // et_qmark_handler deletes by nHid alone, so the shared owner rule runs first (owner or platform admin; a
     // failed owner lookup answers the failure row, never a delete).
     try {

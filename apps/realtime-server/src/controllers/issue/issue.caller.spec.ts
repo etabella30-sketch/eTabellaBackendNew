@@ -110,7 +110,9 @@ describe('issue routes pass the JWT user to ownership-checking SPs', () => {
       if (sql === QUICK_MARK_OWNER_SQL) return { success: true, data: [{ nUserid: ME }] };
       // Task 19's change gates (refusals covered in issue.delete.access.spec.ts / issue.update.access.spec.ts): ME is an
       // active member of every claim's / issue's case and the open author of every mark.
-      if (sql === CASE_OBJECTS_ACCESS_SQL.claim || sql === CASE_OBJECTS_ACCESS_SQL.issue) {
+      // Task 26 (quick-mark deletes, refusals: services/fact/quick-mark.delete.case-team.spec.ts): ME is an active member of
+      // every mark's case.
+      if (sql === CASE_OBJECTS_ACCESS_SQL.claim || sql === CASE_OBJECTS_ACCESS_SQL.issue || sql === CASE_OBJECTS_ACCESS_SQL.quickMark) {
         return { success: true, data: params[1].map((id: string) => ({ nRefid: id, nCaseid: CASE, bAdmin: false, bMember: params[0] === ME, bEnded: false })) };
       }
       if (sql === ISSUE_DETAIL_SCOPE_SQL) return { success: true, data: [{ nSesid: SES, nCaseid: CASE, nOwner: ME, bOwnerOpen: true }] };

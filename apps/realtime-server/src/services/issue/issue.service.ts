@@ -264,6 +264,10 @@ export class IssueService {
   async removemultihighlights(body: removeMultipleHighlightsReq, user: RealtimeUser | undefined): Promise<any> {
     const caller = user?.userId;
     if (!caller) return missingCaller();
+    // Task 26 (C1 writes): first the case team of every mark named (all or nothing; FactService's rule, shared with
+    // fact/deleteHighlights). An empty list deletes nothing and asks nothing, as before.
+    const jHids = Array.isArray(body?.jHids) ? body.jHids : [];
+    if (jHids.length) await this.facts.assertCanDeleteQuickMarksAsTeam(caller, jHids);
     // 7b / D8: every quick mark named must be the caller's (or the caller a platform admin), as fact/deleteHighlights checks.
     for (const nHid of Array.isArray(body?.jHids) ? body.jHids : []) await assertCanDeleteQuickMark(this.db, user, nHid);
     const res = await this.db.executeRef(
