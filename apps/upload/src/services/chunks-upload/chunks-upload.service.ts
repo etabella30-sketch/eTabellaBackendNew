@@ -15,6 +15,7 @@ import { QueueManageService } from '../queue-manage/queue-manage.service';
 import { isChunkNumber, isOptionalIdSegment, isSafeChunkIdentifier, isSafeIdSegment, isUploadFileType, isUploadName, resolveUploadDocPath } from '../../utility/upload-paths';
 import { CaseAccessGateService } from '@app/global/case-access';
 import { UploadCaller, assertUploadCaseAccess, assertUploadJobsAccess, assertUploadWithinLimit } from '../../auth/upload-access';
+import { assertUploadAllowed, dbModulePermissionReader } from '@app/global/utility/module-permission/module-permission';
 
 /**
  * Who opened an upload with /status, and the document path it merges into: Redis
@@ -101,6 +102,8 @@ export class ChunksUploadService {
         // only they may add chunks to it or complete it, and only into this path.
         await assertUploadCaseAccess(this.db, caller?.userId, { nCaseid, nUPids: [nUPid] });
         await assertUploadWithinLimit(this.gate, this.db, caller?.userId, { nCaseid });
+        // UL then UM (blocked only when denied and switched on), before the owner claim, the folder and any chunk state.
+        await assertUploadAllowed(dbModulePermissionReader(this.db), caller.userId, nCaseid);
         await this.claimUpload(caller, identifier, nCaseid, cPath);
         let MaxChunks = -1;
         try {
@@ -319,6 +322,8 @@ export class ChunksUploadService {
             nBundledetailids: [body.nBundledetailid], nUPids: [body.nUPid], nUDids: [body.nUDid],
         });
         await assertUploadWithinLimit(this.gate, this.db, caller?.userId, { nCaseid: body.nCaseid });
+        // UL then UM again at completion (a role or switch change after /status applies), before Redis, queue or SP.
+        await assertUploadAllowed(dbModulePermissionReader(this.db), caller.userId, body.nCaseid);
         // Only the caller who opened the identifier, and only into the path it was opened for (the
         // chunks were appended there; the final merge verifies and stores the path built above).
         const owner = await this.uploadOwner(body.identifier);

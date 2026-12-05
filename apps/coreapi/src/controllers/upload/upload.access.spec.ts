@@ -62,7 +62,16 @@ const rowQuery = jest.fn(async (sql: string, p: any[]) => {
     };
 });
 /** The stored procedures (and, from commit 2, et_pm_get_user_permission). */
-const sp = jest.fn(async (_fn: string, _p: any): Promise<any> => ({ success: true, data: [[{ msg: 1 }]] }));
+/** UL / UM as et_pm_get_user_permission answers them: denied codes per user|case, switched-on codes, a failing read. */
+const perm = { denied: new Map<string, string[]>(), on: [] as string[], fail: false };
+const sp = jest.fn(async (fn: string, p: any): Promise<any> => {
+    if (fn === 'pm_get_user_permission') {
+        if (perm.fail) return { success: false, error: 'db down' };
+        const denied = perm.denied.get(`${p.nMasterid}|${p.nCaseid}`) ?? null;
+        return { success: true, data: [[{ msg: 1, jPermission: denied, jEnforced: perm.on }]] };
+    }
+    return { success: true, data: [[{ msg: 1 }]] };
+});
 const db = { rowQuery, executeRef: (fn: string, p: any) => sp(fn, p) };
 const rds = { getValue: jest.fn(withActiveAccountCache(async (key: string) => JSON.stringify({ id: 'browser-1', a: key === `user/${ADMIN}` || key === `user/${OFF_ADMIN}` }))), deleteValue: jest.fn() };
 const gate = { check: jest.fn(async (): Promise<any> => ({ kind: 'pass' })) };
@@ -142,6 +151,9 @@ describe('coreapi /upload routes: only the caller\'s cases (SEC-U1, HTTP)', () =
         eventLog.insertLog.mockClear();
         gate.check.mockReset().mockImplementation(async () => ({ kind: 'pass' }));
         lookup.fail = false;
+        perm.denied.clear();
+        perm.on = [];
+        perm.fail = false;
     });
 
     describe.each(NAMES)('%s', (_name, r) => {
@@ -276,6 +288,63 @@ describe('coreapi /upload routes: only the caller\'s cases (SEC-U1, HTTP)', () =
                 expect({ nBundleid, status: res.status }).toEqual({ nBundleid, status: 201 });
                 expect(spCalls().map(([fn]) => fn)).toEqual(['upload_checkduplicacy']);
             }
+        });
+    });
+    describe('UL + UM: the write routes refuse upload when UL or UM is denied and switched on', () => {
+        const WRITES = ROUTES.filter((r) => ['checkduplicacy', 'replacefile', 'clear-completed'].includes(r.path));
+        const READS = ROUTES.filter((r) => !WRITES.includes(r));
+        const UPLOAD_REFUSED = { msg: -1, value: 'You do not have permission to upload to this case.' };
+        const permReads = () => sp.mock.calls.filter(([fn]) => fn === 'pm_get_user_permission');
+
+        describe.each(WRITES.map((r) => [`${r.method} /upload/${r.path}`, r] as const))('%s', (_name, r) => {
+            it.each([['UL'], ['UM']])('%s denied and switched on: 403 with the upload sentence, nothing written', async (code) => {
+                perm.denied.set(`${MEMBER}|${CASE}`, [code]);
+                perm.on = ['UL', 'UM'];
+                const res = await call(r, MEMBER);
+                expect(res.status).toBe(403);
+                expect(errorBody(res)).toEqual(UPLOAD_REFUSED);
+                nothingRan();
+            });
+
+            it('denied but switched off: answered as before', async () => {
+                perm.denied.set(`${MEMBER}|${CASE}`, ['UL', 'UM']);
+                perm.on = ['ED'];
+                expect((await call(r, MEMBER)).status).toBeLessThan(300);
+                expect(spCalls().map(([fn]) => fn)).toEqual([r.sp]);
+            });
+
+            it('reads the permission of the token user in the resolved case, once, after membership', async () => {
+                await call(r, MEMBER, { nMasterid: OUTSIDER });
+                expect(permReads()).toEqual([['pm_get_user_permission', { nCaseid: CASE, nMasterid: MEMBER }]]);
+            });
+
+            it('a non-member is refused by membership before any permission read', async () => {
+                perm.on = ['UL', 'UM'];
+                expect((await call(r, OUTSIDER)).status).toBe(403);
+                expect(permReads()).toEqual([]);
+            });
+
+            it('an active global admin is never blocked (no read)', async () => {
+                perm.denied.set(`${ADMIN}|${CASE}`, ['UL', 'UM']);
+                perm.on = ['UL', 'UM'];
+                expect((await call(r, ADMIN)).status).toBeLessThan(300);
+                expect(permReads()).toEqual([]);
+            });
+
+            it('a failed permission read is a 503 "Try again" and nothing is written', async () => {
+                perm.fail = true;
+                const res = await call(r, MEMBER);
+                expect(res.status).toBe(503);
+                expect(errorBody(res)).toEqual({ msg: -1, value: 'Try again' });
+                nothingRan();
+            });
+        });
+
+        it.each(READS.map((r) => [`${r.method} /upload/${r.path}`, r] as const))('%s: a UL/UM-denied member still reads the upload history (no permission read)', async (_name, r) => {
+            perm.denied.set(`${MEMBER}|${CASE}`, ['UL', 'UM']);
+            perm.on = ['UL', 'UM'];
+            expect((await call(r, MEMBER)).status).toBeLessThan(300);
+            expect(permReads()).toEqual([]);
         });
     });
 });

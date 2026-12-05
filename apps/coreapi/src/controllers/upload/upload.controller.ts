@@ -3,6 +3,7 @@ import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { callerOf } from '@app/api-kernel';
 import { assertCaseAccessLimit, CallerIsAdmin, CaseAccessGateService } from '@app/global/case-access';
 import { DbService } from '@app/global/db/pg/db.service';
+import { assertUploadAllowed, dbModulePermissionReader } from '@app/global/utility/module-permission/module-permission';
 import { UploadService } from '../../services/upload/upload.service';
 import { bundleDetailMDL, caseDetailMDL, checkDuplicacyMDL, clearCompleteMDL, ocrdataMDL, replaceMDL, sectionDetailMDL, uploadDetailMDL, uploadLogMDL, uploadSummaryMDL } from '../../interfaces/upload.interface';
 import { LogInterceptor } from '@app/global/interceptor/log.interceptor';
@@ -63,7 +64,7 @@ export class UploadController {
         if (!treeBundles) throw new BadRequestException(UPLOAD_CASE_INVALID());
         await this.allow(req, isAdmin, {
             nCaseid: body.nCaseid, nSectionid: body.nSectionid, nBundleids: [body.nBundleid, ...treeBundles], nUPid: body.nUPid,
-        }, ['nCaseid', 'nSectionid']);
+        }, ['nCaseid', 'nSectionid'], true);
         return await this.uploadService.checkForDuplicate(body);
     }
 
@@ -94,14 +95,14 @@ export class UploadController {
 
     @Post('replacefile')
     async replaceFIleDetail(@Body() body: replaceMDL, @Req() req: unknown, @CallerIsAdmin() isAdmin?: boolean): Promise<any> {
-        await this.allow(req, isAdmin, { nUDid: body.nUDid }, ['nUDid']);
+        await this.allow(req, isAdmin, { nUDid: body.nUDid }, ['nUDid'], true);
         return await this.uploadService.replaceFIleDetail(body);
     }
 
 
     @Post('clear-completed')
     async clearcomplete(@Body() body: clearCompleteMDL, @Req() req: unknown, @CallerIsAdmin() isAdmin?: boolean): Promise<any> {
-        await this.allow(req, isAdmin, { nCaseid: body.nCaseid, nSectionid: body.nSectionid }, ['nCaseid']);
+        await this.allow(req, isAdmin, { nCaseid: body.nCaseid, nSectionid: body.nSectionid }, ['nCaseid'], true);
         return await this.uploadService.clearCompleted(body);
     }
 
@@ -117,11 +118,16 @@ export class UploadController {
      *  2. every id named is in one case, and the caller is an active member of it or an active global admin: else
      *     403 'Case access required' (500 when the look-up fails)
      *  3. the per-case access limit (ended caller: the standard 403; check unavailable: 503)
+     *  4. upload routes only (checkduplicacy, replacefile, clear-completed): UL then UM, unless the caller is an active
+     *     global admin: 403 "You do not have permission to upload to this case." when either is denied and switched
+     *     on; 503 "Try again" when the permission cannot be read. Read routes keep membership only (owner decision:
+     *     a UL/UM-denied member still sees the upload history).
      */
-    private async allow(req: unknown, isAdmin: boolean | undefined, targets: UploadRouteTargets, required: readonly UploadRouteRequired[]) {
+    private async allow(req: unknown, isAdmin: boolean | undefined, targets: UploadRouteTargets, required: readonly UploadRouteRequired[], upload = false) {
         const nMasterid = callerOf(req)?.userId;
         const access = await assertUploadRouteAccess(this.db, nMasterid, targets, required);
         await assertCaseAccessLimit(this.gate, this.db, nMasterid, [{ nCaseid: access.nCaseid }], undefined, isAdmin);
+        if (upload && !access.bAdmin) await assertUploadAllowed(dbModulePermissionReader(this.db), nMasterid as string, access.nCaseid);
         return access;
     }
 
