@@ -104,6 +104,62 @@ describe('assertCaseAccess', () => {
     });
 });
 
+describe('Export / Download (ED) inside the gates', () => {
+    const OTHER = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const blocked = { jPermission: ['ED'], jEnforced: ['ED'] };
+    const reader = (rows: Record<string, any>) => ({ read: jest.fn(async (_u: string, c: string) => rows[c] ?? null) });
+    const rowsDb = (...rows: Array<Record<string, unknown>>) => ({
+        rowQuery: jest.fn(async () => ({ success: true, data: [rows.shift() ?? { bAllowed: false }] })),
+    });
+
+    it('assertCaseAccess reads ED for the caller in the case after membership passes, and refuses when blocked', async () => {
+        const ed = reader({ [CASE]: blocked });
+        const err = await assertCaseAccess(dbAnswering(true), USER, CASE, SECTION, ed).catch((e) => e);
+        expect(err).toBeInstanceOf(ForbiddenException);
+        expect(err.getResponse()).toEqual({ msg: -1, value: 'You do not have permission to export or download from this case.' });
+        expect(ed.read).toHaveBeenCalledWith(USER, CASE);
+        await expect(assertCaseAccess(dbAnswering(true), USER, CASE, SECTION, reader({}))).resolves.toBeUndefined();
+    });
+
+    it("assertCaseAccess keeps today's refusal for a non-member and does not read ED", async () => {
+        const ed = reader({ [CASE]: blocked });
+        const err = await assertCaseAccess(dbAnswering(false), USER, CASE, SECTION, ed).catch((e) => e);
+        expect(err.getResponse()).toEqual({ msg: -1, value: 'You are not permitted to download from this case' });
+        expect(ed.read).not.toHaveBeenCalled();
+    });
+
+    it('assertCanReadObject checks ED in the cases that granted the key', async () => {
+        const ed = reader({ [CASE]: blocked });
+        const err = await assertCanReadObject(rowsDb({ bAllowed: true, aCases: [CASE] }, { bAllowed: false, aCases: [] }), USER, 'doc/case1131/a.pdf', ed)
+            .catch((e) => e);
+        expect(err.getResponse()).toEqual({ msg: -1, value: 'You do not have permission to export or download from this case.' });
+        expect(ed.read).toHaveBeenCalledWith(USER, CASE);
+    });
+
+    it('assertCanReadObject still serves a key another case of the caller grants with ED allowed', async () => {
+        const ed = reader({ [CASE]: blocked });
+        const db = rowsDb({ bAllowed: true, aCases: [CASE] }, { bAllowed: true, aCases: [OTHER] });
+        await expect(assertCanReadObject(db, USER, `doc/case${CASE}/a.pdf`, ed)).resolves.toBeUndefined();
+        expect(db.rowQuery.mock.calls.map(([sql]) => sql)).toEqual([KEY_CASE_ACCESS_SQL, KEY_DOCUMENT_ACCESS_SQL]);
+    });
+
+    it('assertCanReadObject reads no ED for a global admin (no granting case) and keeps the file refusal for others', async () => {
+        const ed = reader({ [CASE]: blocked });
+        await expect(assertCanReadObject(rowsDb({ bAllowed: true, aCases: [] }), USER, `doc/case${CASE}/a.pdf`, ed)).resolves.toBeUndefined();
+        const err = await assertCanReadObject(rowsDb({ bAllowed: false, aCases: [] }, { bAllowed: false, aCases: [] }), USER, `doc/case${CASE}/a.pdf`, ed)
+            .catch((e) => e);
+        expect(err.getResponse()).toEqual({ msg: -1, value: 'You are not permitted to download this file' });
+        expect(ed.read).not.toHaveBeenCalled();
+    });
+
+    it('the key queries name the member cases that grant the key', () => {
+        for (const sql of [KEY_CASE_ACCESS_SQL, KEY_DOCUMENT_ACCESS_SQL]) {
+            expect(sql).toContain('AS "aCases"');
+            expect(sql).toContain('"nCaseid"::text');
+        }
+    });
+});
+
 describe('selectionDocumentIds / assertFilesInCase', () => {
     const DOC = 'd0c0a0a0-a0a0-4a0a-8a0a-a0a0a0a0a0a0';
 

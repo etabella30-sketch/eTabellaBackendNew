@@ -49,16 +49,30 @@ const DOC_A = 'd0c0a0a0-a0a0-4a0a-8a0a-a0a0a0a0a0a0'; // in SEC_A (CASE_A)
 const DOC_B = 'd0c0b0b0-b0b0-4b0b-8b0b-b0b0b0b0b0b0'; // in SEC_B (CASE_B)
 const docCase: Record<string, string> = { [DOC_A]: CASE_A, [DOC_B]: CASE_B };
 const member = (u: string, c: string) => team.some((t) => t.u === u && t.c === c);
-const row = (bAllowed: boolean) => ({ success: true, data: [{ bAllowed }] });
+const row = (bAllowed: boolean, extra: Record<string, unknown> = {}) => ({ success: true, data: [{ bAllowed, ...extra }] });
+
+// Export / Download (ED) per user and case, as et_pm_get_user_permission answers it: jPermission = the modules the
+// user is denied in the case (null for a global admin), jEnforced = the modules whose release switch is on.
+const edDenied = new Set<string>(); // `${user}|${case}`
+const edSwitch = { on: false };
+const permissionRow = (u: string, c: string) => ({
+    msg: 1, jPermission: admins.has(u) ? null : (edDenied.has(`${u}|${c}`) ? ['ED'] : null), jEnforced: edSwitch.on ? ['ED'] : [],
+});
+const executeRef = jest.fn(async (fn: string, p: any) => (fn === 'pm_get_user_permission'
+    ? { success: true, data: [[permissionRow(p.nMasterid, p.nCaseid)]] }
+    : { success: true, data: [] }));
 
 const rowQuery = jest.fn(async (sql: string, p: any[]) => {
     if (sql === KEY_CASE_ACCESS_SQL) {
         const [u, c, zn] = p;
-        return row(admins.has(u) || cases.some((k) => (k.id === c || k.zn === zn) && member(u, k.id)));
+        const aCases = cases.filter((k) => (k.id === c || k.zn === zn) && member(u, k.id)).map((k) => k.id);
+        return row(admins.has(u) || aCases.length > 0, { aCases });
     }
     if (sql === KEY_DOCUMENT_ACCESS_SQL) {
         const [u, key] = p;
-        return row(documents.some((d) => d.cPath === key && member(u, sections.find((s) => s.id === d.section)?.c)));
+        const aCases = [...new Set(documents.filter((d) => d.cPath === key).map((d) => sections.find((s) => s.id === d.section)?.c)
+            .filter((c): c is string => !!c && member(u, c)))];
+        return row(aCases.length > 0, { aCases });
     }
     if (sql === CASE_ACCESS_SQL) {
         const [u, c, s] = p;
@@ -72,7 +86,7 @@ const rowQuery = jest.fn(async (sql: string, p: any[]) => {
     }
     return { success: false, error: 'unexpected SQL' };
 });
-const db = { rowQuery, executeRef: jest.fn(async () => ({ success: true, data: [] })) };
+const db = { rowQuery, executeRef };
 const rds = {
     getValue: jest.fn(async (key: string) => JSON.stringify(BROWSERS[key.replace('user/', '')] ?? null)),
     deleteValue: jest.fn(),
@@ -404,6 +418,83 @@ describe('download app: sign-in, tickets and read gates', () => {
                 expect({ url, status: res.status }).toEqual({ url, status: 200 });
             }
             expect(files.downloadfilesWithHyperLink).toHaveBeenCalledTimes(4);
+        });
+    });
+
+    describe('Export / Download (ED): denied and switched on, every file route refuses', () => {
+        const ED_TEXT = 'You do not have permission to export or download from this case.';
+        const LEGACY_DOC = docUrl('doc/case1131/dc_3.pdf');
+        const OTHER_FOLDER_DOC = docUrl('doc/case1154/dc_77.pdf'); // a CASE_A document filed under another folder
+
+        afterEach(() => {
+            edDenied.clear();
+            edSwitch.on = false;
+        });
+
+        it('refuses MEMBER with 403 and the owner sentence on every route, and serves nothing', async () => {
+            edDenied.add(`${MEMBER}|${CASE_A}`);
+            edSwitch.on = true;
+            for (const url of [...FILE_ROUTES, LEGACY_DOC, OTHER_FOLDER_DOC]) {
+                const res = await http().get(url).set(bearer(MEMBER));
+                expect({ url, status: res.status }).toEqual({ url, status: 403 });
+                expect(JSON.stringify(res.body)).toContain(ED_TEXT);
+            }
+            expect(served()).toBe(0);
+        });
+
+        it('reads the permission of the token user in the case asked about, never a query nMasterid', async () => {
+            edSwitch.on = true;
+            await http().get(`/download/downloadfile?${selection(CASE_A, SEC_A)}&nMasterid=${STRANGER}`).set(bearer(MEMBER));
+            await http().get(LEGACY_DOC).set(bearer(MEMBER));
+            expect(executeRef.mock.calls).toEqual([
+                ['pm_get_user_permission', { nCaseid: CASE_A, nMasterid: MEMBER }],
+                ['pm_get_user_permission', { nCaseid: CASE_A, nMasterid: MEMBER }],
+            ]);
+        });
+
+        it('serves exactly as today with the switch off, or with ED not denied', async () => {
+            edDenied.add(`${MEMBER}|${CASE_A}`); // denied, switch off
+            for (const url of [...FILE_ROUTES, LEGACY_DOC, OTHER_FOLDER_DOC]) {
+                expect({ url, status: (await http().get(url).set(bearer(MEMBER))).status }).toEqual({ url, status: 200 });
+            }
+            edDenied.clear();
+            edSwitch.on = true; // switch on, not denied
+            for (const url of [...FILE_ROUTES, LEGACY_DOC, OTHER_FOLDER_DOC]) {
+                expect({ url, status: (await http().get(url).set(bearer(MEMBER))).status }).toEqual({ url, status: 200 });
+            }
+            expect(served()).toBe(2 * (FILE_ROUTES.length + 2));
+        });
+
+        it('never refuses a global admin', async () => {
+            edDenied.add(`${ADMIN}|${CASE_B}`);
+            edSwitch.on = true;
+            for (const url of [docUrl(`doc/case${CASE_B}/dc_1.pdf`), `/download/downloadfile?${selection(CASE_B, SEC_B)}`,
+                `/download/downloadPresentReport?params=${presentParams({ nCaseid: CASE_B })}`]) {
+                expect({ url, status: (await http().get(url).set(bearer(ADMIN))).status }).toEqual({ url, status: 200 });
+            }
+        });
+
+        it("gives a non-member today's answer, without reading the permission", async () => {
+            edDenied.add(`${STRANGER}|${CASE_A}`);
+            edSwitch.on = true;
+            for (const url of FILE_ROUTES) {
+                const res = await http().get(url).set(bearer(STRANGER));
+                expect({ url, status: res.status }).toEqual({ url, status: 403 });
+                expect(JSON.stringify(res.body)).not.toContain(ED_TEXT);
+                expect(JSON.stringify(res.body)).toMatch(/You are not permitted to download (this file|from this case)/);
+            }
+            expect(executeRef).not.toHaveBeenCalled();
+            expect(served()).toBe(0);
+        });
+
+        it('refuses with 503 "Try again" and serves nothing when the permission read fails', async () => {
+            for (const url of FILE_ROUTES) {
+                executeRef.mockResolvedValueOnce({ success: false, error: 'db down' } as any);
+                const res = await http().get(url).set(bearer(MEMBER));
+                expect({ url, status: res.status }).toEqual({ url, status: 503 });
+                expect(JSON.stringify(res.body)).toContain('Try again');
+            }
+            expect(served()).toBe(0);
         });
     });
 });
