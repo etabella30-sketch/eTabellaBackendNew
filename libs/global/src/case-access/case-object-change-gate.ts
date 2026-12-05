@@ -98,3 +98,25 @@ export async function assertCanReadCaseObjects(
   await assertCaseAccessLimit(gate, db, userId, [...cases].map((nCaseid) => ({ nCaseid })), undefined, isAdmin);
   return [...cases];
 }
+
+/**
+ * The per-case access limit alone, for a read whose own rule already allowed the caller: a neighbour's rule that asks
+ * no case membership (navigation/sharedusers 'D': the DocLink view rule; 'F': the fact view rule). Resolves the cases
+ * of `ids` (CASE_OBJECTS_ACCESS_SQL[kind]; an unknown or caseless object adds none) and runs assertCaseAccessLimit on
+ * them (an ended caller gets the interceptor's 403 `case_access_ended`; a platform admin passes). Membership is not
+ * asked. A failed look-up is a 500 with CASE_OBJECT_CHECK_FAILED. Answers the distinct cases.
+ */
+export async function assertCaseObjectsWithinLimit(
+  gate: Pick<CaseAccessGateService, 'check'>,
+  db: Pick<DbService, 'rowQuery'>,
+  kind: CaseObjectKind,
+  userId: string,
+  ids: readonly string[],
+): Promise<readonly string[]> {
+  const rows = await caseObjectRows(db, kind, userId, ids);
+  const cases = [...new Set(rows.map((row) => row?.nCaseid).filter((id): id is string => isObjectId(id)).map((id) => id.toLowerCase()))];
+  if (!cases.length) return cases;
+  const isAdmin = rows.length > 0 && rows.every((row) => row?.bAdmin === true);
+  await assertCaseAccessLimit(gate, db, userId, cases.map((nCaseid) => ({ nCaseid })), undefined, isAdmin);
+  return cases;
+}

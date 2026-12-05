@@ -1,11 +1,12 @@
-import { Body, Controller, Get, Post, Query, UseInterceptors, UsePipes, ValidationPipe } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, Post, Query, UseInterceptors, UsePipes, ValidationPipe } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { UploadService } from '../../services/upload/upload.service';
 import { bundleDetailMDL, caseDetailMDL, checkDuplicacyMDL, clearCompleteMDL, ocrdataMDL, replaceMDL, sectionDetailMDL, uploadDetailMDL, uploadLogMDL, uploadSummaryMDL } from '../../interfaces/upload.interface';
 import { LogInterceptor } from '@app/global/interceptor/log.interceptor';
 import { ApiId } from '@app/global/decorator/apiid';
 import { DbService } from '@app/global/db/pg/db.service';
-import { assertCanChangeCaseObject, CaseAccessGateService } from '@app/global/case-access';
+import { assertCanChangeCaseObject, assertCanReadCaseObjects, CaseAccessGateService } from '@app/global/case-access';
+import { isObjectId } from '@app/permissions';
 
 
 @ApiBearerAuth('JWT')
@@ -92,6 +93,12 @@ export class UploadController {
 
     @Get('ocrdata')
     async ocrdata(@Query() body: ocrdataMDL): Promise<any> {
+        // Task 20: public.et_ocr_data answers the OCR log of the upload row nUDid (documents, file names, status) by the
+        // id alone, in any case. The token user (nMasterid, stamped by JwtMiddleware) must be a platform admin or an
+        // active member of the case of the row's upload job (replacefile's rule, CASE_OBJECTS_ACCESS_SQL.uploadRow), and
+        // their access to it must not have ended.
+        if (!isObjectId(body?.nUDid)) throw new BadRequestException({ msg: -1, value: 'Upload id is required' });
+        await assertCanReadCaseObjects(this.gate, this.db, body?.nMasterid, [{ kind: 'uploadRow', ids: [body.nUDid.toLowerCase()] }], 'You are not permitted to read this upload');
         return await this.uploadService.ocrdata(body);
     }
 

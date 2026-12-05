@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Post, Query, UseInterceptors, UsePipes, ValidationPipe } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, Post, Query, UseInterceptors, UsePipes, ValidationPipe } from '@nestjs/common';
 import { WeblinkService } from '../../services/weblink/weblink.service';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { getWebdata, InsertWeb, resDeleteWeb, webDelete, webListbyids } from '../../interfaces/web.interface';
@@ -6,7 +6,8 @@ import { query } from 'express';
 import { LogInterceptor } from '@app/global/interceptor/log.interceptor';
 import { ApiId } from '@app/global/decorator/apiid';
 import { DbService } from '@app/global/db/pg/db.service';
-import { CallerIsAdmin, CaseAccessGateService } from '@app/global/case-access';
+import { assertCanReadCaseObjects, CallerIsAdmin, CaseAccessGateService } from '@app/global/case-access';
+import { jsonIdList } from '@app/permissions';
 import { assertCanAddWebLink } from '../../services/weblink/weblink-create-gate';
 
 @ApiBearerAuth('JWT')
@@ -57,6 +58,16 @@ export class WeblinkController {
     @UseInterceptors(LogInterceptor)
     @ApiId(77)
     async getWebLinkList(@Query() query: webListbyids): Promise<any> {
+        // Task 20: public.et_web_link_list answers every jWebids link (URL, title, note, image) and who it is shared
+        // with, by id alone, in any case. jWebids (a JSON array of web link ids; the SP's jsonb_array_elements_text reads
+        // no other shape) may name only links of cases the token user (nMasterid, stamped by JwtMiddleware) may read: a
+        // platform admin, or an active member whose access has not ended. Outside the try/catch below, which would
+        // answer a refusal as 200. An empty list names nothing: the SP as before.
+        const ids = jsonIdList(query?.jWebids);
+        if (!ids) throw new BadRequestException({ msg: -1, value: 'Web link ids are required' });
+        if (ids.length) {
+            await assertCanReadCaseObjects(this.gate, this.db, query?.nMasterid, [{ kind: 'webLink', ids }], 'You are not permitted to read these web links');
+        }
         try {
             query['ref'] = 2;
             let res = await this.weblinkserivce.getWebLinkList(query);

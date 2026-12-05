@@ -104,6 +104,13 @@ const EXPLICIT_CHECKS: Record<string, Record<string, [string, string]>> = {
     'GET /individual/tabinfo': ['apps/coreapi/src/controllers/individual/individual.controller.ts', 'assertCanReadCaseObjects(this.gate, this.db'],
     'GET /assign/file_metadata': ['apps/coreapi/src/controllers/assign/assign.controller.ts', 'assertCanReadCaseObjects(this.gate, this.db'],
     'GET /export/getfiledata': ['apps/coreapi/src/controllers/export/export.controller.ts', 'assertCanReadCaseObjects(this.gate, this.db'],
+    // Same, for an upload row, a contact and web links.
+    'GET /upload/ocrdata': ['apps/coreapi/src/controllers/upload/upload.controller.ts', "assertCanReadCaseObjects(this.gate, this.db, body?.nMasterid, [{ kind: 'uploadRow'"],
+    'GET /contact/getcontactdetail': ['apps/coreapi/src/controllers/contact/contact.controller.ts', "assertCanReadCaseObjects(this.gate, this.db, query?.nMasterid, [{ kind: 'contact'"],
+    'GET /weblink/getweblinklist': ['apps/coreapi/src/controllers/weblink/weblink.controller.ts', "assertCanReadCaseObjects(this.gate, this.db, query?.nMasterid, [{ kind: 'webLink'"],
+    // The neighbour read rule of a DocLink / fact / web link, then the limit of its case (assertCaseObjectsWithinLimit
+    // for 'D' and 'F', assertCanReadCaseObjects for 'W'), in shared-users-gate.ts.
+    'GET /navigation/sharedusers': ['apps/coreapi/src/services/navigation/shared-users-gate.ts', "assertCaseObjectsWithinLimit(gate, db, 'docLink'"],
   },
   // Task 19: same, for a pagination job and a presentation schedule row.
   pagination: {

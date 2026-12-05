@@ -4,9 +4,12 @@ import { NavigationController } from '../../controllers/navigation/navigation.co
 import { NavigationService } from '../../services/navigation/navigation.service';
 import { JwtMiddleware } from '@app/global/middleware/jwt.middleware';
 import { FilterService } from '../../services/filter/filter.service';
+import { CaseAccessModule } from '@app/global/case-access';
 
 @Module({
-    imports: [SharedModule],
+    // CaseAccessModule (global in coreapi.module.ts; imported here as team-setup.module.ts does, so the module stands
+    // alone): the Task 20 read gate of navigation/sharedusers.
+    imports: [SharedModule, CaseAccessModule],
     controllers: [NavigationController],
     providers: [NavigationService,FilterService],
 })

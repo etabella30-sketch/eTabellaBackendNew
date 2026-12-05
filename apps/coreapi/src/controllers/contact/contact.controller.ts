@@ -1,11 +1,12 @@
-import { Body, Controller, Get, Post, Query, UseInterceptors, UsePipes, ValidationPipe } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, Post, Query, UseInterceptors, UsePipes, ValidationPipe } from '@nestjs/common';
 import { ContactService } from '../../services/contact/contact.service';
 import { CRBuilderReq, CRBuilderRes, CaseContactBuilderReq, CheckMentionExistsReq, CompanyBuilderReq, CompanyBuilderRes, CompanyReq, CompanyRes, ContactBuilderReq, ContactBuilderRes, ContactDeleteReq, ContactFileReq, ContactFileRes, ContactReq, ContactRes, ContactlsReq, ContactlsRes, ContactroleReq, ContactroleRes } from '../../interfaces/contact.interface';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { LogInterceptor } from '@app/global/interceptor/log.interceptor';
 import { ApiId } from '@app/global/decorator/apiid';
 import { DbService } from '@app/global/db/pg/db.service';
-import { assertCanChangeCaseObject, CaseAccessGateService } from '@app/global/case-access';
+import { assertCanChangeCaseObject, assertCanReadCaseObjects, CaseAccessGateService } from '@app/global/case-access';
+import { isObjectId } from '@app/permissions';
 
 @ApiBearerAuth('JWT')
 @ApiTags('contact')
@@ -30,6 +31,12 @@ export class ContactController {
     @UseInterceptors(LogInterceptor)
     @ApiId(81)
     async getContactDetail(@Query() query: ContactReq): Promise<ContactRes> {
+        // Task 20: public.et_contact_detail answers the contact's details by nContactid alone, in any case. The token
+        // user (nMasterid, stamped by JwtMiddleware) must be a platform admin or an active member of the contact's case
+        // (contactdelete's rule, CASE_OBJECTS_ACCESS_SQL.contact), access not ended. A refusal is thrown before the SP,
+        // so the route's LogInterceptor writes no event-log row for it.
+        if (!isObjectId(query?.nContactid)) throw new BadRequestException({ msg: -1, value: 'A contact id is required' });
+        await assertCanReadCaseObjects(this.gate, this.db, query?.nMasterid, [{ kind: 'contact', ids: [query.nContactid.toLowerCase()] }], 'You are not permitted to read this contact');
         return await this.contactService.getContactDetail(query);
     }
 
