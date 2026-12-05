@@ -10,6 +10,10 @@ import { assertSameTeamRecipients, factCaseOf } from '@app/permissions';
 import { PgRowQuery } from '@app/platform-cloud';
 import { normalizeShareRecipients, shareListJson, shareRecipientIds } from '@app/rt-features/factsheet';
 import { factShareChanges, factShareWriteNotifications, priorFactShares, PriorShare } from '@app/permissions/share-notifications';
+import { assertCanReadFactAsTeam, CaseAccessGateService, isCaseObjectRefusal } from '@app/global/case-access';
+
+/** The team rule's refusal text for the single-FACT reads (never answered: the routes answer their hidden body). */
+const FACT_TEAM_REFUSED = 'You are not permitted to view this fact';
 
 /** The refusal row of a share whose recipients are not all on the caller's teams (the Full Fact editor shows `error`). */
 const CROSS_TEAM_SHARE = Object.freeze({ msg: -1, value: 'Share recipients must be on your team', error: 'cross_team_recipient', cCode: 'forbidden' });
@@ -34,10 +38,36 @@ const fetchFailed = (): resInsertData => ({ msg: -1, value: 'Fetch failed' });
 
 @Injectable()
 export class FactService {
+    // gate: Nest injects it (CaseAccessGateService, CaseAccessModule); the `?` only lets a spec that builds the service
+    // by hand leave it out (the access limit then cannot pass while CASE_ACCESS_ENFORCE is on: fails closed).
     constructor(private db: DbService,
-        private utility: UtilityService
+        private utility: UtilityService,
         // , private factFgaService: FactFgaService
+        private readonly gate?: CaseAccessGateService,
     ) { }
+
+    /**
+     * The read rule of the single-FACT list reads (factlinks, factcontact, factshared, facttask): the fact view rule
+     * (factReadAccess: et_fact_permissions bCanView), then Task 20 fix round 3's team rule (B2; owner 2026-12-05 "Yes,
+     * same rule"; @app/global/case-access assertCanReadFactAsTeam): a platform admin, an ACTIVE member of the FACT's case,
+     * or the FACT's owner assigned to a session of that case (fix round 2's own-FACT exception), then the access limit of
+     * that case. 'hidden' for either refusal (the routes answer their empty body, no SP), 'failed' when a look-up failed
+     * (their failure body). The access limit's own 403 / 503 are thrown (the controller turns a throw into its
+     * `{msg: -1}` body; CaseAccessInterceptor refuses an ended caller with the real 403 before the handler, via nFSid).
+     * `nMasterid` is the token user JwtMiddleware wrote over the client's value.
+     */
+    private async factListReadAccess(query: factDetailSingle): Promise<'view' | 'hidden' | 'failed'> {
+        const access = await factReadAccess(this.db, query.nMasterid, query.nFSid);
+        if (access !== 'view') return access;
+        try {
+            await assertCanReadFactAsTeam(this.gate, this.db, query.nMasterid, query.nFSid, FACT_TEAM_REFUSED);
+            return 'view';
+        } catch (error) {
+            if (isCaseObjectRefusal(error, FACT_TEAM_REFUSED)) return 'hidden';
+            if (error instanceof InternalServerErrorException) return 'failed';
+            throw error;
+        }
+    }
 
     async insertFact(body: InsertFact, caller?: Caller | null): Promise<resInsertFact> {
         // Outside the try: a refusal is a 403, not a { msg: -1 } body. The case is the one named, else nBDid's (the shared rule
@@ -200,7 +230,7 @@ export class FactService {
     }
 
     async getFactlinks(query: factDetailSingle): Promise<resInsertData> {
-        const access = await factReadAccess(this.db, query.nMasterid, query.nFSid);
+        const access = await this.factListReadAccess(query);
         if (access === 'failed') return fetchFailed();
         if (access === 'hidden') return emptyRows();
         try {
@@ -216,7 +246,7 @@ export class FactService {
     }
 
     async getFactcontact(query: factDetailSingle): Promise<resInsertData> {
-        const access = await factReadAccess(this.db, query.nMasterid, query.nFSid);
+        const access = await this.factListReadAccess(query);
         if (access === 'failed') return fetchFailed();
         if (access === 'hidden') return emptyRows();
         try {
@@ -232,7 +262,7 @@ export class FactService {
     }
 
     async getFactshared(query: factDetailSingle): Promise<resInsertData> {
-        const access = await factReadAccess(this.db, query.nMasterid, query.nFSid);
+        const access = await this.factListReadAccess(query);
         if (access === 'failed') return fetchFailed();
         if (access === 'hidden') return emptyRows();
         try {
@@ -253,7 +283,7 @@ export class FactService {
 
 
     async getFacttask(query: factDetailSingle): Promise<resInsertData> {
-        const access = await factReadAccess(this.db, query.nMasterid, query.nFSid);
+        const access = await this.factListReadAccess(query);
         if (access === 'failed') return fetchFailed();
         if (access === 'hidden') return emptyRows(3); // [tasks, assignees, reminders]
         try {

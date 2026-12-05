@@ -11,6 +11,7 @@ const FACT = '55555555-5555-4555-8555-555555555555';
 const MINE = '66666666-6666-4666-8666-666666666666';
 const OTHERS = '77777777-7777-4777-8777-777777777777';
 const GONE = '88888888-8888-4888-8888-888888888888';
+const CASE = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 
 /** et_fact_permissions answers, per fact id. */
 const ROW = {
@@ -49,6 +50,13 @@ function build(perm: any, extra: Record<string, any> = {}) {
             if (name in extra) return extra[name];
             return { success: true, data: SP_DATA[name] };
         }),
+        // Task 20 fix round 3 (B2): the single-fact list reads also ask the case team after the view rule
+        // (CASE_OBJECTS_ACCESS_SQL.fact). This world's caller is an active member of every fact's case; the team rule
+        // itself is covered in controllers/fact/fact.reads.case-team.spec.ts.
+        rowQuery: jest.fn(async (_sql: string, params: any[]) => ({
+            success: true,
+            data: (params[1] as string[]).map((nRefid) => ({ nRefid, nCaseid: CASE, bAdmin: false, bMember: true, bEnded: false })),
+        })),
     };
     const utility = { sendNotification: jest.fn() };
     const svc = new FactService(db as any, utility as any);

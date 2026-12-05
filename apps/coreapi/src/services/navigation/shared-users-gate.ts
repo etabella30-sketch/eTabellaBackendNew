@@ -1,7 +1,7 @@
-import { BadRequestException, ForbiddenException, InternalServerErrorException, Logger } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, InternalServerErrorException } from '@nestjs/common';
 import { DbService } from '@app/global/db/pg/db.service';
-import { assertCanReadCaseObjects, assertCaseAccessLimit, CASE_OBJECT_CHECK_FAILED, CaseAccessGateService } from '@app/global/case-access';
-import { CaseObjectKind, DOCLINK_VIEW_CHECK_FAILED, FACT_OWNER_SESSION_ASSIGNED_SQL, isObjectId } from '@app/permissions';
+import { assertCanReadCaseObjects, assertOwnFactBySessionAssignment, CaseAccessGateService, isCaseObjectRefusal } from '@app/global/case-access';
+import { CaseObjectKind, DOCLINK_VIEW_CHECK_FAILED, isObjectId } from '@app/permissions';
 import { viewableDocLinkIds } from '../doclink/doclink-access';
 import { assertCanViewFact } from '../fact/fact-access';
 
@@ -13,8 +13,6 @@ export const SHARED_USERS_WEBLINK_REFUSED = 'You are not permitted to read this 
 /** The case object each cType names (CASE_OBJECTS_ACCESS_SQL kind), and the route's refusal text for it. */
 const SHARED_USERS_KIND = Object.freeze({ D: 'docLink', F: 'fact', W: 'webLink' } as const satisfies Record<string, CaseObjectKind>);
 const SHARED_USERS_REFUSED = Object.freeze({ D: SHARED_USERS_DOCLINK_REFUSED, F: SHARED_USERS_FACT_REFUSED, W: SHARED_USERS_WEBLINK_REFUSED });
-
-const logger = new Logger('SharedUsersGate');
 
 /**
  * Task 20: the read gate of GET /navigation/sharedusers. public.et_navigate_shared_users answers who a DocLink ('D',
@@ -60,42 +58,8 @@ export async function assertCanReadSharedUsers(
   try {
     await assertCanReadCaseObjects(gate, db, nMasterid, [{ kind: SHARED_USERS_KIND[cType], ids: [id] }], refused);
   } catch (error) {
-    if (cType !== 'F' || !isObjectId(nMasterid) || !isRouteRefusal(error, refused)) throw error;
+    if (cType !== 'F' || !isObjectId(nMasterid) || !isCaseObjectRefusal(error, refused)) throw error;
     await assertOwnFactBySessionAssignment(db, gate, nMasterid, id, refused);
   }
 }
 
-/** The read gate's own refusal (403 `{msg: -1, value: refused}`), not the access limit's 403 nor a 500. */
-function isRouteRefusal(error: unknown, refused: string): boolean {
-  if (!(error instanceof ForbiddenException)) return false;
-  const body = error.getResponse() as { msg?: unknown; value?: unknown } | string;
-  return typeof body === 'object' && body?.msg === -1 && body?.value === refused;
-}
-
-/**
- * Step 3 of assertCanReadSharedUsers ('F' only; fix round 2, owner "Yes, own FACTs"). FACT_OWNER_SESSION_ASSIGNED_SQL
- * (@app/permissions case-membership.ts) reads, on the server, the FACT's case and whether the token user is its owner
- * (FactMaster."nUserid") AND is assigned to a session of that case (the session-list rule's assignment path, with its
- * ended test). Yes: the access limit of that case, as every other branch (assertCaseAccessLimit; an assignment-only
- * person has no TeamRelation row, so the existing ended rule never ends them). No: the route's refusal. A failed
- * look-up: 500 CASE_OBJECT_CHECK_FAILED, the error logged only.
- */
-async function assertOwnFactBySessionAssignment(
-  db: Pick<DbService, 'rowQuery'>,
-  gate: Pick<CaseAccessGateService, 'check'>,
-  nMasterid: string,
-  nFSid: string,
-  refused: string,
-): Promise<void> {
-  let row: { nCaseid?: unknown; bOwnerAssigned?: unknown } | undefined;
-  try {
-    const res: any = await db.rowQuery(FACT_OWNER_SESSION_ASSIGNED_SQL, [nMasterid, nFSid]);
-    if (!res?.success || !Array.isArray(res.data)) throw new Error(String(res?.error?.message ?? res?.error ?? 'no result'));
-    row = res.data[0];
-  } catch (error) {
-    logger.error(`own FACT look-up failed: ${(error as Error)?.message ?? error}`);
-    throw new InternalServerErrorException({ msg: -1, value: CASE_OBJECT_CHECK_FAILED });
-  }
-  if (row?.bOwnerAssigned !== true || !isObjectId(row.nCaseid)) throw new ForbiddenException({ msg: -1, value: refused });
-  await assertCaseAccessLimit(gate, db, nMasterid, [{ nCaseid: row.nCaseid.toLowerCase() }], undefined, false);
-}

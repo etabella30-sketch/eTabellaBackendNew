@@ -81,6 +81,24 @@ const LIMIT_HELPERS = [
  */
 const CHUNKS_SERVICE = 'apps/upload/src/services/chunks-upload/chunks-upload.service.ts';
 const CASEACTIVITY_SERVICE = 'apps/coreapi/src/services/caseactivity/caseactivity.service.ts';
+const COREAPI_FACT_SERVICE = 'apps/coreapi/src/services/fact/fact.service.ts';
+const COREAPI_FACT_TEAM_READ: [string, ...string[]] = [
+  'await assertCanReadFactAsTeam(this.gate, this.db, query.nMasterid, query.nFSid, FACT_TEAM_REFUSED);',
+  'const access = await this.factListReadAccess(query);',
+];
+/**
+ * Task 20 fix round 3 (B2): the shared team-read helpers (@app/global/case-access case-object-team-read.ts) behind the
+ * FACT / DocLink detail reads and navigation/sharedusers 'F'. Every branch must keep its access-limit call (checked in
+ * the last test below; behaviour in case-object-team-read.spec.ts).
+ */
+const CASE_OBJECT_TEAM_READ = 'libs/global/src/case-access/case-object-team-read.ts';
+const CASE_OBJECT_TEAM_READ_LIMITS = [
+  "await assertCanReadCaseObjects(gate, db, userId, [{ kind: 'fact', ids: [id] }], refused);",
+  'await assertOwnFactBySessionAssignment(db, gate, userId, id, refused);',
+  'await assertCaseAccessLimit(gate, db, nMasterid, [{ nCaseid: row.nCaseid.toLowerCase() }], undefined, false);',
+  "const kept = new Set(await readableCaseObjectIds(gate, db, 'docLink', userId, asked));",
+  'await assertCaseAccessLimit(gate, db, userId, cases.map((nCaseid) => ({ nCaseid })), undefined, false);',
+];
 const EXPLICIT_CHECKS: Record<string, Record<string, [string, string, ...string[]]>> = {
   upload: {
     'GET /upload/status': [CHUNKS_SERVICE, 'assertUploadWithinLimit(this.gate'],
@@ -117,18 +135,27 @@ const EXPLICIT_CHECKS: Record<string, Record<string, [string, string, ...string[
     // runs the read gate (platform admin or active member, then the limit) through one call whose kind comes from the
     // type map (Task 20 fix round 1, review I1 and M5: both texts are pinned, so dropping a type from the gate fails).
     // Fix round 2 (B1): 'F' alone has a third path, the session-assigned FACT owner, which runs the same limit
-    // (assertCaseAccessLimit on the FACT's case) inside assertOwnFactBySessionAssignment: pinned too.
+    // (assertCaseAccessLimit on the FACT's case) inside assertOwnFactBySessionAssignment: pinned too. Fix round 3 (B2)
+    // moved that helper, unchanged, to @app/global/case-access case-object-team-read.ts (the FACT / DocLink detail reads
+    // reuse it); its limit call is pinned there (CASE_OBJECT_TEAM_READ below) and in case-object-team-read.spec.ts.
     'GET /navigation/sharedusers': [
       'apps/coreapi/src/services/navigation/shared-users-gate.ts',
       'await assertCanReadCaseObjects(gate, db, nMasterid, [{ kind: SHARED_USERS_KIND[cType], ids: [id] }], refused);',
       "{ D: 'docLink', F: 'fact', W: 'webLink' }",
-      "if (cType !== 'F' || !isObjectId(nMasterid) || !isRouteRefusal(error, refused)) throw error;",
-      'await assertCaseAccessLimit(gate, db, nMasterid, [{ nCaseid: row.nCaseid.toLowerCase() }], undefined, false);',
+      "if (cType !== 'F' || !isObjectId(nMasterid) || !isCaseObjectRefusal(error, refused)) throw error;",
+      'await assertOwnFactBySessionAssignment(db, gate, nMasterid, id, refused);',
     ],
     // Task 20 fix round 1 (review I1): coreapi binds CaseTeamDocLinkService to the shared DocLink routes; its docdetail
     // keeps the DocLinks of cases the caller is an active member of (or all, for a platform admin) and runs the limit
     // of those cases (readableCaseObjectIds). realtime-server's docdetail (the shared DocLinkService) is unchanged.
     'GET /doclink/docdetail': ['apps/coreapi/src/services/doclink/case-team-doclink.service.ts', "readableCaseObjectIds(this.gate, this.db(), 'docLink'"],
+    // Task 20 fix round 3 (B2): the single-FACT list reads run the fact view rule, then the case team
+    // (assertCanReadFactAsTeam: platform admin, active member, or the session-assigned owner) and the access limit of
+    // the FACT's case, before the SP. Already `resolved` by the interceptor (nFSid); pinned so the team rule stays.
+    'GET /fact/factlinks': [COREAPI_FACT_SERVICE, ...COREAPI_FACT_TEAM_READ],
+    'GET /fact/factcontact': [COREAPI_FACT_SERVICE, ...COREAPI_FACT_TEAM_READ],
+    'GET /fact/factshared': [COREAPI_FACT_SERVICE, ...COREAPI_FACT_TEAM_READ],
+    'GET /fact/facttask': [COREAPI_FACT_SERVICE, ...COREAPI_FACT_TEAM_READ],
   },
   // Task 19: same, for a pagination job and a presentation schedule row. Task 21: stopping a pagination job is a Case
   // Admin action; its gate resolves the job's case the same way and runs the same access-limit check (still resolved).
@@ -346,5 +373,10 @@ describe('case access coverage: committed classification', () => {
 
   it('classifies every app of the access-limit wiring', () => {
     expect(Object.keys(computed).sort()).toEqual([...new Set([...INTERCEPTED, ...HELPER_APPS])].sort());
+  });
+
+  it('the shared team-read helpers keep the case check and the access limit in every branch (Task 20 fix round 3, B2)', () => {
+    const source = fs.readFileSync(path.join(REPO, CASE_OBJECT_TEAM_READ), 'utf8');
+    for (const text of CASE_OBJECT_TEAM_READ_LIMITS) expect({ text, found: source.includes(text) }).toEqual({ text, found: true });
   });
 });

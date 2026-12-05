@@ -92,3 +92,19 @@ export const FACT_OWNER_SESSION_ASSIGNED_SQL = `SELECT f."nCaseid"::text AS "nCa
                 WHERE r."nCaseid" = f."nCaseid" AND r."dDelDt" IS NULL AND d."nUserid" = $1::uuid
                   AND NOT public.et_case_access_ended($1::uuid, f."nCaseid"))) AS "bOwnerAssigned"
  FROM "FactMaster" f WHERE f."nFSid" = $2::uuid AND f."nCaseid" IS NOT NULL LIMIT 1`;
+
+/*
+ * Task 20 fix round 3 (B2; owner 2026-12-05 "Yes, same rule"): the remaining DocLink detail reads (realtime-server
+ * doclink/docdetail and doclink/docshared) take the same own-work exception with the DocLink's owner
+ * (DocMaster."nUserid", the owner test of doclink.ts DOCLINK_VIEW_SQL). The FACT text above over DocMaster, in batch form
+ * (docdetail names many DocLinks): one row per DocLink in $2 that has a case. Owner test and assignment clause are the
+ * FACT text's word for word (case-membership.fact-owner.spec.ts pins both).
+ */
+
+/** $1 = the caller (uuid), $2 = DocLink ids (uuid[]): per DocLink of a case, its id, its case and the owner-and-assigned answer. */
+export const DOCLINK_OWNER_SESSION_ASSIGNED_SQL = `SELECT dm."nDocid"::text AS "nRefid", dm."nCaseid"::text AS "nCaseid",
+  (dm."nUserid" = $1::uuid
+   AND EXISTS (SELECT 1 FROM "RSessionMaster" r JOIN "RSessionDetail" d ON d."nSesid" = r."nSesid"
+                WHERE r."nCaseid" = dm."nCaseid" AND r."dDelDt" IS NULL AND d."nUserid" = $1::uuid
+                  AND NOT public.et_case_access_ended($1::uuid, dm."nCaseid"))) AS "bOwnerAssigned"
+ FROM "DocMaster" dm WHERE dm."nDocid" = ANY($2::uuid[]) AND dm."nCaseid" IS NOT NULL`;
