@@ -4,6 +4,7 @@ import { CoreapiModule } from './coreapi.module';
 import { CaseTeamDocLinkService } from './services/doclink/case-team-doclink.service';
 import { FactService } from './services/fact/fact.service';
 import { DraftRecoveryService } from './services/draft-recovery/draft-recovery.service';
+import { BundleCreationService } from './services/bundle/bundle-creation.service';
 
 /*
  * Task 20 fix round 3b (review M3): coreapi FactService (fact/factlinks, factcontact, factshared, facttask) takes
@@ -18,7 +19,7 @@ import { DraftRecoveryService } from './services/draft-recovery/draft-recovery.s
 describe('CoreapiModule DI graph: the team-read services receive CaseAccessGateService (Task 20 fix round 3b, M3)', () => {
   let built: Map<Function, BuiltInstance<any>[]>;
   beforeAll(async () => {
-    built = await buildInRootModule(CoreapiModule, [CaseAccessGateService, FactService, CaseTeamDocLinkService, DraftRecoveryService]);
+    built = await buildInRootModule(CoreapiModule, [CaseAccessGateService, FactService, CaseTeamDocLinkService, DraftRecoveryService, BundleCreationService]);
   }, 120_000);
 
   const theGate = () => {
@@ -58,5 +59,15 @@ describe('CoreapiModule DI graph: the team-read services receive CaseAccessGateS
     expect(drafts[0].instance).toBeInstanceOf(DraftRecoveryService);
     expect(stubToken(drafts[0].instance.gate)).toBeUndefined();
     expect(drafts[0].instance.gate).toBe(theGate());
+  });
+  // Task 26 (C1 writes): BundleCreationService (DELETE bundles/saved-search) runs the team rule with an @Optional() gate.
+  it('every BundleCreationService the app builds receives that gate (Task 26)', () => {
+    const services = built.get(BundleCreationService)!;
+    expect(services.length).toBeGreaterThan(0);
+    for (const { instance } of services) {
+      expect(instance).toBeInstanceOf(BundleCreationService);
+      expect(stubToken((instance as any).gate)).toBeUndefined();
+      expect((instance as any).gate).toBe(theGate());
+    }
   });
 });

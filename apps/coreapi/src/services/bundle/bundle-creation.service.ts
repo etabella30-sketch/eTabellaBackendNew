@@ -1,5 +1,5 @@
 import { DbService } from '@app/global/db/pg/db.service';
-import { Injectable, InternalServerErrorException } from '@nestjs/common';
+import { Injectable, InternalServerErrorException, Optional } from '@nestjs/common';
 import { BundleDetailReq, BundleDetailRes, BundleLinksReq, BundleLinksRes, BundleReq, BundleRes, BundleSearchReq, BundleSearchRes, BundleIndexReq, BundleUploadReq, BundlesPermissionReq, BundlesPermissionRes, BundletabReq, BundletabRes, BundletagReq, BundletagRes, FileLinkReq, SectionReq, SectionRes, TeamUsersReq, TeamUsersRes, bundleTypesReq, bundleTypesRes, checkIssuetagReq, deleteRecentReq, deleteRecentRes, displayReq, filedataReq, filedataRes, pagginationReq, pagginationRes, recentFileReq, recentFileRes, shareSectionbundleReq, getbundleSharedReq, shareUserbundleReq, displayFilesReq, getFileids, getFiletypes, insertRecentReq, insertRecentRes, } from '../../interfaces/bundle.interface';
 import { BundleBuildReq, BundleBuildRes, DeleteBundlesReq, DeleteBundlesRes, downloadChangeSerialReq, downloadSFileReq, downloadSFileRes, FileRenameReq, FileRenameRes, PasteBundlesReq, PasteBundlesRes, PermissionReq, PermissionRes, SectionBuildReq, SectionBuildRes, UndoBundlesReq, UndoBundlesRes, updateBundleDetailReq, updateBundleDetailRes, updateBundleReq, updateBundleRes, updateTabReq, UserSectionBuildReq, } from '../../interfaces/bundle.management';
 import { Queue } from 'bull';
@@ -11,6 +11,11 @@ import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
 import { SavedSearchDeleteReq, SavedSearchListReq, SavedSearchSaveReq, SavedSearchRes } from '../../interfaces/savedsearch.interface';
 import { assertCanCreateUserSection } from './section-create-gate';
 import { addedShareRecipients } from '@app/permissions/share-notifications';
+import { SAVED_SEARCH_OWNER_SESSION_ASSIGNED_SQL } from '@app/permissions';
+import { assertCanChangeCaseObjectsAsTeam, CaseAccessGateService } from '@app/global/case-access';
+
+/** The refusal of DELETE bundles/saved-search for a caller the case-team rule refuses (Task 26). */
+const SAVED_SEARCH_DELETE_REFUSED = 'You are not permitted to delete this saved search';
 
 @Injectable()
 export class BundleCreationService {
@@ -29,6 +34,10 @@ export class BundleCreationService {
         @InjectQueue('delete-files') private deleteFileQueue: Queue,
         @InjectQueue('copy-files') private copyFileQueue: Queue, private readonly logService: LogService,
         private utility: UtilityService,
+        // gate: Nest injects it (CaseAccessGateService, the global CaseAccessModule of CoreapiModule). @Optional() lets a
+        // spec that builds the service by hand leave it out: the access limit then cannot pass while CASE_ACCESS_ENFORCE
+        // is on (fails closed, 503), as coreapi FactService.
+        @Optional() private readonly gate?: CaseAccessGateService,
     ) {
 
     }
@@ -50,6 +59,11 @@ export class BundleCreationService {
 
     /** Soft-delete a saved search the user owns. */
     async deleteSavedSearch(body: SavedSearchDeleteReq): Promise<SavedSearchRes> {
+        // Task 26 (C1 writes, audit §3.2): et_savedsearch_delete soft-deletes for the search's owner in any case. Before
+        // it, the token user (nMasterid, stamped by JwtMiddleware) must be a platform admin, an ACTIVE member of the
+        // search's case, or its owner assigned to a session of that case; then the access limit of that case (403 / 503;
+        // a failed look-up 500). The SP's owner rule still runs after.
+        await assertCanChangeCaseObjectsAsTeam(this.gate, this.db, 'savedSearch', body?.nMasterid, [body?.nSearchid], SAVED_SEARCH_OWNER_SESSION_ASSIGNED_SQL, SAVED_SEARCH_DELETE_REFUSED);
         const res = await this.db.executeRef('savedsearch_delete', body);
         if (res.success) return res.data[0]?.[0] ?? { msg: 1 };
         return { msg: -1, value: 'Failed to delete', error: res.error };

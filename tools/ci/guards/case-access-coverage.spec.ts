@@ -152,6 +152,9 @@ const EXPLICIT_CHECKS: Record<string, Record<string, [string, string, ...string[
     'POST /weblink/insertweb': ['apps/coreapi/src/controllers/weblink/weblink.controller.ts', 'assertCanAddWebLink(this.db, this.gate'],
     // Task 26 (C1 writes): deleteweb names the link only; the team rule (platform admin, active member, or the
     // session-assigned owner) and the access limit of its case run before et_web_delete. Before: uncovered.
+    // Task 26 (C1 writes): a saved search belongs to a case; the team rule (platform admin, active member, or the
+    // session-assigned owner) and the access limit of its case run before et_savedsearch_delete.
+    'DELETE /bundles/saved-search': ['apps/coreapi/src/services/bundle/bundle-creation.service.ts', "await assertCanChangeCaseObjectsAsTeam(this.gate, this.db, 'savedSearch', body?.nMasterid, [body?.nSearchid], SAVED_SEARCH_OWNER_SESSION_ASSIGNED_SQL, SAVED_SEARCH_DELETE_REFUSED);"],
     'POST /weblink/deleteweb': ['apps/coreapi/src/controllers/weblink/weblink.controller.ts', "await assertCanChangeCaseObjectsAsTeam(this.gate, this.db, 'webLink', body?.nMasterid, [body?.nWebid], WEBLINK_OWNER_SESSION_ASSIGNED_SQL, WEB_DELETE_REFUSED);"],
     // Task 20: reads that name objects only (documents, folders): the handler resolves every object's case, checks
     // membership (all or nothing) and then runs assertCaseAccessLimit (case-object-change-gate.ts assertCanReadCaseObjects).

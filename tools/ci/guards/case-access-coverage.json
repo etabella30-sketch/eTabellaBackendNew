@@ -1,6 +1,6 @@
 {
   "coreapi": {
-    "DELETE /bundles/saved-search": "uncovered",
+    "DELETE /bundles/saved-search": "resolved",
     "DELETE /comments/delete": "resolved",
     "DELETE /draft-recovery/keys/:draftId": "uncovered",
     "DELETE /workspace/views": "uncovered",
