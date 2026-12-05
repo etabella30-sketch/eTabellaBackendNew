@@ -1,5 +1,6 @@
 import { ForbiddenException, InternalServerErrorException, Logger } from '@nestjs/common';
 import { DbService } from '@app/global/db/pg/db.service';
+import { KEY_CASE_ACCESS_SQL } from '@app/global/utility/filesystem/case-file-access';
 import { assertCaseAccessLimit, CaseAccessGateService, caseAccessException, isCaseAccessEnforced, lookupIsAdmin } from '@app/global/case-access';
 import { ModuleScope } from '@app/global/utility/module-permission/module-permission';
 
@@ -38,22 +39,12 @@ export function parseDocumentKey(key: unknown): DocumentKey | null {
 /**
  * Case rule for a key ($1 caller, $2 uuid case or null, $3 legacy integer case or null): a global
  * admin, or a TeamRelation member of the case the key names. Same membership rule as coreapi
- * FACT_CREATE_ACCESS_SQL and et_share_sectionbundle. For the Export / Download check after the access limit:
- * "bAdmin" (the caller is a global admin) and "aCases" (the case(s) the key names that the caller is a member of).
+ * FACT_CREATE_ACCESS_SQL and et_share_sectionbundle. Lives in libs/global so the batchfile and
+ * coreapi case-file downloads use the same rule. For the Export / Download check after the access
+ * limit it also returns "bAdmin" (the caller is a global admin) and "aCases" (the case(s) the key
+ * names that the caller is a member of).
  */
-export const KEY_CASE_ACCESS_SQL = `
-WITH m AS (
-    SELECT DISTINCT c."nCaseid"::text AS "nCaseid"
-    FROM "CaseMaster" c
-    JOIN "TeamRelation" tr ON tr."nCaseid" = c."nCaseid" AND tr."nUserid" = $1::uuid
-    WHERE c."nCaseid" = $2::uuid OR c."ZnCaseid" = $3::int
-), a AS (
-    SELECT EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."isAdmin" = true AND u."nUserid" = $1::uuid) AS b
-)
-SELECT ((SELECT a.b FROM a) OR EXISTS (SELECT 1 FROM m)) AS "bAllowed",
-       (SELECT a.b FROM a) AS "bAdmin",
-       ARRAY(SELECT m."nCaseid" FROM m) AS "aCases"
-`;
+export { KEY_CASE_ACCESS_SQL };
 
 /**
  * Second chance for a key the case rule refused ($1 caller, $2 key): a document of a case the caller
