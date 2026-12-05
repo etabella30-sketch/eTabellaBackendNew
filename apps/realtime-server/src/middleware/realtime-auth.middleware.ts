@@ -21,12 +21,6 @@ import { EdgeRequestAuth, EdgeTokenAuthenticator, isEdgeFamilyToken } from './re
 export interface RealtimeUser {
   userId: string;
   isAdmin: boolean;
-  /**
-   * true only when RealtimeAuthMiddleware authenticated a venue box's edge token (D22); absent for a cookie / Bearer
-   * JWT. Task 20 fix round 2, F1: such a request keeps the any-status session rule (SESSION_ACCESS_ANY_STATUS_SQL),
-   * every other caller needs an active team row (session-access-gate.ts callerCanSeeSession).
-   */
-  viaEdgeToken?: true;
 }
 
 /** `edge`: set when a venue box's edge token authenticated the request (D22, realtime-edge-token.ts). */
@@ -229,7 +223,7 @@ export class RealtimeAuthMiddleware extends RealtimeAuthBase {
     if (token && isEdgeFamilyToken(token)) {
       const edge = await this.edgeTokens.authenticate(req, token);
       if (edge.ok === false) return res.status(edge.status).json({ message: edge.message, cCode: edge.cCode });
-      const user: RealtimeUser = { userId: edge.userId, isAdmin: false, viaEdgeToken: true };
+      const user: RealtimeUser = { userId: edge.userId, isAdmin: false };
       this.attachUser(req, user);
       (req as RealtimeRequest).edge = edge.edge;
       (req as any)[CALLER_KEY] = { userId: edge.userId, family: 'edge-online', isPlatformAdmin: false, caseScope: edge.claims.cases } satisfies Caller;

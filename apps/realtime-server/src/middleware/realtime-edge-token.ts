@@ -2,6 +2,7 @@ import { Logger } from '@nestjs/common';
 import type { Request } from 'express';
 import { absentId } from '@app/api-kernel';
 import { manifestCaselessRelayRows, manifestRelayRows } from '@app/api-contracts';
+import { CASES_LIST_AUDIENCE_SQL } from '@app/permissions';
 import {
   EDGE_REVOCATION_REDIS_KEYS,
   EdgeKeyCache,
@@ -38,10 +39,17 @@ import { CASE_OF_BUNDLE_DETAIL_SQL } from '../services/session/session-access-ga
  *    include one assigned to the active box, and it reaches no case (`req.edge.cases` is empty).
  *  - The verified user is `sub`, never an admin (`isAdmin: false`); the caller then overwrites the request's identity
  *    keys with it exactly as for a cookie JWT. The browser binding (`user/<id>` in Redis) is not consulted.
- *  - The user's account must still be active (UserMaster.cStatus = 'A', the rule et_signin and authapi's edge sign-in
- *    apply), checked per request with a 60 s cache (review #10): a deactivated account loses the RT allowlist within a
- *    minute instead of keeping it for the rest of the token's 12 h. A failed lookup refuses (503) unless a fresh
- *    answer is cached.
+ *  - The token is PERSON-BOUND (Task 20 fix round 3, F2; owner 2026-12-05: "A valid token does not override revoked
+ *    access. Authorisation must reflect the user's current effective permissions."). Every request reads, with no
+ *    cache, the person's CURRENT standing:
+ *     - the account must still be active (UserMaster.cStatus = 'A', the rule et_signin and authapi's edge sign-in
+ *       apply; review #10 read it with a 60 s cache, F2 reads it every request): 401 user_inactive;
+ *     - every case the request reaches must be one the person may still work in: an ACTIVE team row or a session
+ *       assignment in the case, neither past the access limit (@app/permissions CASES_LIST_AUDIENCE_SQL, the rule of
+ *       the session lists; no platform-admin path, as authapi mints edge tokens with none): 403 case_not_allowed. A
+ *       case-less row needs that standing in one case the box holds.
+ *    A failed look-up refuses (503 check_unavailable). Only this person's requests are refused: nothing about the box
+ *    or other people is read or changed, and the box's own device credential never reaches this file.
  *
  * Everything else, the cookie / Bearer JWT of the web app above all, is untouched: a token whose JWS header is not an
  * edge family never reaches this file.
@@ -129,12 +137,8 @@ const ENTITY_KEYS: ReadonlyArray<readonly [string, keyof typeof EDGE_SCOPE_ENTIT
   ['nBundledetailid', 'bundleDetail'],
 ];
 
-/** Review #10: is the token user's account still active (et_signin's rule)? $1 nUserid. No row: not active. */
+/** Review #10: is the token user's account still active (et_signin's rule)? $1 nUserid. No row: not active. Read every request (F2). */
 export const EDGE_USER_ACTIVE_SQL = `SELECT ("cStatus" = 'A') AS "bActive" FROM "UserMaster" WHERE "nUserid" = $1::uuid`;
-
-/** How long one user's account state is trusted (one lookup per user per minute on the hot RT routes). */
-export const EDGE_USER_ACTIVE_CACHE_MS = 60_000;
-const USER_ACTIVE_CACHE_MAX = 10_000;
 
 /** D22: the active box's assigned cases among $2 (spec README "Direct reads": RtEdgeCase of an active box). */
 export const EDGE_BOX_CASES_SQL = `SELECT c."nCaseid"::text AS "nCaseid" FROM "RtEdgeCase" c
@@ -303,7 +307,6 @@ export class EdgeTokenAuthenticator {
   private readonly fetched = new EdgeKeyCache();
   private fetchedAt = 0;
   private fetching: Promise<void> | null = null;
-  private readonly userActive = new Map<string, { active: boolean; atMs: number }>();
 
   constructor(private readonly deps: EdgeTokenAuthDeps) {
     this.now = deps.now ?? (() => Date.now());
@@ -355,35 +358,41 @@ export class EdgeTokenAuthenticator {
   }
 
   /**
-   * Review #10: whether `nUserid`'s account is active, cached EDGE_USER_ACTIVE_CACHE_MS (both answers). Null when it
-   * cannot be told: the lookup failed and nothing fresh is cached (the caller refuses, fail closed).
+   * Review #10 / F2: whether `nUserid`'s account is active NOW (read on every request: a switched-off account is refused
+   * on its next request, a switched-on one served on its next). Null when it cannot be told (the caller refuses, fail
+   * closed).
    */
   private async userIsActive(nUserid: string): Promise<boolean | null> {
     const id = String(nUserid ?? '').toLowerCase();
     if (!isUuid(id)) return false;
-    const now = this.now();
-    const hit = this.userActive.get(id);
-    if (hit && now - hit.atMs < EDGE_USER_ACTIVE_CACHE_MS) return hit.active;
-    let active: boolean;
     try {
       const found = await rows(this.deps.db, EDGE_USER_ACTIVE_SQL, [id]);
-      active = found[0]?.bActive === true;
+      return found[0]?.bActive === true;
     } catch (error) {
       this.logger.warn(`edge-token user status lookup failed: ${(error as Error)?.message ?? error}`);
       return null;
     }
-    if (this.userActive.size >= USER_ACTIVE_CACHE_MAX) {
-      for (const [k, v] of this.userActive) if (now - v.atMs >= EDGE_USER_ACTIVE_CACHE_MS) this.userActive.delete(k);
-      if (this.userActive.size >= USER_ACTIVE_CACHE_MAX) this.userActive.delete(this.userActive.keys().next().value);
+  }
+
+  /**
+   * F2: the cases among `cases` the person `nUserid` may still work in NOW: an ACTIVE team row or a session assignment
+   * in the case, neither past the access limit (CASES_LIST_AUDIENCE_SQL), lower-cased; null when the look-up failed.
+   */
+  private async standing(nUserid: string, cases: readonly string[]): Promise<Set<string> | null> {
+    if (!cases.length) return new Set();
+    try {
+      const found = await rows(this.deps.db, CASES_LIST_AUDIENCE_SQL, [[...cases], String(nUserid).toLowerCase()]);
+      return new Set(found.map((r) => String(r?.nCaseid ?? '').toLowerCase()));
+    } catch (error) {
+      this.logger.warn(`edge-token case standing lookup failed: ${(error as Error)?.message ?? error}`);
+      return null;
     }
-    this.userActive.set(id, { active, atMs: now });
-    return active;
   }
 
   /**
    * The D22 decision for one request carrying an edge-family token. Never throws. Order: box-signed refused, edge off,
-   * route allowlist, keys, signature and claims (+ expiry, revocation), the user's account still active (#10), case
-   * scope (claim), box assignment.
+   * route allowlist, keys, signature and claims (+ expiry, revocation), the user's account active now (#10, F2), case
+   * scope (claim), box assignment, the person's standing in those cases now (F2).
    */
   async authenticate(req: Pick<Request, 'method' | 'originalUrl' | 'url' | 'query' | 'body'>, token: string): Promise<EdgeAuthOutcome> {
     const family = edgeBearerFamily(token);
@@ -431,7 +440,11 @@ export class EdgeTokenAuthenticator {
       // include one the active box is assigned, so the token of a box that was unlinked, or whose cases were all
       // taken away, still answers nothing; the request reaches no case.
       if (scope.reason === 'NO_CASE' && isCaselessEdgeRoute(req.method, req.originalUrl || req.url)) {
-        const standing = await this.boxAssigned(claims.edge, claims.cases);
+        const held = await this.boxAssigned(claims.edge, claims.cases);
+        if (held === null) return refuse(503, 'check_unavailable', 'Room sign-ins cannot be checked right now.');
+        if (!held.size) return refuse(403, 'case_not_allowed', 'This room sign-in does not cover this case.');
+        // F2: the person must still stand in one of those cases (active team row or session assignment, not ended).
+        const standing = await this.standing(claims.sub, [...held]);
         if (standing === null) return refuse(503, 'check_unavailable', 'Room sign-ins cannot be checked right now.');
         if (!standing.size) return refuse(403, 'case_not_allowed', 'This room sign-in does not cover this case.');
         return { ok: true, userId: claims.sub, claims, edge: { nEdgeid: claims.edge, jti: claims.jti, cases: [] } };
@@ -444,6 +457,12 @@ export class EdgeTokenAuthenticator {
     const assigned = await this.boxAssigned(claims.edge, scope.cases);
     if (assigned === null) return refuse(503, 'check_unavailable', 'Room sign-ins cannot be checked right now.');
     if (!scope.cases.every((id) => assigned.has(id))) {
+      return refuse(403, 'case_not_allowed', 'This room sign-in does not cover this case.');
+    }
+    // F2: the person's CURRENT standing in every case the request reaches, whatever the token said when it was minted.
+    const standing = await this.standing(claims.sub, scope.cases);
+    if (standing === null) return refuse(503, 'check_unavailable', 'Room sign-ins cannot be checked right now.');
+    if (!scope.cases.every((id) => standing.has(id))) {
       return refuse(403, 'case_not_allowed', 'This room sign-in does not cover this case.');
     }
     return { ok: true, userId: claims.sub, claims, edge: { nEdgeid: claims.edge, jti: claims.jti, cases: scope.cases } };

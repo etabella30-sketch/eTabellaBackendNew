@@ -2,7 +2,7 @@ import { BadRequestException, ForbiddenException, InternalServerErrorException, 
 import { absentId } from '@app/api-kernel';
 import { CASE_ACCESS_ADMIN_SQL } from '@app/global/case-access';
 import { CASES_LIST_AUDIENCE_SQL, isObjectId, SESSIONS_LIST_ACCESS_SQL } from '@app/permissions';
-import { RealtimeSessionAccess, RowQueryDb, SESSION_ACCESS_ANY_STATUS_SQL, SESSION_ACCESS_SQL } from '../../events/realtime-socket-access';
+import { RealtimeSessionAccess, RowQueryDb } from '../../events/realtime-socket-access';
 import type { RealtimeUser } from '../../middleware/realtime-auth.middleware';
 import { isUuid } from '../utility/safe-path';
 
@@ -16,10 +16,10 @@ const logger = new Logger('SessionAccessGate');
  * The token user from the auth middleware (req.user) is wrapped as a verified 'user' socket. A new
  * wrapper and access object per call means the positive-answer cache lives only for this request.
  *
- * Task 20 fix round 2, F1 (owner 2026-12-05 "Yes, refuse those too"): SESSION_ACCESS_SQL needs an active team row
- * now. One caller keeps the any-status rule: a request a venue box relays with its edge token (user.viaEdgeToken,
- * set only by RealtimeAuthMiddleware's edge branch), which the fix brief leaves unchanged (SESSION_ACCESS_ANY_STATUS_SQL;
- * an owner item in task-20-report.md "Fix round 2 / F1").
+ * Task 20 fix round 2, F1 (owner 2026-12-05 "Yes, refuse those too"): SESSION_ACCESS_SQL needs an active team row.
+ * Task 20 fix round 3, F2 (owner 2026-12-05): a request a venue box relays with a person's edge token asks the same
+ * text; the any-status form it kept in fix round 2 is gone (the edge-token authenticator also checks that person's
+ * current account and case standing on every request, realtime-edge-token.ts).
  */
 export async function callerCanSeeSession(
   db: RowQueryDb,
@@ -28,8 +28,7 @@ export async function callerCanSeeSession(
 ): Promise<boolean> {
   if (!user?.userId) return false;
   const client = { data: { kind: 'user', userId: user.userId, isAdmin: user.isAdmin === true } };
-  const rule = user.viaEdgeToken === true ? SESSION_ACCESS_ANY_STATUS_SQL : SESSION_ACCESS_SQL;
-  return new RealtimeSessionAccess(db, undefined, rule).canSeeSession(client, nSesid);
+  return new RealtimeSessionAccess(db).canSeeSession(client, nSesid);
 }
 
 /**

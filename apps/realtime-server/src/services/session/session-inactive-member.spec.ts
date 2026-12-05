@@ -262,23 +262,32 @@ describe('F1 by-id open: every single-session HTTP check (callerCanSeeSession)',
     });
   });
 
-  it('browser requests ask the active-only text; an edge-token request (a venue box room sign-in) keeps the any-status rule', async () => {
+  it('browser requests ask the active-only text; since fix round 3 (F2) an edge-token request (a venue box room sign-in) asks the same', async () => {
     const browser = build();
     expect(await callerCanSeeSession(browser.db as any, user(INACTIVE) as any, S2)).toBe(false);
     expect(isActiveOnlyRule(browser.db.rowQuery.mock.calls[0][0])).toBe(true);
 
-    // Unchanged on purpose (brief: edge-token callers are not changed; owner item): the same inactive person through
-    // a box's edge token still passes, as before this fix. Edge tokens are only minted for an active row or an
-    // assignment (authapi EDGE_MEMBER_CASES_SQL), so this is a token minted before the row was switched off.
+    // Task 20 fix round 3, F2 (owner 2026-12-05: "A valid token does not override revoked access"): the same inactive
+    // person through a box's edge token is refused now (fix round 2 kept the any-status rule for this caller). The user
+    // the middleware builds for an edge token is { userId, isAdmin: false }, as for a cookie JWT; the request also
+    // carries req.edge. The edge-token authenticator refuses this person first (realtime-edge-token.standing.spec.ts);
+    // this proves the session rule behind it agrees.
     const edge = build();
-    const viaBox = { userId: INACTIVE, isAdmin: false, viaEdgeToken: true } as any;
-    expect(await callerCanSeeSession(edge.db as any, viaBox, S2)).toBe(true);
-    expect(isActiveOnlyRule(edge.db.rowQuery.mock.calls[0][0])).toBe(false);
+    const viaBox = { userId: INACTIVE, isAdmin: false } as any;
+    expect(await callerCanSeeSession(edge.db as any, viaBox, S2)).toBe(false);
+    expect(isActiveOnlyRule(edge.db.rowQuery.mock.calls[0][0])).toBe(true);
     const res = await edge.sessions.getRealtimeSessionData({ nSesid: S2 } as any, { user: viaBox, edge: { nEdgeid: 'box' } } as any);
-    expect(res).toEqual(SECRET);
-    // the edge path changes nothing else: an ended member and a stranger are still refused through a box
-    expect(await callerCanSeeSession(edge.db as any, { userId: ENDED, isAdmin: false, viaEdgeToken: true } as any, S2)).toBe(false);
-    expect(await callerCanSeeSession(edge.db as any, { userId: 'a9999999-9999-4999-8999-999999999999', isAdmin: false, viaEdgeToken: true } as any, S2)).toBe(false);
+    expect(res).toEqual({ msg: -1 });
+    expect(edge.read).not.toHaveBeenCalled();
+    // through a box: an active member and the person assigned to the session are served; an ended member and a
+    // stranger are refused, as before
+    const served = build();
+    const active = { userId: ACTIVE, isAdmin: false } as any;
+    const assignee = { userId: INACTIVE_ASSIGNED, isAdmin: false } as any;
+    expect(await served.sessions.getRealtimeSessionData({ nSesid: S2 } as any, { user: active, edge: { nEdgeid: 'box' } } as any)).toEqual(SECRET);
+    expect(await served.sessions.getRealtimeSessionData({ nSesid: S2 } as any, { user: assignee, edge: { nEdgeid: 'box' } } as any)).toEqual(SECRET);
+    expect(await callerCanSeeSession(edge.db as any, { userId: ENDED, isAdmin: false } as any, S2)).toBe(false);
+    expect(await callerCanSeeSession(edge.db as any, { userId: 'a9999999-9999-4999-8999-999999999999', isAdmin: false } as any, S2)).toBe(false);
   });
 });
 

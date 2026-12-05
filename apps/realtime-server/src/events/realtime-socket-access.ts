@@ -75,20 +75,6 @@ export const SESSION_ACCESS_SQL = `SELECT 1 FROM "RSessionMaster" r
                   AND NOT public.et_case_access_ended($2, r."nCaseid")))
  LIMIT 1`;
 
-/**
- * The rule as it was before F1: a TeamRelation row of ANY status. Kept for ONE caller only, an HTTP request a venue
- * box relays with its edge token (RealtimeUser.viaEdgeToken, session-access-gate.ts callerCanSeeSession): the fix
- * round 2 brief leaves edge-token callers unchanged (task-20-report.md "Fix round 2 / F1"). It is SESSION_ACCESS_SQL
- * without the active test, nothing else (session-access-gate.spec.ts pins both).
- */
-export const SESSION_ACCESS_ANY_STATUS_SQL = `SELECT 1 FROM "RSessionMaster" r
- WHERE r."nSesid" = $1 AND r."dDelDt" IS NULL
-   AND (EXISTS (SELECT 1 FROM "RSessionDetail" d WHERE d."nSesid" = r."nSesid" AND d."nUserid" = $2
-                  AND NOT public.et_case_access_ended($2, r."nCaseid"))
-     OR EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = r."nCaseid" AND t."nUserid" = $2
-                  AND NOT public.et_case_access_ended($2, r."nCaseid")))
- LIMIT 1`;
-
 export interface RowQueryDb {
   rowQuery(text: string, params?: any[]): Promise<any>;
 }
@@ -103,12 +89,7 @@ const CACHE_KEY = RT_SESSIONS_CACHE_KEY;
 const PENDING_KEY = 'rtSessionsPending';
 
 export class RealtimeSessionAccess {
-  /** `accessSql`: the rule text asked; SESSION_ACCESS_SQL unless the caller is an edge-token request (see above). */
-  constructor(
-    private readonly db: RowQueryDb,
-    private readonly now: () => number = Date.now,
-    private readonly accessSql: string = SESSION_ACCESS_SQL,
-  ) { }
+  constructor(private readonly db: RowQueryDb, private readonly now: () => number = Date.now) { }
 
   /**
    * True when the verified user on `client` may see session `nSesid`. Fails closed: a non-UUID id,
@@ -147,7 +128,7 @@ export class RealtimeSessionAccess {
 
   private async lookup(nSesid: string, userId: string): Promise<boolean> {
     try {
-      const res: any = await this.db.rowQuery(this.accessSql, [nSesid, userId]);
+      const res: any = await this.db.rowQuery(SESSION_ACCESS_SQL, [nSesid, userId]);
       return !!(res?.success && Array.isArray(res.data) && res.data.length);
     } catch {
       return false;

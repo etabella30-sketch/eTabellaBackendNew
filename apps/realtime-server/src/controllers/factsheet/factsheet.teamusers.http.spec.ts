@@ -9,7 +9,7 @@ import { EDGE_TOKEN_ISSUER, EDGE_TOKEN_TYP, edgeAudience, generateEdgeSigningKey
 import { DbService } from '@app/global/db/pg/db.service';
 import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
 import { HttpErrorFilter } from '@app/global/middleware/exception';
-import { CALLER_TEAMS_SQL } from '@app/permissions';
+import { CALLER_TEAMS_SQL, CASES_LIST_AUDIENCE_SQL } from '@app/permissions';
 import { CloudPlatformModule, LegacyEnvelope } from '@app/platform-cloud';
 import { RealtimeTeamUsersController, TEAM_USERS_LEGACY_SHAPES, TeamUsersRealtimeHttpModule, TeamUsersService } from '@app/rt-features/team-users';
 import { CALLER_TEAM_ROWS, CONFORMANCE_CASE, expectConformantListing, SP_ROWS } from '@app/rt-features/team-users/testing/conformance';
@@ -41,6 +41,8 @@ const db = {
   rowQuery: jest.fn(async (sql: string, params: any[]) => {
     if (sql === EDGE_USER_ACTIVE_SQL) return { success: true, data: [{ bActive: true }] };
     if (sql === EDGE_BOX_CASES_SQL) return { success: true, data: params[1].filter((id: string) => id === CASE).map((nCaseid: string) => ({ nCaseid })) };
+    // Task 20 fix round 3, F2: the edge-token user's current standing in the case reached (still a member of CASE).
+    if (sql === CASES_LIST_AUDIENCE_SQL) return { success: true, data: params[0].filter((id: string) => id === CASE).map((nCaseid: string) => ({ nCaseid })) };
     if (sql === CALLER_TEAMS_SQL) return { success: true, data: params[0] === CONFORMANCE_CASE ? [...CALLER_TEAM_ROWS] : [{ nTeamid: TEAM }] };
     throw new Error('Unexpected scope query');
   }),

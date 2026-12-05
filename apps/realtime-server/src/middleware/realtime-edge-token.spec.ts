@@ -13,6 +13,7 @@ import {
 } from '@app/edge-token';
 
 import { manifestRelayRows } from '@app/api-contracts';
+import { CASES_LIST_AUDIENCE_SQL } from '@app/permissions';
 import { IssueListParam } from '../interfaces/issue.interface';
 import {
   RealtimeAuthBase,
@@ -29,7 +30,6 @@ import {
   EDGE_SCOPE_SESSIONS_SQL,
   EDGE_TOKEN_CASELESS_ROUTES,
   EDGE_TOKEN_ROUTES,
-  EDGE_USER_ACTIVE_CACHE_MS,
   EDGE_USER_ACTIVE_SQL,
   EdgeTokenAuthenticator,
   isCaselessEdgeRoute,
@@ -109,6 +109,9 @@ function makeDeps(opts: { env?: Record<string, any>; revoked?: string[]; revocat
         const [box, cases] = params;
         return { success: true, data: box === BOX ? cases.filter((c: string) => answers.boxCases!.includes(c)).map((c: string) => ({ nCaseid: c })) : [] };
       }
+      // Task 20 fix round 3, F2: the token user's current standing in the cases reached (this world: ME stands in every
+      // case asked; the rule itself is covered in realtime-edge-token.standing.spec.ts).
+      if (sql === CASES_LIST_AUDIENCE_SQL) return { success: true, data: params[1] === ME ? params[0].map((c: string) => ({ nCaseid: c })) : [] };
       if (Object.values(EDGE_SCOPE_ENTITY_SQL).includes(sql)) return { success: true, data: [] };
       throw new Error(`unexpected query ${sql}`);
     }),
@@ -293,8 +296,7 @@ describe('RealtimeAuthMiddleware with an edge token', () => {
     const { next, status } = await run(RealtimeAuthMiddleware, deps, req);
     expect(status).toBeUndefined();
     expect(next).toHaveBeenCalledTimes(1);
-    // viaEdgeToken (Task 20 fix round 2, F1): the session rule keeps its any-status form for edge-token requests only
-    expect(req.user).toEqual({ userId: ME, isAdmin: false, viaEdgeToken: true });
+    expect(req.user).toEqual({ userId: ME, isAdmin: false });
     expect(req.isAdmin).toBe(false);
     expect(req.edge).toEqual({ nEdgeid: BOX, jti: expect.any(String), cases: [CASE] });
     // identity keys the client sent are overwritten with the token user, as for a cookie JWT
@@ -335,7 +337,7 @@ describe('RealtimeAuthMiddleware with an edge token', () => {
     const ok = await run(RealtimeAuthMiddleware, deps, req);
     expect([ok.status, ok.next.mock.calls.length]).toEqual([undefined, 1]);
     expect(req.edge).toEqual({ nEdgeid: BOX, jti: expect.any(String), cases: [] });
-    expect(req.user).toEqual({ userId: ME, isAdmin: false, viaEdgeToken: true });
+    expect(req.user).toEqual({ userId: ME, isAdmin: false });
     expect(deps.db.rowQuery).toHaveBeenCalledWith(EDGE_BOX_CASES_SQL, [BOX, [CASE]]);
     // the box lost its cases (or was unlinked): nothing, even a code table
     const refused = await run(RealtimeAuthMiddleware, makeDeps({ db: { boxCases: [] } }), codes());
@@ -474,31 +476,25 @@ describe('RealtimeAuthMiddleware with an edge token', () => {
     }
   });
 
-  it('checks the account once a minute per user: a deactivation is seen within EDGE_USER_ACTIVE_CACHE_MS (review #10)', async () => {
+  // Task 20 fix round 3, F2 (owner: "Authorisation must reflect the user's current effective permissions"): the account
+  // is read on every request; review #10's 60 s cache, which kept a switched-off account working for up to a minute, is gone.
+  it('checks the account on every request: a deactivation is seen on the very next request (review #10, F2)', async () => {
     const deps = makeDeps();
-    let now = NOW_MS;
-    const auth = new EdgeTokenAuthenticator({ config: deps.config, redis: deps.redis, db: deps.db, now: () => now });
+    const auth = authenticator(deps);
     const token = await edgeToken();
     const req = () => makeReq({ url: '/session/realtimedatabysesid', query: { nSesid: SES }, token });
     const userReads = () => deps.db.rowQuery.mock.calls.filter((c) => c[0] === EDGE_USER_ACTIVE_SQL).length;
     await expect(auth.authenticate(req(), token)).resolves.toMatchObject({ ok: true });
     await expect(auth.authenticate(req(), token)).resolves.toMatchObject({ ok: true });
-    expect(userReads()).toBe(1);
-    // An admin deactivates the account; within the cache window the answer stands, after it the token stops working.
-    deps.db.rowQuery.mockImplementation(async (sql: string, params: any[]) => {
-      if (sql === EDGE_USER_ACTIVE_SQL) return { success: true, data: [{ bActive: false }] };
-      if (sql === EDGE_SCOPE_SESSIONS_SQL) return { success: true, data: [{ nSesid: SES, nCaseid: CASE }] };
-      if (sql === EDGE_BOX_CASES_SQL) return { success: true, data: params[1].map((c: string) => ({ nCaseid: c })) };
-      return { success: true, data: [] };
-    });
-    now += EDGE_USER_ACTIVE_CACHE_MS - 1;
-    await expect(auth.authenticate(req(), token)).resolves.toMatchObject({ ok: true });
-    now += 1;
-    await expect(auth.authenticate(req(), token)).resolves.toMatchObject({ ok: false, status: 401, cCode: 'user_inactive' });
     expect(userReads()).toBe(2);
+    // An admin deactivates the account: the next request with the same token, at the same instant, is refused.
+    const real = deps.db.rowQuery.getMockImplementation()!;
+    deps.db.rowQuery.mockImplementation(async (sql: string, params: any[]) => (sql === EDGE_USER_ACTIVE_SQL ? { success: true, data: [{ bActive: false }] } : real(sql, params)));
+    await expect(auth.authenticate(req(), token)).resolves.toMatchObject({ ok: false, status: 401, cCode: 'user_inactive' });
+    expect(userReads()).toBe(3);
   });
 
-  it('an account lookup that fails refuses (503) unless a fresh answer is cached (review #10)', async () => {
+  it('an account lookup that fails refuses (503), even right after an allowed request: no earlier answer is reused (review #10, F2)', async () => {
     const { next, status, body } = await run(RealtimeAuthMiddleware, makeDeps({ db: { fail: 'user' } }), realtimeData(await edgeToken()));
     expect(next).not.toHaveBeenCalled();
     expect(status).toBe(503);
@@ -510,7 +506,7 @@ describe('RealtimeAuthMiddleware with an edge token', () => {
     await expect(auth.authenticate(req(), token)).resolves.toMatchObject({ ok: true });
     const real = deps.db.rowQuery.getMockImplementation()!;
     deps.db.rowQuery.mockImplementation(async (sql: string, params: any[]) => (sql === EDGE_USER_ACTIVE_SQL ? { success: false, error: 'down' } : real(sql, params)));
-    await expect(auth.authenticate(req(), token)).resolves.toMatchObject({ ok: true });
+    await expect(auth.authenticate(req(), token)).resolves.toMatchObject({ ok: false, status: 503, cCode: 'check_unavailable' });
   });
 
   it('with the venue edge switched off every edge token is refused (503)', async () => {

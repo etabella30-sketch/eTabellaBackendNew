@@ -52,8 +52,10 @@ export function hasCaseMemberRow(rows: readonly unknown[] | null | undefined): b
  * Task 20 fix round 2, F1 (owner 2026-12-05 "Yes, refuse those too"): those other callers need the active row now as
  * well. realtime-server's SESSIONS_ACCESS_BATCH_SQL (transcript list and source-path reads) and
  * CASES_SESSIONS_AUDIENCE_BATCH_SQL (session/getSessionsByCaseIds) ARE these two texts; its single-session and
- * single-case texts (SESSION_ACCESS_SQL, CASE_SESSIONS_AUDIENCE_SQL) carry the same active test. The one any-status text
- * left is SESSION_ACCESS_ANY_STATUS_SQL, for HTTP requests a venue box relays with its edge token.
+ * single-case texts (SESSION_ACCESS_SQL, CASE_SESSIONS_AUDIENCE_SQL) carry the same active test.
+ * Task 20 fix round 3, F2 (owner 2026-12-05): no any-status session text is left; requests a venue box relays with a
+ * person's edge token ask SESSION_ACCESS_SQL too, and realtime-server's edge-token authenticator checks that person's
+ * standing in every case a request reaches with CASES_LIST_AUDIENCE_SQL below, on every request.
  */
 
 /** $1 = session ids (uuid[]), $2 = the caller: the ids of sessions, not deleted, the caller may list. */
