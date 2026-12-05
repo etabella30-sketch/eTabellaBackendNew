@@ -96,6 +96,9 @@ const COREAPI_FACT_TEAM_READ: [string, ...string[]] = [
  * the last test below; behaviour in case-object-team-read.spec.ts).
  */
 const CASE_OBJECT_TEAM_READ = 'libs/global/src/case-access/case-object-team-read.ts';
+const ASSIGN_CONTROLLER = 'apps/coreapi/src/controllers/assign/assign.controller.ts';
+const ASSIGN_TEAM_READ = "return await teamCaseObjectIds(this.gate, this.db, 'document', query?.nMasterid, ids, DOCUMENT_SESSION_ASSIGNED_SQL);";
+const ASSIGN_TEAM_WRITE = "await assertCanChangeCaseObjectsAsTeam(this.gate, this.db, 'document', nMasterid, ids, DOCUMENT_SESSION_ASSIGNED_SQL, DOCS_CHANGE_REFUSED);";
 const REALTIME_FACT_SERVICE = 'apps/realtime-server/src/services/fact/fact.service.ts';
 const REALTIME_FACT_TEAM_LIST: [string, ...string[]] = [
   'if (!(await this.callerCanReadFactAsTeam(query))) return',
@@ -150,6 +153,17 @@ const EXPLICIT_CHECKS: Record<string, Record<string, [string, string, ...string[
     // membership (all or nothing) and then runs assertCaseAccessLimit (case-object-change-gate.ts assertCanReadCaseObjects).
     'GET /individual/tabinfo': ['apps/coreapi/src/controllers/individual/individual.controller.ts', 'assertCanReadCaseObjects(this.gate, this.db'],
     'GET /assign/file_metadata': ['apps/coreapi/src/controllers/assign/assign.controller.ts', 'assertCanReadCaseObjects(this.gate, this.db'],
+    // Task 26 (C1): the assign routes name documents only (jBDids / jFiles) and touch the caller's own rows. Each
+    // document needs a platform admin, an active member, or a caller assigned to a session of its case; then the limit
+    // of those cases. Reads drop what fails (viewTask: own tasks only for assignment-kept documents); writes are all or
+    // nothing before the SP. Before: uncovered.
+    'GET /assign/viewcontact': [ASSIGN_CONTROLLER, 'const docs = await this.readableDocs(query);', ASSIGN_TEAM_READ],
+    'GET /assign/viewtag': [ASSIGN_CONTROLLER, 'const docs = await this.readableDocs(query);', ASSIGN_TEAM_READ],
+    'GET /assign/viewTask': [ASSIGN_CONTROLLER, 'const docs = await this.readableDocs(query);', ASSIGN_TEAM_READ, 'const owned = await this.ownedTasks(query?.nMasterid, rows.map((row) => row?.nTaskid));'],
+    'POST /assign/assignContact': [ASSIGN_CONTROLLER, 'await this.assertCanChangeDocs(body?.nMasterid, jsonIdList(body?.jFiles) ?? [body?.jFiles]);', ASSIGN_TEAM_WRITE],
+    'POST /assign/assigntag': [ASSIGN_CONTROLLER, 'await this.assertCanChangeDocs(body?.nMasterid, jsonIdList(body?.jFiles) ?? [body?.jFiles]);', ASSIGN_TEAM_WRITE],
+    'POST /assign/unassigncontact': [ASSIGN_CONTROLLER, 'await this.assertCanChangeDocs(body?.nMasterid, idArray(body?.jBDids));', ASSIGN_TEAM_WRITE],
+    'POST /assign/unassigntag': [ASSIGN_CONTROLLER, 'await this.assertCanChangeDocs(body?.nMasterid, idArray(body?.jBDids));', ASSIGN_TEAM_WRITE],
     'GET /export/getfiledata': ['apps/coreapi/src/controllers/export/export.controller.ts', 'assertCanReadCaseObjects(this.gate, this.db'],
     // Same, for an upload row, a contact and web links.
     'GET /upload/ocrdata': ['apps/coreapi/src/controllers/upload/upload.controller.ts', "assertCanReadCaseObjects(this.gate, this.db, body?.nMasterid, [{ kind: 'uploadRow'"],
