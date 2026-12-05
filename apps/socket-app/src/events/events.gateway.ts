@@ -78,26 +78,57 @@ export class EventsGateway implements OnGatewayConnection, OnGatewayDisconnect {
   }
 
   private recheckTimer?: ReturnType<typeof setInterval>;
-  private recheckChain: Promise<unknown> = Promise.resolve();
+  /** Task 24 fix round 1 (I3): one running pass and at most one pending pass, as realtime-server's sweep. */
+  private recheckRunning = false;
+  /** The pending pass: undefined = none, null = every user socket, a set = those users only. */
+  private recheckPending: Set<string> | null | undefined = undefined;
+  private recheckDrained: Promise<void> = Promise.resolve();
 
   /**
    * Task 24: re-checks the open Presentation and FACT comment rooms of the named users' sockets on this instance
    * (every user socket when the list is empty) and takes each socket out of the rooms its person may no longer be
-   * in. Passes run one after another. Service sockets and transition-mode anonymous sockets are not re-checked; a
-   * socket keeps its own U room. Returns how many rooms were left; never throws.
+   * in. Service sockets and transition-mode anonymous sockets are not re-checked; a socket keeps its own U room.
+   * Fix round 1 (I3): passes never overlap and never pile up - a request made while a pass runs is merged into ONE
+   * pending pass (union of users; "everyone" wins) that runs right after, and that call returns 0 at once.
+   * Returns how many rooms the pass it started left; never throws.
    */
-  recheckAccess(userIds: readonly string[]): Promise<number> {
-    const run = this.recheckChain.then(() => this.recheckNow(userIds));
-    this.recheckChain = run.catch(() => undefined);
-    return run.catch((error) => {
-      this.logger.error(`[access] re-check failed: ${(error as any)?.message ?? error}`);
+  async recheckAccess(userIds: readonly string[]): Promise<number> {
+    const wanted = userIds.length ? new Set(userIds.map((u) => String(u).toLowerCase())) : null;
+    if (this.recheckRunning) {
+      const prev = this.recheckPending;
+      this.recheckPending = prev === undefined ? wanted : prev === null || wanted === null ? null : new Set([...prev, ...wanted]);
       return 0;
-    });
+    }
+    this.recheckRunning = true;
+    let release!: () => void;
+    this.recheckDrained = new Promise<void>((resolve) => { release = resolve; });
+    let left = 0;
+    try {
+      left = await this.recheckSafely(userIds);
+      while (this.recheckPending !== undefined) {
+        const next = this.recheckPending;
+        this.recheckPending = undefined;
+        await this.recheckSafely(next ? [...next] : []);
+      }
+    } finally {
+      this.recheckRunning = false;
+      release();
+    }
+    return left;
   }
 
-  /** Resolves when the passes queued so far have finished. */
+  private async recheckSafely(userIds: readonly string[]): Promise<number> {
+    try {
+      return await this.recheckNow(userIds);
+    } catch (error) {
+      this.logger.error(`[access] re-check failed: ${(error as any)?.message ?? error}`);
+      return 0;
+    }
+  }
+
+  /** Resolves when no pass is running or pending. */
   async recheckIdle(): Promise<void> {
-    await this.recheckChain;
+    await this.recheckDrained;
   }
 
   private async recheckNow(userIds: readonly string[]): Promise<number> {

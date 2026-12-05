@@ -23,10 +23,14 @@ export class AuthEventsController {
     return this.gateway.endOtherDevices(message?.data?.nMasterid, message?.data?.cBroweserid, 'SESSION-ENDED');
   }
 
+  /**
+   * Task 24 fix round 1 (I3): the re-check is queued, not awaited, so this consumer group (LOGIN-VERIFY,
+   * SESSION-ENDED) never waits behind a pass; recheckAccess never rejects and merges passes itself.
+   */
   @MessagePattern(CASE_ACCESS_CHANGED_TOPIC)
-  async onCaseAccessChanged(@Payload() message: unknown): Promise<number> {
+  async onCaseAccessChanged(@Payload() message: unknown): Promise<void> {
     const notice = readCaseAccessChanged(message);
-    if (!notice) return 0;
-    return this.gateway.recheckAccess(notice.userIds);
+    if (!notice) return;
+    void this.gateway.recheckAccess(notice.userIds);
   }
 }

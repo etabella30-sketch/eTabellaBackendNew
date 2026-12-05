@@ -114,12 +114,16 @@ export class SocketController {
     return this.realtime.emitPrivateGroupsChanged(message);
   }
 
-  /** Task 24 (from coreapi and realtime-server): re-check the named users' open Presentation / FACT comment rooms now. */
+  /**
+   * Task 24 (from coreapi and realtime-server): re-check the named users' open Presentation / FACT comment rooms now.
+   * Fix round 1 (I3): the pass is queued, not awaited, so this consumer (LOGIN-VERIFY, comments, notifications share
+   * it) never waits behind a re-check; recheckAccess never rejects.
+   */
   @MessagePattern(CASE_ACCESS_CHANGED_TOPIC)
-  async onCaseAccessChanged(@Payload() message: unknown): Promise<number> {
+  async onCaseAccessChanged(@Payload() message: unknown): Promise<void> {
     const notice = readCaseAccessChanged(message);
-    if (!notice) return 0;
-    return this.gateway.recheckAccess(notice.userIds);
+    if (!notice) return;
+    void this.gateway.recheckAccess(notice.userIds);
   }
 
 }

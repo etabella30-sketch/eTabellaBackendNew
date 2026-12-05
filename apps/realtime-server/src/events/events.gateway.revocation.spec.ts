@@ -182,4 +182,18 @@ describe('realtime-server: revocation of open session rooms (Task 24)', () => {
     expect(gateway.recheckAccess).not.toHaveBeenCalled();
     expect(CASE_ACCESS_CHANGED_TOPIC).toBe('CASE-ACCESS-CHANGED');
   });
+
+  it('fix round 1 (I3): the Kafka handler queues the pass and returns before it ends (the consumer never waits on a re-check)', async () => {
+    let release!: () => void;
+    const gate = new Promise<number>((r) => { release = () => r(0); });
+    const gateway = { recheckAccess: jest.fn(() => gate), endOtherDevices: jest.fn() };
+    const ctrl = new AuthEventsController(gateway as any);
+    const outcome = await Promise.race([
+      ctrl.onCaseAccessChanged({ nCaseid: CASE, userIds: [A] }).then(() => 'returned'),
+      new Promise((r) => setTimeout(() => r('blocked'), 200)),
+    ]);
+    expect(outcome).toBe('returned');
+    expect(gateway.recheckAccess).toHaveBeenCalledWith([A]);
+    release();
+  });
 });

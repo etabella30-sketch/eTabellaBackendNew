@@ -410,3 +410,59 @@ describe('socket-app: revocation of open Presentation and FACT comment rooms (Ta
     expect(CASE_ACCESS_CHANGED_TOPIC).toBe('CASE-ACCESS-CHANGED');
   });
 });
+
+describe('socket-app re-check queue (Task 24 fix round 1, I3)', () => {
+  const tick = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  it('a burst of 50 announces during a pass gives at most 2 passes; every Kafka handler call returns before the pass ends', async () => {
+    const w = world();
+    const a = w.make('sock-a', { kind: 'user', userId: A, isAdmin: false });
+    await w.gateway.handleConnection(a);
+    await w.gateway.handlePresentJoinRoom({ room: PROOM, nPresentid: PRES }, a);
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    let blocked = true;
+    const real = w.rowQuery.getMockImplementation()!;
+    w.rowQuery.mockImplementation(async (sql: string, params: any[]) => { if (blocked) await gate; return real(sql, params); });
+    const passes = jest.spyOn(w.gateway as any, 'recheckNow');
+    const stub: any = {};
+    const ctrl = new SocketController(stub, stub, stub, stub, stub, stub, stub, w.gateway);
+    for (let i = 0; i < 50; i++) {
+      const outcome = await Promise.race([ctrl.onCaseAccessChanged({ nCaseid: CASE, userIds: i % 3 ? [A] : [] }).then(() => 'returned'), tick(200).then(() => 'blocked')]);
+      expect(outcome).toBe('returned');
+    }
+    expect(passes).toHaveBeenCalledTimes(1); // still blocked in the first pass
+    w.team.set(A, 'I');
+    blocked = false;
+    release();
+    await w.gateway.recheckIdle();
+    expect(passes).toHaveBeenCalledTimes(2); // the 49 others merged into ONE pending pass
+    expect(passes.mock.calls[1][0]).toEqual([]); // "everyone" wins the merge
+    expect(a.rooms.has(PROOM)).toBe(false); // and the merged pass did its work
+  });
+
+  it('named users merge into one pass for their union; the 60 s timer adds no pass while one is pending', async () => {
+    jest.useFakeTimers();
+    try {
+      const w = world();
+      w.gateway.afterInit(w.server);
+      let release!: () => void;
+      const gate = new Promise<void>((r) => { release = r; });
+      const passes = jest.spyOn(w.gateway as any, 'recheckNow');
+      const s = w.make('sock-b', { kind: 'user', userId: B, isAdmin: false });
+      s.rooms.add(PROOM);
+      const real = w.rowQuery.getMockImplementation()!;
+      w.rowQuery.mockImplementation(async (sql: string, params: any[]) => { await gate; return real(sql, params); });
+      void w.gateway.recheckAccess([B]);
+      void w.gateway.recheckAccess([A]);
+      void w.gateway.recheckAccess([HOST]);
+      await jest.advanceTimersByTimeAsync(180_000); // three timer ticks during the blocked pass
+      release();
+      await w.gateway.recheckIdle();
+      expect(passes.mock.calls.length).toBeLessThanOrEqual(2);
+      w.gateway.onModuleDestroy();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+});
