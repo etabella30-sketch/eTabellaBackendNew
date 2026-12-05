@@ -8,7 +8,8 @@ import { ValidationPipe } from '@nestjs/common';
 import { HttpErrorFilter } from '@app/global/middleware/exception';
 dotenv.config({ path: `.env.${process.env.NODE_ENV ? process.env.NODE_ENV : 'development'}` });
 import { ConfigService } from '@nestjs/config';
-import { createKafkaOptions } from '@app/global/utility/kafka/kafka.config';
+import { startKafkaConsumer } from '@app/global/utility/kafka/kafka-topics';
+import { CASE_ACCESS_CHANGED_TOPIC } from '@app/global/case-access';
 import * as bodyParser from 'body-parser';
 import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
 import { wsAuthEnforced } from '@app/global/utility/ws-auth/ws-auth';
@@ -57,9 +58,8 @@ async function bootstrap() {
   app.use(bodyParser.json({ limit: '50mb' })); // Set the limit according to your needs
   app.use(bodyParser.urlencoded({ limit: '50mb', extended: true })); // For URL-encoded bodies
 
-  app.connectMicroservice(createKafkaOptions('realtime-group'));
-  
-  await app.startAllMicroservices();
+  // Task 24 fix round 1 (I1): a missing CASE-ACCESS-CHANGED topic must not stop start-up.
+  await startKafkaConsumer(app, 'realtime-group', [CASE_ACCESS_CHANGED_TOPIC]);
   app.use(cookieParser());
 
   // Enable CORS

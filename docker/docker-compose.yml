@@ -177,6 +177,8 @@ services:
           notification
           hyperlink-index-responce
           REALTIME-FILE-UPLOAD
+          private-groups-changed
+          CASE-ACCESS-CHANGED
         "
         for t in $$TOPICS; do
           /opt/kafka/bin/kafka-topics.sh --bootstrap-server $$BOOTSTRAP \
