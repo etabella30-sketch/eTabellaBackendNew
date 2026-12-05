@@ -293,7 +293,8 @@ describe('RealtimeAuthMiddleware with an edge token', () => {
     const { next, status } = await run(RealtimeAuthMiddleware, deps, req);
     expect(status).toBeUndefined();
     expect(next).toHaveBeenCalledTimes(1);
-    expect(req.user).toEqual({ userId: ME, isAdmin: false });
+    // viaEdgeToken (Task 20 fix round 2, F1): the session rule keeps its any-status form for edge-token requests only
+    expect(req.user).toEqual({ userId: ME, isAdmin: false, viaEdgeToken: true });
     expect(req.isAdmin).toBe(false);
     expect(req.edge).toEqual({ nEdgeid: BOX, jti: expect.any(String), cases: [CASE] });
     // identity keys the client sent are overwritten with the token user, as for a cookie JWT
@@ -334,7 +335,7 @@ describe('RealtimeAuthMiddleware with an edge token', () => {
     const ok = await run(RealtimeAuthMiddleware, deps, req);
     expect([ok.status, ok.next.mock.calls.length]).toEqual([undefined, 1]);
     expect(req.edge).toEqual({ nEdgeid: BOX, jti: expect.any(String), cases: [] });
-    expect(req.user).toEqual({ userId: ME, isAdmin: false });
+    expect(req.user).toEqual({ userId: ME, isAdmin: false, viaEdgeToken: true });
     expect(deps.db.rowQuery).toHaveBeenCalledWith(EDGE_BOX_CASES_SQL, [BOX, [CASE]]);
     // the box lost its cases (or was unlinked): nothing, even a code table
     const refused = await run(RealtimeAuthMiddleware, makeDeps({ db: { boxCases: [] } }), codes());

@@ -2,7 +2,7 @@ import { BadRequestException, ForbiddenException, InternalServerErrorException, 
 import { absentId } from '@app/api-kernel';
 import { CASE_ACCESS_ADMIN_SQL } from '@app/global/case-access';
 import { CASES_LIST_AUDIENCE_SQL, isObjectId, SESSIONS_LIST_ACCESS_SQL } from '@app/permissions';
-import { RealtimeSessionAccess, RowQueryDb } from '../../events/realtime-socket-access';
+import { RealtimeSessionAccess, RowQueryDb, SESSION_ACCESS_ANY_STATUS_SQL, SESSION_ACCESS_SQL } from '../../events/realtime-socket-access';
 import type { RealtimeUser } from '../../middleware/realtime-auth.middleware';
 import { isUuid } from '../utility/safe-path';
 
@@ -10,11 +10,16 @@ const logger = new Logger('SessionAccessGate');
 
 /**
  * HTTP side of the socket session-membership rule. It reuses RealtimeSessionAccess.canSeeSession
- * (RSessionDetail assignment, TeamRelation on the session's case, or a global admin; deleted
+ * (RSessionDetail assignment, an ACTIVE TeamRelation row on the session's case, or a global admin; deleted
  * sessions excluded; non-UUID ids and lookup errors refused) instead of repeating its SQL.
  *
  * The token user from the auth middleware (req.user) is wrapped as a verified 'user' socket. A new
  * wrapper and access object per call means the positive-answer cache lives only for this request.
+ *
+ * Task 20 fix round 2, F1 (owner 2026-12-05 "Yes, refuse those too"): SESSION_ACCESS_SQL needs an active team row
+ * now. One caller keeps the any-status rule: a request a venue box relays with its edge token (user.viaEdgeToken,
+ * set only by RealtimeAuthMiddleware's edge branch), which the fix brief leaves unchanged (SESSION_ACCESS_ANY_STATUS_SQL;
+ * an owner item in task-20-report.md "Fix round 2 / F1").
  */
 export async function callerCanSeeSession(
   db: RowQueryDb,
@@ -23,7 +28,8 @@ export async function callerCanSeeSession(
 ): Promise<boolean> {
   if (!user?.userId) return false;
   const client = { data: { kind: 'user', userId: user.userId, isAdmin: user.isAdmin === true } };
-  return new RealtimeSessionAccess(db).canSeeSession(client, nSesid);
+  const rule = user.viaEdgeToken === true ? SESSION_ACCESS_ANY_STATUS_SQL : SESSION_ACCESS_SQL;
+  return new RealtimeSessionAccess(db, undefined, rule).canSeeSession(client, nSesid);
 }
 
 /**
@@ -107,6 +113,8 @@ export async function assertCallerCanSeeSessions(
  * The session-list form of SESSION_ACCESS_SQL: which of the ids in $1 (uuid[]) user $2 may see. The
  * WHERE clause after the id test is SESSION_ACCESS_SQL's, word for word (session-access-gate.spec.ts
  * checks that), so a list and a single read cannot disagree. Global admins never reach it.
+ * Task 20 fix round 2, F1: until its own commit (transcript lists and paths) it is still the any-status form,
+ * SESSION_ACCESS_ANY_STATUS_SQL's clause.
  */
 export const SESSIONS_ACCESS_BATCH_SQL = `SELECT r."nSesid" FROM "RSessionMaster" r
  WHERE r."nSesid" = ANY($1::uuid[]) AND r."dDelDt" IS NULL

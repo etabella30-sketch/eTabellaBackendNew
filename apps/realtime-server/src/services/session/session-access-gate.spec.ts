@@ -1,5 +1,5 @@
 import { ForbiddenException } from '@nestjs/common';
-import { SESSION_ACCESS_SQL } from '../../events/realtime-socket-access';
+import { SESSION_ACCESS_ANY_STATUS_SQL, SESSION_ACCESS_SQL } from '../../events/realtime-socket-access';
 import {
   CASE_MEMBER_SQL,
   CASE_SESSIONS_AUDIENCE_SQL,
@@ -152,14 +152,28 @@ describe('sessionIsLive (R3-001: the shared live rule behind the realtimedatabys
 describe('the access-limit clause in the session access SQL', () => {
   const norm = (sql: string) => sql.replace(/\s+/g, ' ').trim();
 
+  // Task 20 fix round 2, F1 (owner "Yes, refuse those too"): the socket / session-open rule needs an ACTIVE team row.
   it('SESSION_ACCESS_SQL', () => {
     expect(norm(SESSION_ACCESS_SQL)).toBe(norm(`SELECT 1 FROM "RSessionMaster" r
+ WHERE r."nSesid" = $1 AND r."dDelDt" IS NULL
+   AND (EXISTS (SELECT 1 FROM "RSessionDetail" d WHERE d."nSesid" = r."nSesid" AND d."nUserid" = $2
+                   AND NOT public.et_case_access_ended($2, r."nCaseid"))
+     OR EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = r."nCaseid" AND t."nUserid" = $2 AND t."cStatus" = 'A'
+                   AND NOT public.et_case_access_ended($2, r."nCaseid")))
+ LIMIT 1`));
+  });
+
+  // The edge-token requests' text (unchanged on purpose): the same rule without the active test, nothing else.
+  it('SESSION_ACCESS_ANY_STATUS_SQL is SESSION_ACCESS_SQL without the active test, nothing else', () => {
+    expect(norm(SESSION_ACCESS_ANY_STATUS_SQL)).toBe(norm(`SELECT 1 FROM "RSessionMaster" r
  WHERE r."nSesid" = $1 AND r."dDelDt" IS NULL
    AND (EXISTS (SELECT 1 FROM "RSessionDetail" d WHERE d."nSesid" = r."nSesid" AND d."nUserid" = $2
                    AND NOT public.et_case_access_ended($2, r."nCaseid"))
      OR EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = r."nCaseid" AND t."nUserid" = $2
                    AND NOT public.et_case_access_ended($2, r."nCaseid")))
  LIMIT 1`));
+    expect(norm(SESSION_ACCESS_SQL).split(` AND t."cStatus" = 'A'`)).toHaveLength(2);
+    expect(norm(SESSION_ACCESS_SQL).replace(` AND t."cStatus" = 'A'`, '')).toBe(norm(SESSION_ACCESS_ANY_STATUS_SQL));
   });
 
   it('SESSIONS_ACCESS_BATCH_SQL', () => {

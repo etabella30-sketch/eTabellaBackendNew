@@ -62,8 +62,26 @@ export const sameId = (a: unknown, b: unknown): boolean =>
  * Per-case access limit: both the assignment and the membership branch also require that the person's
  * access to the session's case has not ended (public.et_case_access_ended), so an assigned person is
  * limited the same way a team member is.
+ * Task 20 fix round 2, F1 (owner 2026-12-05 "Yes, refuse those too"): the membership branch needs an ACTIVE
+ * TeamRelation row (cStatus 'A', the active-member test of the session lists and of public.rt_entry_eligible), so
+ * an inactive team row alone no longer opens, reads or joins a session. The assignment branch, the global admin
+ * and the ended test are unchanged.
  */
 export const SESSION_ACCESS_SQL = `SELECT 1 FROM "RSessionMaster" r
+ WHERE r."nSesid" = $1 AND r."dDelDt" IS NULL
+   AND (EXISTS (SELECT 1 FROM "RSessionDetail" d WHERE d."nSesid" = r."nSesid" AND d."nUserid" = $2
+                  AND NOT public.et_case_access_ended($2, r."nCaseid"))
+     OR EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = r."nCaseid" AND t."nUserid" = $2 AND t."cStatus" = 'A'
+                  AND NOT public.et_case_access_ended($2, r."nCaseid")))
+ LIMIT 1`;
+
+/**
+ * The rule as it was before F1: a TeamRelation row of ANY status. Kept for ONE caller only, an HTTP request a venue
+ * box relays with its edge token (RealtimeUser.viaEdgeToken, session-access-gate.ts callerCanSeeSession): the fix
+ * round 2 brief leaves edge-token callers unchanged (task-20-report.md "Fix round 2 / F1"). It is SESSION_ACCESS_SQL
+ * without the active test, nothing else (session-access-gate.spec.ts pins both).
+ */
+export const SESSION_ACCESS_ANY_STATUS_SQL = `SELECT 1 FROM "RSessionMaster" r
  WHERE r."nSesid" = $1 AND r."dDelDt" IS NULL
    AND (EXISTS (SELECT 1 FROM "RSessionDetail" d WHERE d."nSesid" = r."nSesid" AND d."nUserid" = $2
                   AND NOT public.et_case_access_ended($2, r."nCaseid"))
@@ -85,7 +103,12 @@ const CACHE_KEY = RT_SESSIONS_CACHE_KEY;
 const PENDING_KEY = 'rtSessionsPending';
 
 export class RealtimeSessionAccess {
-  constructor(private readonly db: RowQueryDb, private readonly now: () => number = Date.now) { }
+  /** `accessSql`: the rule text asked; SESSION_ACCESS_SQL unless the caller is an edge-token request (see above). */
+  constructor(
+    private readonly db: RowQueryDb,
+    private readonly now: () => number = Date.now,
+    private readonly accessSql: string = SESSION_ACCESS_SQL,
+  ) { }
 
   /**
    * True when the verified user on `client` may see session `nSesid`. Fails closed: a non-UUID id,
@@ -124,7 +147,7 @@ export class RealtimeSessionAccess {
 
   private async lookup(nSesid: string, userId: string): Promise<boolean> {
     try {
-      const res: any = await this.db.rowQuery(SESSION_ACCESS_SQL, [nSesid, userId]);
+      const res: any = await this.db.rowQuery(this.accessSql, [nSesid, userId]);
       return !!(res?.success && Array.isArray(res.data) && res.data.length);
     } catch {
       return false;

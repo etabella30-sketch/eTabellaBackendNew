@@ -1,5 +1,13 @@
+import { ForbiddenException, NotFoundException } from '@nestjs/common';
+import { FeedController } from '../../controllers/feed/feed.controller';
 import { SessionController } from '../../controllers/session/session.controller';
 import { TranscriptController } from '../../controllers/transcript/transcript.controller';
+import { EventsGateway } from '../../events/events.gateway';
+import { assertCallerCanDownloadExport, EXPORT_FILE_SCOPE_SQL } from '../export/export-file-access';
+import { TRANSCRIPT_SESSION_BY_ID_SQL } from '../transcript/transcript-access';
+import { UsersService } from '../users/users.service';
+import { assertCanAddQuickMark, QUICK_MARK_SESSION_SQL } from './quick-mark-gate';
+import { callerCanSeeSession, LIVE_SESSIONS_SQL } from './session-access-gate';
 import { SessionService } from './session.service';
 import { isActiveOnlyRule, sessionRuleRowQuery, SessionRuleWorld } from './session-rule-world-spec';
 
@@ -102,5 +110,172 @@ describe('F1 sessions-by-case: session/getSessionsByCaseId, transcript/session_c
     expect(await sessions.getSessionsByCaseIds({ nCaseids: [CASE] } as any, req(user(ENDED)))).toEqual([]);
     expect(db.executeRef).not.toHaveBeenCalled();
     expect(transcriptSvc.sessionCombo).not.toHaveBeenCalled();
+  });
+});
+
+/** The five people every family is asked about, on S2 (a session of CASE; INACTIVE_ASSIGNED is assigned to it). */
+const PEOPLE: Array<[string, any, boolean]> = [
+  ['an inactive team member with no assignment: REFUSED (no data, no SP)', user(INACTIVE), false],
+  ['an inactive team member assigned to the session: served as before', user(INACTIVE_ASSIGNED), true],
+  ['an active member: served', user(ACTIVE), true],
+  ['a platform admin: served', user(ADMIN, true), true],
+  ['an ended active member: refused as before', user(ENDED), false],
+];
+
+describe('F1 socket join: join-room S<nSesid> and fetch-data on a verified user socket', () => {
+  const quiet = jest.spyOn(console, 'log');
+  beforeAll(() => quiet.mockImplementation(() => { }));
+  afterAll(() => quiet.mockRestore());
+
+  function gateway() {
+    const deps = {
+      streamData: { stopDemoStream: jest.fn(), streamData: jest.fn().mockResolvedValue(undefined), streamDataByPage: jest.fn(), streamDemoData: jest.fn() },
+      savedata: { saveLostData: jest.fn().mockResolvedValue(undefined) },
+      session: { joiningLog: jest.fn().mockResolvedValue({}), getSessiondata: jest.fn().mockResolvedValue([{ nSesid: S2 }]) },
+      issue: { getAnnotationOfPages: jest.fn().mockResolvedValue([[], []]) },
+      feed: { sanitizeLineCodes: jest.fn((c: any) => c), feedReceive: jest.fn(), refreshReceive: jest.fn(), checkSessionExists: jest.fn().mockReturnValue(true), streamSessionData: jest.fn() },
+      db: { rowQuery: sessionRuleRowQuery(WORLD) },
+    };
+    const gw = new EventsGateway(
+      deps.streamData as any, deps.savedata as any, deps.session as any, new UsersService(), deps.issue as any,
+      {} as any, deps.feed as any, {} as any, deps.db as any,
+    );
+    gw.server = { to: jest.fn(() => ({ emit: jest.fn() })), in: jest.fn() } as any;
+    (gw as any).logger = { log: jest.fn(), warn: jest.fn(), error: jest.fn(), fatal: jest.fn(), verbose: jest.fn() };
+    return { gw, deps };
+  }
+  function socket(u: { userId: string; isAdmin: boolean }) {
+    const rooms = new Set<string>(['sock-1']);
+    return {
+      id: 'sock-1', data: { kind: 'user', userId: u.userId, isAdmin: u.isAdmin }, rooms, handshake: { query: {}, auth: {}, headers: {} },
+      join: jest.fn((room: string) => { rooms.add(room); }), leave: jest.fn(), emit: jest.fn(),
+    } as any;
+  }
+
+  it.each(PEOPLE)('%s', async (_who, u, served) => {
+    const { gw, deps } = gateway();
+    const client = socket(u);
+    await gw.handleJoinRoom({ room: `S${S2}`, nSesid: S2 }, client);
+    expect(client.join.mock.calls).toEqual(served ? [[`S${S2}`]] : []);
+    expect(deps.session.joiningLog).toHaveBeenCalledTimes(served ? 1 : 0);
+    if (!served) {
+      // fetch-data on the same session reads nothing either
+      await gw.fetchData(client, { nSesid: S2, nCaseid: CASE });
+      expect(deps.issue.getAnnotationOfPages).not.toHaveBeenCalled();
+      expect(deps.streamData.streamData).not.toHaveBeenCalled();
+    }
+    // the socket rule is the active-only text; an admin is never looked up
+    if (u.isAdmin) expect(deps.db.rowQuery).not.toHaveBeenCalled();
+    for (const [text, params] of deps.db.rowQuery.mock.calls) {
+      expect(isActiveOnlyRule(text)).toBe(true);
+      expect(params).toEqual([S2, u.userId]);
+    }
+  });
+
+  it('the inactive member assigned to S2 still cannot join S1, a session of the same case they are not assigned to', async () => {
+    const { gw } = gateway();
+    const client = socket(user(INACTIVE_ASSIGNED));
+    await gw.handleJoinRoom({ room: `S${S1}`, nSesid: S1 }, client);
+    expect(client.join).not.toHaveBeenCalled();
+  });
+});
+
+describe('F1 by-id open: every single-session HTTP check (callerCanSeeSession)', () => {
+  const T = 'b1111111-1111-4111-8111-111111111111'; // a transcript published to S2
+  /** Texts other than the session rule: the live test, the transcript's session, the quick-mark place, the export scope. */
+  function other(text: string, params: any[]) {
+    if (text === LIVE_SESSIONS_SQL) return { success: true, data: [{ nSesid: S2, bLive: false }] };
+    if (text === TRANSCRIPT_SESSION_BY_ID_SQL) return { success: true, data: params[0] === T ? [{ nSesid: S2 }] : [] };
+    if (text === QUICK_MARK_SESSION_SQL) return { success: true, data: params[0] === S2 && params[1] === CASE ? [{ '?column?': 1 }] : [] };
+    if (text === EXPORT_FILE_SCOPE_SQL) return { success: true, data: params[0] === T ? [{ nSesid: S2, nCaseid: CASE }] : [] };
+    return { success: false, error: 'unknown query' };
+  }
+  const SECRET = { msg: 1, secret: 'testimony' };
+
+  function build() {
+    const db = { rowQuery: sessionRuleRowQuery(WORLD, other), executeRef: jest.fn(async () => ({ success: true, data: [[]] })) };
+    const svc: SessionService = new (SessionService as any)(db, {}, {}, {}, {}, {}, {}, { get: () => undefined }, {}, {}, {}, {});
+    const read = jest.spyOn(svc, 'getRealtimeSessionData').mockResolvedValue(SECRET as any);
+    const log = jest.spyOn(svc, 'joiningLog').mockResolvedValue({ msg: 1 } as any);
+    const sessions = new SessionController(svc, {} as any, {} as any);
+    const feed = { getTotalPages: jest.fn(async () => ({ msg: 1, total: 7 })), getFeedData: jest.fn(async () => SECRET) };
+    const feeds = new FeedController(feed as any, {} as any, db as any);
+    const tsvc = { gettranscriptDetail: jest.fn(async () => SECRET) };
+    const transcripts = new TranscriptController(tsvc as any, {} as any, {} as any, { get: () => undefined } as any, {} as any, db as any);
+    const gate = { check: jest.fn(async () => { throw new Error('reached the access limit'); }) };
+    return { db, read, log, sessions, feed, feeds, tsvc, transcripts, gate };
+  }
+
+  describe.each(PEOPLE)('%s', (_who, u, served) => {
+    it('GET session/realtimedatabysesid (the transcript of a session by id)', async () => {
+      const { read, sessions } = build();
+      const res = await sessions.getRealtimeSessionData({ nSesid: S2 } as any, req(u));
+      expect(res).toEqual(served ? SECRET : { msg: -1 });
+      expect(read).toHaveBeenCalledTimes(served ? 1 : 0);
+    });
+
+    it('GET feed/pages/total and feed/pages/data', async () => {
+      const { feed, feeds } = build();
+      expect(await feeds.getTotalPages({ nSesid: S2 } as any, req(u))).toEqual(served ? { msg: 1, total: 7 } : { msg: -1, total: 0 });
+      if (served) expect(await feeds.getList({ nSesid: S2, pages: [1] } as any, req(u))).toEqual(SECRET);
+      else await expect(feeds.getList({ nSesid: S2, pages: [1] } as any, req(u))).rejects.toBeInstanceOf(NotFoundException);
+      expect(feed.getTotalPages).toHaveBeenCalledTimes(served ? 1 : 0);
+      expect(feed.getFeedData).toHaveBeenCalledTimes(served ? 1 : 0);
+    });
+
+    it('POST session/log/join writes the caller\'s join row only when served', async () => {
+      const { log, sessions } = build();
+      const res = await sessions.joiningLog({ nSesid: S2, cStatus: 'J' } as any, req(u));
+      expect(log).toHaveBeenCalledTimes(served ? 1 : 0);
+      if (!served) expect(res).toMatchObject({ msg: -1 });
+    });
+
+    it('GET transcript/get_transcript_detail (a transcript published to the session)', async () => {
+      const { tsvc, transcripts } = build();
+      const res = await transcripts.gettranscriptDetail({ cTransid: T } as any, req(u));
+      expect(tsvc.gettranscriptDetail).toHaveBeenCalledTimes(served ? 1 : 0);
+      if (served) expect(res).toEqual(SECRET);
+    });
+
+    it('Quick Mark add (fact/insertHighlights, issue/insertHighlights): the session must be visible', async () => {
+      const { db } = build();
+      const add = assertCanAddQuickMark(db as any, u, { nCaseid: CASE, nSessionid: S2 } as any);
+      if (served) await expect(add).resolves.toBeUndefined();
+      else await expect(add).rejects.toBeInstanceOf(ForbiddenException);
+    });
+
+    it('GET transcript/exportfile (Task 23): inherits the rule through callerCanSeeSession', async () => {
+      const { db, gate } = build();
+      const run = assertCallerCanDownloadExport(db as any, gate as any, u, { cTransid: T, owner: u.userId } as any, () => true);
+      if (!served) {
+        await expect(run).rejects.toBeInstanceOf(ForbiddenException);
+        expect(gate.check).not.toHaveBeenCalled(); // refused at the session rule, before the access limit and the ED read
+        expect(db.executeRef).not.toHaveBeenCalled();
+      } else if (u.isAdmin) {
+        await expect(run).resolves.toBeUndefined();
+      } else {
+        await run.catch(() => undefined);
+        expect(gate.check).toHaveBeenCalled(); // past the session rule, on to the access limit
+      }
+    });
+  });
+
+  it('browser requests ask the active-only text; an edge-token request (a venue box room sign-in) keeps the any-status rule', async () => {
+    const browser = build();
+    expect(await callerCanSeeSession(browser.db as any, user(INACTIVE) as any, S2)).toBe(false);
+    expect(isActiveOnlyRule(browser.db.rowQuery.mock.calls[0][0])).toBe(true);
+
+    // Unchanged on purpose (brief: edge-token callers are not changed; owner item): the same inactive person through
+    // a box's edge token still passes, as before this fix. Edge tokens are only minted for an active row or an
+    // assignment (authapi EDGE_MEMBER_CASES_SQL), so this is a token minted before the row was switched off.
+    const edge = build();
+    const viaBox = { userId: INACTIVE, isAdmin: false, viaEdgeToken: true } as any;
+    expect(await callerCanSeeSession(edge.db as any, viaBox, S2)).toBe(true);
+    expect(isActiveOnlyRule(edge.db.rowQuery.mock.calls[0][0])).toBe(false);
+    const res = await edge.sessions.getRealtimeSessionData({ nSesid: S2 } as any, { user: viaBox, edge: { nEdgeid: 'box' } } as any);
+    expect(res).toEqual(SECRET);
+    // the edge path changes nothing else: an ended member and a stranger are still refused through a box
+    expect(await callerCanSeeSession(edge.db as any, { userId: ENDED, isAdmin: false, viaEdgeToken: true } as any, S2)).toBe(false);
+    expect(await callerCanSeeSession(edge.db as any, { userId: 'a9999999-9999-4999-8999-999999999999', isAdmin: false, viaEdgeToken: true } as any, S2)).toBe(false);
   });
 });

@@ -117,7 +117,7 @@ describe('edge tokens through the HTTP pipeline (D22)', () => {
       .set('Authorization', `Bearer ${await token()}`);
     expect(res.status).toBe(200);
     expect(res.body.q).toEqual({ nSesid: SES, nCaseid: CASE, nUserid: ME });
-    expect(res.body.user).toEqual({ userId: ME, isAdmin: false });
+    expect(res.body.user).toEqual({ userId: ME, isAdmin: false, viaEdgeToken: true });
     expect(res.body.edge).toMatchObject({ nEdgeid: BOX, cases: [CASE] });
   });
 

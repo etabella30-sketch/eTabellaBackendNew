@@ -1,4 +1,4 @@
-import { SESSION_ACCESS_SQL } from '../../events/realtime-socket-access';
+import { SESSION_ACCESS_ANY_STATUS_SQL, SESSION_ACCESS_SQL } from '../../events/realtime-socket-access';
 import {
   CASE_MEMBER_SQL,
   CASE_OF_BUNDLE_SQL,
@@ -17,8 +17,10 @@ const CASE = '66666666-6666-4666-8666-666666666666';
 const membershipClause = (sql: string) => sql.slice(sql.indexOf('r."dDelDt" IS NULL'), sql.includes('LIMIT') ? sql.lastIndexOf('LIMIT') : undefined).trim();
 
 describe('SESSIONS_ACCESS_BATCH_SQL', () => {
+  // Task 20 fix round 2, F1: the single-session rule is active-only from the socket / by-id commit; the transcript
+  // list text follows in the next commit. Until then it is the any-status form, word for word.
   it('uses the single-session rule word for word, so lists and single reads cannot disagree', () => {
-    expect(membershipClause(SESSIONS_ACCESS_BATCH_SQL)).toBe(membershipClause(SESSION_ACCESS_SQL));
+    expect(membershipClause(SESSIONS_ACCESS_BATCH_SQL)).toBe(membershipClause(SESSION_ACCESS_ANY_STATUS_SQL));
     expect(membershipClause(SESSION_ACCESS_SQL)).toContain('"RSessionDetail"');
     expect(membershipClause(SESSION_ACCESS_SQL)).toContain('"TeamRelation"');
     expect(SESSIONS_ACCESS_BATCH_SQL).toContain('= ANY($1::uuid[])');
