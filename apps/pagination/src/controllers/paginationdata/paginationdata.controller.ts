@@ -4,6 +4,8 @@ import { getpaginationReq, getpaginationRes, paginationFileReq, paginationReq, p
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { LogInterceptor } from '@app/global/interceptor/log.interceptor';
 import { ApiId } from '@app/global/decorator/apiid';
+import { DbService } from '@app/global/db/pg/db.service';
+import { assertCanChangeCaseObject, CaseAccessGateService } from '@app/global/case-access';
 
 
 @ApiBearerAuth('JWT')
@@ -11,7 +13,9 @@ import { ApiId } from '@app/global/decorator/apiid';
 @Controller('paginationdata')
 export class PaginationdataController {
 
-    constructor(private paginationService: PaginationdataService) {
+    constructor(private paginationService: PaginationdataService,
+        private readonly db: DbService,
+        private readonly gate: CaseAccessGateService) {
 
     }
 
@@ -37,6 +41,10 @@ export class PaginationdataController {
 
     @Post('stoppagination')
     async stopPagination(@Body() body: stoppaginationReq): Promise<paginationRes> {
+        // et_pagination_update_progress (isStop) stops the job and clears its documents' pagination flags by nPtaskid
+        // alone: the token user (nMasterid, stamped by JwtMiddleware) must be able to change the job's case first. Task 19.
+        await assertCanChangeCaseObject(this.gate, this.db, 'paginationTask', body?.nMasterid, body?.nPtaskid,
+            { required: 'A pagination job id is required', refused: 'You are not permitted to stop this pagination' });
         return await this.paginationService.stopPaginationData(body);
     }
 }
