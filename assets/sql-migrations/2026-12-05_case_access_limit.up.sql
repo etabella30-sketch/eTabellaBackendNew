@@ -1,8 +1,12 @@
 -- 2026-12-05_case_access_limit.up.sql
 --
 -- !! RELEASE ORDER: apply this migration BEFORE deploying any back-end app built from this branch. coreapi's activity
--- !! feed and notifications queries call public.et_case_access_ended(); without it they fail. The migration is additive
--- !! and safe to apply ahead of the code.
+-- !! feed and notifications queries call public.et_case_access_ended(); without it they fail. realtime-server depends
+-- !! on it too, and harder: without the function no non-admin can join or fetch a live session, session lists come back
+-- !! empty, session/entry-status answers 503 for everyone, and live mark sync stops. The migration is additive and safe
+-- !! to apply ahead of the code.
+-- !! BEFORE APPLYING ON PRODUCTION: "TeamRelation" carries SymmetricDS triggers in the 2026-10-02 schema dump. Check
+-- !! (read-only) whether a SymmetricDS engine is live; if one is, a target node without "dAccessEnd" can stall the channel.
 --
 -- Why
 -- ---
