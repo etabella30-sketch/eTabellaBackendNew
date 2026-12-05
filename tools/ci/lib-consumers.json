@@ -10,7 +10,8 @@
     "api-kernel": [
       "coreapi",
       "realtime-server",
-      "rt-edge"
+      "rt-edge",
+      "socket-app"
     ],
     "edge-sync": [
       "realtime-server",
