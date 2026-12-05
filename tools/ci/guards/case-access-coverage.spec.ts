@@ -92,6 +92,8 @@ const COREAPI_FACT_TEAM_READ: [string, ...string[]] = [
  * the last test below; behaviour in case-object-team-read.spec.ts).
  */
 const CASE_OBJECT_TEAM_READ = 'libs/global/src/case-access/case-object-team-read.ts';
+const REALTIME_CASE_TEAM_DOCLINK = 'apps/realtime-server/src/services/doclink/case-team-doclink.service.ts';
+const REALTIME_DOCLINK_TEAM_READ = 'return await teamReadableDocLinkIds(this.gate, this.db(), caller?.userId, ids);';
 const CASE_OBJECT_TEAM_READ_LIMITS = [
   "await assertCanReadCaseObjects(gate, db, userId, [{ kind: 'fact', ids: [id] }], refused);",
   'await assertOwnFactBySessionAssignment(db, gate, userId, id, refused);',
@@ -189,6 +191,14 @@ const EXPLICIT_CHECKS: Record<string, Record<string, [string, string, ...string[
       'apps/realtime-server/src/services/fact/fact.service.ts',
       'await assertCanReadFactAsTeam(this.gate, this.db, query.nMasterid, query.nFSid, FACT_NOT_VIEWABLE);',
     ],
+    // Task 20 fix round 3 (B2): TranscriptModule binds CaseTeamDocLinkService to the shared DocLink routes; both reads
+    // keep only the DocLinks the caller may read as a platform admin, an active member of the DocLink's case or its
+    // session-assigned owner, and run the limit of those cases (teamReadableDocLinkIds). Before: uncovered (jDocids /
+    // nDocid name no case for the interceptor). Honest limit of `resolved` here: a docdetail the venue box relays with a
+    // person's edge token skips this helper (fix brief B2 item 2); the edge-token authenticator's per-request standing
+    // check covers that caller's case instead (F2, realtime-edge-token.ts).
+    'GET /doclink/docdetail': [REALTIME_CASE_TEAM_DOCLINK, 'const readable = await this.readable(caller, asked);', REALTIME_DOCLINK_TEAM_READ],
+    'GET /doclink/docshared': [REALTIME_CASE_TEAM_DOCLINK, 'const readable = await this.readable(caller, [query.nDocid]);', REALTIME_DOCLINK_TEAM_READ],
   },
 };
 
