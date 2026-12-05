@@ -16,9 +16,11 @@
  *
  * Not bound on the box (no database there): the box binds a relay adapter to the same operations port.
  */
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import {
   Caller,
+  CASE_ACCESS_SWITCH,
+  CaseAccessSwitch,
   DomainError,
   EVENT_DELIVERY,
   EventDelivery,
@@ -29,7 +31,7 @@ import {
   SP_EXECUTOR,
   SpExecutor,
 } from '@app/api-kernel';
-import { FACT_NOT_VIEWABLE, factCaseOf, factViewers, readFactPermission } from '@app/permissions';
+import { FACT_NOT_VIEWABLE, factCaseOf, factTeamReaders, factViewers, readFactPermission } from '@app/permissions';
 
 import type { CommentListFields, CommentManageFields, CommentUsersFields } from './dto/comments.dto';
 import type { CommentPermission, CommentsOperations } from './comments.operations';
@@ -73,6 +75,7 @@ export class CommentsService implements CommentsOperations {
     @Inject(SP_EXECUTOR) private readonly sp: SpExecutor,
     @Inject(ROW_QUERY) private readonly rows: RowQuery,
     @Inject(EVENT_DELIVERY) private readonly events: EventDelivery,
+    @Optional() @Inject(CASE_ACCESS_SWITCH) private readonly accessSwitch?: CaseAccessSwitch,
   ) {}
 
   async grid(caller: Caller, query: CommentListFields): Promise<readonly unknown[]> {
@@ -177,10 +180,18 @@ export class CommentsService implements CommentsOperations {
     }
   }
 
-  /** The fact's viewers, or nobody when the lookup fails (the fact's room still hears the comment). */
+  /**
+   * The fact's viewers who may still read it under the FACT read rule (Task 24 fix round 1, C1: @app/permissions
+   * factTeamReaders, the rule socket-app's FACT room applies; the access limit only while the switch is on, an unbound
+   * switch counting as on). Nobody when the viewer lookup fails; a viewer whose own check fails is left out.
+   */
   private async recipients(nFSid: string | null | undefined): Promise<string[]> {
     try {
-      return await factViewers(this.rows, nFSid);
+      const viewers = await factViewers(this.rows, nFSid);
+      const enforced = this.accessSwitch ? this.accessSwitch.enforced() === true : true;
+      const { readers, failed } = await factTeamReaders(this.rows, nFSid, viewers, enforced);
+      if (failed) this.logger.error(`fact ${String(nFSid)}: ${failed} recipient(s) left out, their access check failed`);
+      return readers;
     } catch (error) {
       this.logger.error(`fact viewers lookup failed for ${String(nFSid)}: ${(error as Error)?.message ?? error}`);
       return [];

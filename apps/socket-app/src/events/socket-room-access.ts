@@ -271,6 +271,28 @@ export class SocketRoomAccess {
     return out;
   }
 
+  /**
+   * Task 24 fix round 1 (C1): the people among `userIds` who may read fact `nFSid` under the FACT room's rule (view
+   * AND the Task 20 B2 read rule), uncached, in the order given, once each: the U rooms a comment may go to. Fails
+   * closed per person: one whose lookup fails is left out (and counted in the one error line).
+   */
+  async commentReaders(nFSid: unknown, userIds: unknown): Promise<string[]> {
+    if (!isUuid(nFSid) || !Array.isArray(userIds)) return [];
+    const id = nFSid.toLowerCase();
+    const out: string[] = [];
+    const seen = new Set<string>();
+    let failed = 0;
+    for (const user of userIds) {
+      if (!isUuid(user) || seen.has(user.toLowerCase())) continue;
+      seen.add(user.toLowerCase());
+      const verdict = await this.factStandingOf(user, id);
+      if (!verdict) failed++;
+      else if (verdict.ok) out.push(user);
+    }
+    if (failed) this.onError(`fact ${id}: ${failed} comment recipient(s) left out, their access check failed`);
+    return out;
+  }
+
   /** Drops a cached member answer (after the host paused this user), so the next join re-checks. */
   forgetPresentMember(client: { data?: any }, nPresentid: unknown): void {
     const cache = client?.data?.[CACHE_KEY];

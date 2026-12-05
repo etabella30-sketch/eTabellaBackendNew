@@ -4,6 +4,7 @@ import { EventsGateway } from './events.gateway';
 import { UsersService } from '../services/users/users.service';
 import { ACCESS_REVOKED_EVENT, FACT_VIEW_SQL, PRESENT_ROLE_SQL, PRESENT_STANDING_SQL, SocketRoomAccess } from './socket-room-access';
 import { SocketController } from '../controllers/socket.controller';
+import { RealtimeService } from '../services/realtime/realtime.service';
 
 /*
  * Task 24 (socket-app), as ruled in fix round 1 (I2): a person whose access ends while their socket sits in a
@@ -66,10 +67,21 @@ function world() {
 
   const sockets = new Map<string, any>();
   const server: any = {
-    sockets: { sockets },
-    to: (room: string) => ({
+    sockets: {
+      sockets,
+      adapter: {
+        get rooms() {
+          const map = new Map<string, Set<string>>();
+          for (const s of sockets.values()) for (const r of s.rooms) (map.get(r) ?? map.set(r, new Set()).get(r)!).add(s.id);
+          return map;
+        },
+      },
+    },
+    // one emit to several rooms reaches each socket once, as socket.io does
+    to: (target: string | string[]) => ({
       emit: (event: string, payload: any) => {
-        for (const s of sockets.values()) if (s.rooms.has(room)) s.inbox.push({ event, payload });
+        const rooms = Array.isArray(target) ? target : [target];
+        for (const s of sockets.values()) if (rooms.some((r) => s.rooms.has(r))) s.inbox.push({ event, payload });
       },
     }),
     in: (room: string) => ({ fetchSockets: async () => [...sockets.values()].filter(s => s.rooms.has(room)) }),
@@ -273,6 +285,24 @@ describe('socket-app: revocation of open Presentation and FACT comment rooms (Ta
     expect(slides(m.ext)).toEqual([1, 2, 3, 4, 5, 6]);
     expect(m.service.leave).not.toHaveBeenCalled();
     expect(revoked(m.service)).toEqual([]);
+  });
+
+  it('C1: after eviction no comment reaches the person through ANY room (FACT room or own U room); active members, the owner and a new tab of the evicted person are checked too', async () => {
+    const m = await meeting();
+    const realtime = new RealtimeService(m.users, { rowQuery: m.rowQuery } as any);
+    realtime.setServer(m.server);
+    const everyone = [HOST, A, B, ADMIN];
+    const comment = async (n: number) => realtime.emitCommentMsg({ nFSid: FACT, nCid: `c${n}`, n, cMsg: 'text', recipients: everyone });
+    await comment(4);
+    m.team.set(A, 'I');
+    await m.gateway.recheckAccess([A]);
+    const newTab = m.make('sock-a-2', { kind: 'user', userId: A, isAdmin: false });
+    await m.gateway.handleConnection(newTab); // joins its own U room at connect
+    expect(newTab.rooms.has(`U${A}`)).toBe(true);
+    await comment(5);
+    expect(comments(m.a)).toEqual([1, 2, 3, 4]);
+    expect(comments(newTab)).toEqual([]);
+    for (const s of [m.host, m.b, m.admin]) expect(comments(s)).toEqual([1, 2, 3, 4, 5]);
   });
 
   it('access limit passes while joined: the 60 s backstop evicts with reason ended (switch on)', async () => {

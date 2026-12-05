@@ -8,7 +8,7 @@ import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
 import { HttpErrorFilter } from '@app/global/middleware/exception';
 import { JwtMiddleware } from '@app/global/middleware/jwt.middleware';
 import { KafkaGlobalService } from '@app/global/utility/kafka/kafka.shared.service';
-import { FACT_VIEWERS_SQL } from '@app/permissions';
+import { CASE_OBJECTS_ACCESS_SQL, FACT_VIEWERS_SQL } from '@app/permissions';
 import { CloudPlatformModule, LegacyEnvelope } from '@app/platform-cloud';
 import { COMMENTS_LEGACY_SHAPES, CommentsController, CommentsHttpModule, CommentsLiveController, CommentsService } from '@app/rt-features/comments';
 import {
@@ -59,7 +59,12 @@ const db = {
     if (name === 'manage_comments') return manageAnswer ?? { success: true, data: [[{ ...MANAGE_DONE, nCid: params.nCid ?? NEW_COMMENT }]] };
     throw new Error(`unexpected SP ${name}`);
   }),
-  rowQuery: jest.fn(async (sql: string) => {
+  rowQuery: jest.fn(async (sql: string, params?: any[]) => {
+    // Task 24 fix round 1 (C1): each viewer's FACT read standing; every viewer here is an active member (the rule
+    // itself is pinned in libs/rt-features comments.service.spec.ts and libs/permissions fact-team-read.spec.ts).
+    if (sql === CASE_OBJECTS_ACCESS_SQL.fact) {
+      return { success: true, data: [{ nRefid: params?.[1]?.[0], nCaseid: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', bAdmin: false, bMember: true, bEnded: false }] };
+    }
     if (sql !== FACT_VIEWERS_SQL) return { success: false, error: 'unexpected query' };
     if (viewers === 'failed') return { success: false, error: 'boom' };
     return { success: true, data: viewers.map((nUserid) => ({ nUserid })) };

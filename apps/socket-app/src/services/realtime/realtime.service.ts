@@ -1,8 +1,9 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Server } from 'socket.io';
 import { UsersService } from '../users/users.service';
 import { wsVerifiedUserId } from '@app/global/utility/ws-auth/ws-auth';
-import { isUuid } from '../../events/socket-room-access';
+import { DbService } from '@app/global/db/pg/db.service';
+import { SocketRoomAccess, isUuid } from '../../events/socket-room-access';
 
 /** The joined `U<userId>` rooms of the given users, whatever the case their token wrote the id in. */
 export function userRoomsFor(server: Pick<Server, 'sockets'> | undefined, recipients: unknown): string[] {
@@ -25,11 +26,15 @@ export class RealtimeService {
     public setServer(server: Server) {
         this.server = server;
     }
+    private readonly logger = new Logger('socket-app');
+    /** Task 24 fix round 1 (C1): the FACT room's rule, for the U rooms a comment may go to; none without a database. */
+    private readonly access?: SocketRoomAccess;
+
     constructor(
         // @Inject('WEB_SOCKET_SERVER') private socket: Server, 
-        private user: UsersService) {
-
-
+        private user: UsersService,
+        @Optional() db?: DbService) {
+        if (db) this.access = new SocketRoomAccess(db, (msg) => this.logger.error(`[comments] ${msg}`));
     }
 
 
@@ -68,10 +73,15 @@ export class RealtimeService {
      * someone who has not opened its thread. One `to([...])` call: a socket in both rooms hears
      * it once. Room names are exact, and a user's room is `U` + the id in their token, so a
      * recipient id is matched to the joined rooms without regard to case.
+     * Task 24 fix round 1 (C1): a U room only for a recipient the FACT room's own rule still admits (view AND the
+     * Task 20 B2 read rule, the access limit while CASE_ACCESS_ENFORCE is on), re-checked here whatever the sender
+     * said; a failed check, or no database, sends to nobody beyond the confirmed ones. The fact's room is unchanged
+     * (its sockets are admitted and re-checked by the same rule).
      */
     async emitCommentMsg(value: any, topic?: string) {
         try {
-            const rooms = [`FACT_${value.nFSid}`, ...userRoomsFor(this.server, value?.recipients)];
+            const readers = this.access ? await this.access.commentReaders(value?.nFSid, value?.recipients) : [];
+            const rooms = [`FACT_${value.nFSid}`, ...userRoomsFor(this.server, readers)];
             this.server.to(rooms).emit(topic ? topic : "factsheet-comments", value);
         } catch (error) {
             console.error(error)
