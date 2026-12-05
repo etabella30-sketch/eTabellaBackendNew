@@ -66,3 +66,24 @@ export const CASES_LIST_AUDIENCE_SQL = `SELECT c.id AS "nCaseid" FROM unnest($1:
     OR EXISTS (SELECT 1 FROM "RSessionMaster" r JOIN "RSessionDetail" d ON d."nSesid" = r."nSesid"
                 WHERE r."nCaseid" = c.id AND r."dDelDt" IS NULL AND d."nUserid" = $2
                   AND NOT public.et_case_access_ended($2, c.id))`;
+
+/*
+ * Task 20 fix round 2 (review concern B1; owner 2026-12-05 "Yes, own FACTs"): coreapi navigation/sharedusers 'F' also
+ * serves a caller who OWNS the FACT (FactMaster."nUserid", the owner test of et_fact_permissions) and is assigned to a
+ * session of the FACT's case, when neither the platform-admin nor the active-member test passed (people who work on a
+ * case through a session assignment only, with no team row). Nothing wider: a non-owner, an owner assigned only in
+ * another case, or an owner with no assignment gets nothing from this text.
+ * "Assigned" is the assignment path of CASES_LIST_AUDIENCE_SQL above, verbatim with the case and the caller swapped in
+ * (case-membership.fact-owner.spec.ts pins it): a non-deleted session of the case with an RSessionDetail row for the
+ * caller, and NOT public.et_case_access_ended(caller, case). That ended test is the existing rule's, unchanged: true
+ * only when the caller has TeamRelation rows in the case and all of them have passed "dAccessEnd"; an assignment-only
+ * caller (no row) is never ended, and no end date can be set for them (et_case_accesslimit_set answers 'Not a member').
+ */
+
+/** $1 = the caller (uuid), $2 = one FACT id (uuid): at most one row, the FACT's case and the owner-and-assigned answer. */
+export const FACT_OWNER_SESSION_ASSIGNED_SQL = `SELECT f."nCaseid"::text AS "nCaseid",
+  (f."nUserid" = $1::uuid
+   AND EXISTS (SELECT 1 FROM "RSessionMaster" r JOIN "RSessionDetail" d ON d."nSesid" = r."nSesid"
+                WHERE r."nCaseid" = f."nCaseid" AND r."dDelDt" IS NULL AND d."nUserid" = $1::uuid
+                  AND NOT public.et_case_access_ended($1::uuid, f."nCaseid"))) AS "bOwnerAssigned"
+ FROM "FactMaster" f WHERE f."nFSid" = $2::uuid AND f."nCaseid" IS NOT NULL LIMIT 1`;

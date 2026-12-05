@@ -116,10 +116,14 @@ const EXPLICIT_CHECKS: Record<string, Record<string, [string, string, ...string[
     // 'D' and 'F' first run the neighbour's view rule; then every type ('D', 'F', 'W') resolves the object's case and
     // runs the read gate (platform admin or active member, then the limit) through one call whose kind comes from the
     // type map (Task 20 fix round 1, review I1 and M5: both texts are pinned, so dropping a type from the gate fails).
+    // Fix round 2 (B1): 'F' alone has a third path, the session-assigned FACT owner, which runs the same limit
+    // (assertCaseAccessLimit on the FACT's case) inside assertOwnFactBySessionAssignment: pinned too.
     'GET /navigation/sharedusers': [
       'apps/coreapi/src/services/navigation/shared-users-gate.ts',
       'await assertCanReadCaseObjects(gate, db, nMasterid, [{ kind: SHARED_USERS_KIND[cType], ids: [id] }], refused);',
       "{ D: 'docLink', F: 'fact', W: 'webLink' }",
+      "if (cType !== 'F' || !isObjectId(nMasterid) || !isRouteRefusal(error, refused)) throw error;",
+      'await assertCaseAccessLimit(gate, db, nMasterid, [{ nCaseid: row.nCaseid.toLowerCase() }], undefined, false);',
     ],
     // Task 20 fix round 1 (review I1): coreapi binds CaseTeamDocLinkService to the shared DocLink routes; its docdetail
     // keeps the DocLinks of cases the caller is an active member of (or all, for a platform admin) and runs the limit
