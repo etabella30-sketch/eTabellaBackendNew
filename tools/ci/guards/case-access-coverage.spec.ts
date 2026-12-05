@@ -119,6 +119,13 @@ const EXPLICIT_CHECKS: Record<string, Record<string, [string, string]>> = {
   presentation: {
     'DELETE /present/setup/scheduleDelete': ['apps/presentation/src/controllers/setup/setup.controller.ts', "assertCanChangeCaseObject(this.gate, this.db, 'presentSchedule'"],
   },
+  // Task 20: a batch log read by its own id (BatchModule, mounted by batchfile and indexapi alike).
+  batchfile: {
+    'GET /batch/getbatchlogdetail': ['apps/batchfile/src/controllers/batch/batch.controller.ts', "assertCanReadCaseObjects(this.gate, this.db, query?.nMasterid, [{ kind: 'batchLog'"],
+  },
+  indexapi: {
+    'GET /batch/getbatchlogdetail': ['apps/batchfile/src/controllers/batch/batch.controller.ts', "assertCanReadCaseObjects(this.gate, this.db, query?.nMasterid, [{ kind: 'batchLog'"],
+  },
 };
 
 /**

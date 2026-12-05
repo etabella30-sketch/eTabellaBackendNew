@@ -523,7 +523,7 @@
     "GET /batch/download": "uncovered",
     "GET /batch/filecolumns": "direct",
     "GET /batch/getbatchlog": "direct",
-    "GET /batch/getbatchlogdetail": "uncovered",
+    "GET /batch/getbatchlogdetail": "resolved",
     "GET /batch/uploadedfilecols": "uncovered",
     "POST /batch/getbatchfile": "direct",
     "POST /batch/uploadbatchfile": "direct",
@@ -606,7 +606,7 @@
     "GET /batch/download": "uncovered",
     "GET /batch/filecolumns": "direct",
     "GET /batch/getbatchlog": "direct",
-    "GET /batch/getbatchlogdetail": "uncovered",
+    "GET /batch/getbatchlogdetail": "resolved",
     "GET /batch/uploadedfilecols": "uncovered",
     "POST /batch/getbatchfile": "direct",
     "POST /batch/uploadbatchfile": "direct"
