@@ -17,9 +17,13 @@ import { RedisCacheService } from '../../services/redis-cache/redis-cache/redis-
 import { RedisCacheModule } from '../redis/redis.module';
 import { copyFilesProcessor } from '../../processor/copy-file.processor';
 import { DOCUMENTS_OPS, DOCUMENTS_OPTIONS, DocumentsService } from '@app/rt-features/documents';
+import { CaseAccessModule } from '@app/global/case-access';
 @Module({
     imports: [
         SharedModule,
+        // CaseAccessModule (global in coreapi.module.ts; imported here as team-setup.module.ts does, so the module stands
+        // alone): the Task 20 read gates of assign/file_metadata and export/getfiledata.
+        CaseAccessModule,
         BullModule.forRootAsync({
             imports: [ConfigModule],
             inject: [ConfigService],

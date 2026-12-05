@@ -99,6 +99,11 @@ const EXPLICIT_CHECKS: Record<string, Record<string, [string, string]>> = {
     'POST /contact/contactdelete': ['apps/coreapi/src/controllers/contact/contact.controller.ts', "assertCanChangeCaseObject(this.gate, this.db, 'contact'"],
     'POST /upload/replacefile': ['apps/coreapi/src/controllers/upload/upload.controller.ts', "assertCanChangeCaseObject(this.gate, this.db, 'uploadRow'"],
     'POST /weblink/insertweb': ['apps/coreapi/src/controllers/weblink/weblink.controller.ts', 'assertCanAddWebLink(this.db, this.gate'],
+    // Task 20: reads that name objects only (documents, folders): the handler resolves every object's case, checks
+    // membership (all or nothing) and then runs assertCaseAccessLimit (case-object-change-gate.ts assertCanReadCaseObjects).
+    'GET /individual/tabinfo': ['apps/coreapi/src/controllers/individual/individual.controller.ts', 'assertCanReadCaseObjects(this.gate, this.db'],
+    'GET /assign/file_metadata': ['apps/coreapi/src/controllers/assign/assign.controller.ts', 'assertCanReadCaseObjects(this.gate, this.db'],
+    'GET /export/getfiledata': ['apps/coreapi/src/controllers/export/export.controller.ts', 'assertCanReadCaseObjects(this.gate, this.db'],
   },
   // Task 19: same, for a pagination job and a presentation schedule row.
   pagination: {

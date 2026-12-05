@@ -41,17 +41,60 @@ export async function assertCanChangeCaseObject(
   const refused = new ForbiddenException({ msg: -1, value: text.refused });
   if (!isObjectId(userId)) throw refused;
   const asked = [id.toLowerCase()];
-  let rows: CaseObjectAccessRow[];
-  try {
-    const res: any = await db.rowQuery(CASE_OBJECTS_ACCESS_SQL[kind], [userId, asked]);
-    if (!res?.success || !Array.isArray(res.data)) throw new Error(String(res?.error?.message ?? res?.error ?? 'no result'));
-    rows = res.data;
-  } catch (error) {
-    logger.error(`${kind} access lookup failed: ${(error as Error)?.message ?? error}`);
-    throw new InternalServerErrorException({ msg: -1, value: CASE_OBJECT_CHECK_FAILED });
-  }
+  const rows = await caseObjectRows(db, kind, userId, asked);
   const verdict = caseObjectsVerdict(rows, asked, { refuseEnded: false });
   if (!verdict.allowed) throw refused;
   await assertCaseAccessLimit(gate, db, userId, verdict.cases.map((nCaseid) => ({ nCaseid })), undefined, verdict.isAdmin);
   return verdict.cases[0] ?? null;
+}
+
+/** CASE_OBJECTS_ACCESS_SQL[kind] for (userId, ids); 500 with fixed text when it fails (the error is logged only). */
+async function caseObjectRows(db: Pick<DbService, 'rowQuery'>, kind: CaseObjectKind, userId: string, ids: readonly string[]): Promise<CaseObjectAccessRow[]> {
+  try {
+    const res: any = await db.rowQuery(CASE_OBJECTS_ACCESS_SQL[kind], [userId, ids]);
+    if (!res?.success || !Array.isArray(res.data)) throw new Error(String(res?.error?.message ?? res?.error ?? 'no result'));
+    return res.data;
+  } catch (error) {
+    logger.error(`${kind} access lookup failed: ${(error as Error)?.message ?? error}`);
+    throw new InternalServerErrorException({ msg: -1, value: CASE_OBJECT_CHECK_FAILED });
+  }
+}
+
+/** The objects of one kind a read names: lower-case object ids (jsonIdList / pgArrayIdList / isObjectId). */
+export interface CaseObjectIds {
+  readonly kind: CaseObjectKind;
+  readonly ids: readonly string[];
+}
+
+/**
+ * Read gate for a JWT-app route that names objects of a case by their own ids (Task 20: individual/tabinfo,
+ * assign/file_metadata, export/getfiledata, navigation/sharedusers 'W', upload/ocrdata, contact/getcontactdetail,
+ * weblink/getweblinklist, batch/getbatchlogdetail). The change gate's rule, run before the SP: every id of every kind
+ * must resolve (CASE_OBJECTS_ACCESS_SQL[kind]) to a case the caller (`userId`, the token user JwtMiddleware stamped)
+ * is an active member of (TeamRelation cStatus 'A'), unless the caller is a platform admin; one refused, unknown or
+ * caseless id refuses the whole request (403 `{msg: -1, value: refused}`), as does a request naming nothing (the hosts
+ * answer an empty list themselves before asking); a failed look-up is a 500 with CASE_OBJECT_CHECK_FAILED; then the
+ * per-case access limit (assertCaseAccessLimit) on every case resolved. Answers the distinct cases.
+ */
+export async function assertCanReadCaseObjects(
+  gate: Pick<CaseAccessGateService, 'check'>,
+  db: Pick<DbService, 'rowQuery'>,
+  userId: unknown,
+  objects: readonly CaseObjectIds[],
+  refused: string,
+): Promise<readonly string[]> {
+  const refusal = new ForbiddenException({ msg: -1, value: refused });
+  if (!isObjectId(userId)) throw refusal;
+  const asked = objects.filter((group) => group.ids.length > 0);
+  if (!asked.length) throw refusal;
+  const cases = new Set<string>();
+  let isAdmin = true;
+  for (const group of asked) {
+    const verdict = caseObjectsVerdict(await caseObjectRows(db, group.kind, userId, group.ids), group.ids, { refuseEnded: false });
+    if (!verdict.allowed) throw refusal;
+    isAdmin = isAdmin && verdict.isAdmin;
+    for (const nCaseid of verdict.cases) cases.add(nCaseid);
+  }
+  await assertCaseAccessLimit(gate, db, userId, [...cases].map((nCaseid) => ({ nCaseid })), undefined, isAdmin);
+  return [...cases];
 }

@@ -58,6 +58,21 @@ export const CASE_OBJECTS_ACCESS_SQL = Object.freeze({
      LEFT JOIN "IssueCategory" ic ON ic."nICid" = im."nICid" WHERE im."nIid" = i.id LIMIT 1`),
   /** A claim (IssueCategory.nICid). */
   claim: caseObjectsAccessSql(`SELECT ic."nCaseid" FROM "IssueCategory" ic WHERE ic."nICid" = i.id LIMIT 1`),
+  // Task 20: the kinds the read routes name (tabinfo, file_metadata, getfiledata, sharedusers, getweblinklist,
+  // getbatchlogdetail).
+  /** A document (BundleDetail.nBundledetailid): its section's case, else its bundle's section's (CASE_OF_REF_SQL.bundleDetail). */
+  document: caseObjectsAccessSql(`SELECT s."nCaseid" FROM "BundleDetail" b LEFT JOIN "BundleMaster" bm ON bm."nBundleid" = b."nBundleid"
+     JOIN "SectionMaster" s ON s."nSectionid" = COALESCE(b."nSectionid", bm."nSectionid") WHERE b."nBundledetailid" = i.id LIMIT 1`),
+  /** A folder (BundleMaster.nBundleid): its section's case (CASE_OF_REF_SQL.bundle). */
+  folder: caseObjectsAccessSql(`SELECT s."nCaseid" FROM "BundleMaster" b JOIN "SectionMaster" s ON s."nSectionid" = b."nSectionid" WHERE b."nBundleid" = i.id LIMIT 1`),
+  /** A DocLink (DocMaster.nDocid). */
+  docLink: caseObjectsAccessSql(`SELECT d."nCaseid" FROM "DocMaster" d WHERE d."nDocid" = i.id LIMIT 1`),
+  /** A fact (FactMaster.nFSid). */
+  fact: caseObjectsAccessSql(`SELECT f."nCaseid" FROM "FactMaster" f WHERE f."nFSid" = i.id LIMIT 1`),
+  /** A web link (WebMaster.nWebid). */
+  webLink: caseObjectsAccessSql(`SELECT w."nCaseid" FROM "WebMaster" w WHERE w."nWebid" = i.id LIMIT 1`),
+  /** A batch-file log (Batchlog.nBlogid). */
+  batchLog: caseObjectsAccessSql(`SELECT b."nCaseid" FROM "Batchlog" b WHERE b."nBlogid" = i.id LIMIT 1`),
 });
 
 export type CaseObjectKind = keyof typeof CASE_OBJECTS_ACCESS_SQL;
@@ -80,6 +95,56 @@ export function objectIdList(value: unknown): string[] | null {
   if (!Array.isArray(value) || value.length === 0 || value.length > CASE_OBJECTS_MAX_IDS) return null;
   if (!value.every(isObjectId)) return null;
   return [...new Set(value.map((id: string) => id.toLowerCase()))];
+}
+
+/** Longest id list one read may name: export / tab lists can name a whole bundle's documents (Task 20). */
+export const CASE_OBJECTS_MAX_READ_IDS = 5000;
+
+/** The canonical (8-4-4-4-12) object ids of `values`, lower-cased and de-duplicated, or null when one is not. */
+function readIds(values: readonly unknown[]): string[] | null {
+  if (values.length > CASE_OBJECTS_MAX_READ_IDS * 4) return null;
+  if (!values.every(isObjectId)) return null;
+  const ids = [...new Set((values as string[]).map((id) => id.toLowerCase()))];
+  return ids.length > CASE_OBJECTS_MAX_READ_IDS ? null : ids;
+}
+
+/**
+ * The object ids of a JSON-text list input, the way the SPs behind tabinfo, file_metadata and getweblinklist read it
+ * (`parameter ->> 'x'` as jsonb): a JSON array of id strings, or (allowScalar, tabinfo: jsonb `"x" @> "x"`) one JSON
+ * string. Lower-cased and de-duplicated; [] for an empty array. null (the request is malformed: 400, nothing looked
+ * up) for text that is not JSON, any other shape, an element that is not an object id, or more than
+ * CASE_OBJECTS_MAX_READ_IDS ids.
+ */
+export function jsonIdList(value: unknown, allowScalar = false): string[] | null {
+  if (typeof value !== 'string') return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    return null;
+  }
+  if (typeof parsed === 'string') return allowScalar ? readIds([parsed]) : null;
+  return Array.isArray(parsed) ? readIds(parsed) : null;
+}
+
+/**
+ * The object ids of a Postgres array literal (`{a,b}`, what `::uuid[]` reads), as export/getfiledata's jFolders / jFiles
+ * carry them. Absent, '' (the SP's NULLIF) and `{}` name none ([]); an element may be double-quoted and padded with
+ * spaces. null (malformed: 400) for anything else: no braces, a nested array, NULL, an empty element, an element that
+ * is not an object id, or more than CASE_OBJECTS_MAX_READ_IDS ids.
+ */
+export function pgArrayIdList(value: unknown): string[] | null {
+  if (value === undefined || value === null || value === '') return [];
+  if (typeof value !== 'string') return null;
+  const text = value.trim();
+  if (!text.startsWith('{') || !text.endsWith('}')) return null;
+  const inner = text.slice(1, -1).trim();
+  if (!inner) return [];
+  const items = inner.split(',').map((item) => {
+    const bare = item.trim();
+    return bare.length >= 2 && bare.startsWith('"') && bare.endsWith('"') ? bare.slice(1, -1) : bare;
+  });
+  return readIds(items);
 }
 
 export interface CaseObjectsCaller {
