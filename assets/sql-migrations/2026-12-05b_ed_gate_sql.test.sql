@@ -10,7 +10,7 @@
 --     127.0.0.1:25433). It refuses any other database (etabella_tech_uuid included), and a database that already has
 --     a "UserMaster" table.
 --   * It creates the few tables the statements read (only the columns they touch, plus keys), three users (a member
---     of cases A and C, a global admin on no team, a member of case B), and runs S01-S22. Each check prints
+--     of cases A and C, a global admin on no team, a member of case B, and for S23-S26 inactive memberships / accounts), and runs S01-S26. Each check prints
 --     "Snn ok" or stops with an ERROR naming what it got.
 --   * The statement texts below are copied verbatim from the apps; tools/ci/guards/ed-gate-sql.spec.ts fails when
 --     they drift, so regenerate this file after changing a gate's SQL.
@@ -29,9 +29,9 @@ DO $guard$ BEGIN
 END $guard$;
 
 CREATE SCHEMA IF NOT EXISTS download;
-CREATE TABLE public."UserMaster" ("nUserid" uuid PRIMARY KEY, "isAdmin" boolean DEFAULT false);
+CREATE TABLE public."UserMaster" ("nUserid" uuid PRIMARY KEY, "isAdmin" boolean DEFAULT false, "cStatus" text DEFAULT 'A');
 CREATE TABLE public."CaseMaster" ("nCaseid" uuid PRIMARY KEY, "ZnCaseid" integer);
-CREATE TABLE public."TeamRelation" ("nTRid" uuid DEFAULT gen_random_uuid() PRIMARY KEY, "nCaseid" uuid, "nUserid" uuid);
+CREATE TABLE public."TeamRelation" ("nTRid" uuid DEFAULT gen_random_uuid() PRIMARY KEY, "nCaseid" uuid, "nUserid" uuid, "cStatus" text DEFAULT 'A');
 CREATE TABLE public."SectionMaster" ("nSectionid" uuid PRIMARY KEY, "nCaseid" uuid);
 CREATE TABLE public."BundleMaster" ("nBundleid" uuid PRIMARY KEY, "nSectionid" uuid);
 CREATE TABLE public."BundleDetail" ("nBundledetailid" uuid PRIMARY KEY, "nSectionid" uuid, "nBundleid" uuid, "cPath" text);
@@ -45,6 +45,12 @@ INSERT INTO public."UserMaster" VALUES ('11111111-1111-4111-8111-111111111111', 
 INSERT INTO public."CaseMaster" VALUES ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 1131), ('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', 1085), ('cccccccc-cccc-4ccc-8ccc-cccccccccccc', 1200);
 INSERT INTO public."TeamRelation" ("nCaseid", "nUserid") VALUES ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', '11111111-1111-4111-8111-111111111111'), ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', '11111111-1111-4111-8111-111111111111'), ('cccccccc-cccc-4ccc-8ccc-cccccccccccc', '11111111-1111-4111-8111-111111111111'),
   ('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', '33333333-3333-4333-8333-333333333333');
+-- S2b (inactive): 44444444-... has an inactive TeamRelation row of A; 55555555-... is an active row of A on an inactive account;
+-- 66666666-... is a global admin whose account is inactive; 77777777-... has a TeamRelation row of A with no status.
+INSERT INTO public."UserMaster" VALUES ('44444444-4444-4444-8444-444444444444', false, 'A'), ('55555555-5555-4555-8555-555555555555', false, 'I'),
+  ('66666666-6666-4666-8666-666666666666', true, 'I'), ('77777777-7777-4777-8777-777777777777', false, 'A');
+INSERT INTO public."TeamRelation" ("nCaseid", "nUserid", "cStatus") VALUES ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', '44444444-4444-4444-8444-444444444444', 'I'),
+  ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', '55555555-5555-4555-8555-555555555555', 'A'), ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', '77777777-7777-4777-8777-777777777777', NULL);
 INSERT INTO public."SectionMaster" VALUES ('a5a5a5a5-a5a5-4a5a-8a5a-a5a5a5a5a5a5', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
 -- A document of case A whose file sits under the folder of a case that does not exist (dev: case 1131 -> case1154).
 INSERT INTO public."BundleDetail" VALUES ('d0c0a0a0-a0a0-4a0a-8a0a-a0a0a0a0a0a0', 'a5a5a5a5-a5a5-4a5a-8a5a-a5a5a5a5a5a5', NULL, 'doc/case1154/dc_77.pdf');
@@ -63,10 +69,11 @@ INSERT INTO ed_gate_sql VALUES ('KEY_CASE_ACCESS_SQL', $sql$
 WITH m AS (
     SELECT DISTINCT c."nCaseid"::text AS "nCaseid"
     FROM "CaseMaster" c
-    JOIN "TeamRelation" tr ON tr."nCaseid" = c."nCaseid" AND tr."nUserid" = $1::uuid
+    JOIN "TeamRelation" tr ON tr."nCaseid" = c."nCaseid" AND tr."nUserid" = $1::uuid AND tr."cStatus" = 'A'
+    JOIN "UserMaster" um ON um."nUserid" = tr."nUserid" AND um."cStatus" = 'A'
     WHERE c."nCaseid" = $2::uuid OR c."ZnCaseid" = $3::int
 ), a AS (
-    SELECT EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."isAdmin" = true AND u."nUserid" = $1::uuid) AS b
+    SELECT EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."isAdmin" = true AND u."cStatus" = 'A' AND u."nUserid" = $1::uuid) AS b
 )
 SELECT ((SELECT a.b FROM a) OR EXISTS (SELECT 1 FROM m)) AS "bAllowed",
        (SELECT a.b FROM a) AS "bAdmin",
@@ -349,4 +356,36 @@ DO $t$ DECLARE got jsonb; BEGIN
   RAISE NOTICE 'S22 ok';
 END $t$;
 
-\echo 'ED gate SQL test: S01-S22 passed'
+-- S23 KEY_CASE_ACCESS_SQL: inactive TeamRelation row
+DO $t$ DECLARE got jsonb; BEGIN
+  EXECUTE 'SELECT to_jsonb(r) FROM (' || (SELECT sql FROM ed_gate_sql WHERE name = 'KEY_CASE_ACCESS_SQL') || ') r' INTO got USING '44444444-4444-4444-8444-444444444444'::text, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'::text, NULL::int;
+  IF got ? 'aCases' THEN got := jsonb_set(got, '{aCases}', COALESCE((SELECT jsonb_agg(v ORDER BY v) FROM jsonb_array_elements_text(got->'aCases') v), '[]'::jsonb)); END IF;
+  IF got IS DISTINCT FROM '{"bAllowed":false,"bAdmin":false,"aCases":[]}'::jsonb THEN RAISE EXCEPTION 'S23 KEY_CASE_ACCESS_SQL (inactive TeamRelation row): got %', got; END IF;
+  RAISE NOTICE 'S23 ok';
+END $t$;
+
+-- S24 KEY_CASE_ACCESS_SQL: active row, inactive account
+DO $t$ DECLARE got jsonb; BEGIN
+  EXECUTE 'SELECT to_jsonb(r) FROM (' || (SELECT sql FROM ed_gate_sql WHERE name = 'KEY_CASE_ACCESS_SQL') || ') r' INTO got USING '55555555-5555-4555-8555-555555555555'::text, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'::text, NULL::int;
+  IF got ? 'aCases' THEN got := jsonb_set(got, '{aCases}', COALESCE((SELECT jsonb_agg(v ORDER BY v) FROM jsonb_array_elements_text(got->'aCases') v), '[]'::jsonb)); END IF;
+  IF got IS DISTINCT FROM '{"bAllowed":false,"bAdmin":false,"aCases":[]}'::jsonb THEN RAISE EXCEPTION 'S24 KEY_CASE_ACCESS_SQL (active row, inactive account): got %', got; END IF;
+  RAISE NOTICE 'S24 ok';
+END $t$;
+
+-- S25 KEY_CASE_ACCESS_SQL: global admin with an inactive account
+DO $t$ DECLARE got jsonb; BEGIN
+  EXECUTE 'SELECT to_jsonb(r) FROM (' || (SELECT sql FROM ed_gate_sql WHERE name = 'KEY_CASE_ACCESS_SQL') || ') r' INTO got USING '66666666-6666-4666-8666-666666666666'::text, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'::text, NULL::int;
+  IF got ? 'aCases' THEN got := jsonb_set(got, '{aCases}', COALESCE((SELECT jsonb_agg(v ORDER BY v) FROM jsonb_array_elements_text(got->'aCases') v), '[]'::jsonb)); END IF;
+  IF got IS DISTINCT FROM '{"bAllowed":false,"bAdmin":false,"aCases":[]}'::jsonb THEN RAISE EXCEPTION 'S25 KEY_CASE_ACCESS_SQL (global admin with an inactive account): got %', got; END IF;
+  RAISE NOTICE 'S25 ok';
+END $t$;
+
+-- S26 KEY_CASE_ACCESS_SQL: TeamRelation row with no status
+DO $t$ DECLARE got jsonb; BEGIN
+  EXECUTE 'SELECT to_jsonb(r) FROM (' || (SELECT sql FROM ed_gate_sql WHERE name = 'KEY_CASE_ACCESS_SQL') || ') r' INTO got USING '77777777-7777-4777-8777-777777777777'::text, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'::text, NULL::int;
+  IF got ? 'aCases' THEN got := jsonb_set(got, '{aCases}', COALESCE((SELECT jsonb_agg(v ORDER BY v) FROM jsonb_array_elements_text(got->'aCases') v), '[]'::jsonb)); END IF;
+  IF got IS DISTINCT FROM '{"bAllowed":false,"bAdmin":false,"aCases":[]}'::jsonb THEN RAISE EXCEPTION 'S26 KEY_CASE_ACCESS_SQL (TeamRelation row with no status): got %', got; END IF;
+  RAISE NOTICE 'S26 ok';
+END $t$;
+
+\echo 'ED gate SQL test: S01-S26 passed'

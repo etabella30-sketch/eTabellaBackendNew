@@ -9,8 +9,9 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const CASE_FILE_RE = /^doc\/case([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\/[^/]/;
 
 /**
- * Case rule for a file key ($1 caller, $2 uuid case or null, $3 legacy integer case or null): a
- * global admin (UserMaster.isAdmin), or a TeamRelation member of the case the key names. Shared with
+ * Case rule for a file key ($1 caller, $2 uuid case or null, $3 legacy integer case or null): an
+ * active global admin (UserMaster.isAdmin, cStatus 'A'), or an active TeamRelation member (cStatus 'A') of the
+ * case the key names whose own account is active (UserMaster.cStatus 'A'). A disabled account gets nothing. Shared with
  * the download app (apps/download/src/auth/download-access.ts re-exports it) so both use one rule.
  * "bAllowed" is the access answer (batchfile and coreapi read only this). "bAdmin" and "aCases" (the
  * member cases the key matched) feed the download app's Export / Download (ED) check, which runs
@@ -20,10 +21,11 @@ export const KEY_CASE_ACCESS_SQL = `
 WITH m AS (
     SELECT DISTINCT c."nCaseid"::text AS "nCaseid"
     FROM "CaseMaster" c
-    JOIN "TeamRelation" tr ON tr."nCaseid" = c."nCaseid" AND tr."nUserid" = $1::uuid
+    JOIN "TeamRelation" tr ON tr."nCaseid" = c."nCaseid" AND tr."nUserid" = $1::uuid AND tr."cStatus" = 'A'
+    JOIN "UserMaster" um ON um."nUserid" = tr."nUserid" AND um."cStatus" = 'A'
     WHERE c."nCaseid" = $2::uuid OR c."ZnCaseid" = $3::int
 ), a AS (
-    SELECT EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."isAdmin" = true AND u."nUserid" = $1::uuid) AS b
+    SELECT EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."isAdmin" = true AND u."cStatus" = 'A' AND u."nUserid" = $1::uuid) AS b
 )
 SELECT ((SELECT a.b FROM a) OR EXISTS (SELECT 1 FROM m)) AS "bAllowed",
        (SELECT a.b FROM a) AS "bAdmin",

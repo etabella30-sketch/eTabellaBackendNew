@@ -88,6 +88,32 @@ describe('case-file-access', () => {
       expect(KEY_CASE_ACCESS_SQL).toContain('"isAdmin" = true');
       expect(KEY_CASE_ACCESS_SQL).toContain('"TeamRelation"');
     });
+
+    // Behaviour is run on Postgres by assets/sql-migrations/2026-12-05b_ed_gate_sql.test.sql (scenarios S23-S26);
+    // here the statement's shape pins the two conditions so removing either fails.
+    describe('only active memberships and active accounts count (S2b)', () => {
+      const sql = KEY_CASE_ACCESS_SQL.replace(/\s+/g, ' ');
+      const member = sql.slice(sql.indexOf('WITH m AS'), sql.indexOf('), a AS'));
+      const admin = sql.slice(sql.indexOf('), a AS'), sql.indexOf('SELECT ((SELECT a.b'));
+
+      it('an inactive TeamRelation row is no membership', () => {
+        expect(member).toMatch(/JOIN "TeamRelation" tr ON [^)]*tr\."cStatus" = 'A'/);
+      });
+
+      it('a member whose account is not active gets nothing', () => {
+        expect(member).toMatch(/JOIN "UserMaster" um ON um\."nUserid" = tr\."nUserid" AND um\."cStatus" = 'A'/);
+      });
+
+      it('a global admin whose account is not active gets nothing', () => {
+        expect(admin).toMatch(/"UserMaster" u WHERE u\."isAdmin" = true AND u\."cStatus" = 'A' AND u\."nUserid" = \$1::uuid/);
+      });
+
+      it('keeps the columns every consumer reads', () => {
+        expect(sql).toContain('AS "bAllowed"');
+        expect(sql).toContain('AS "bAdmin"');
+        expect(sql).toContain('AS "aCases"');
+      });
+    });
   });
 
   describe('caseOfObjectKey (bucket keys, nothing resolved on disk)', () => {
