@@ -2,7 +2,8 @@ import { Logger } from '@nestjs/common';
 import type { Request } from 'express';
 import { absentId } from '@app/api-kernel';
 import { manifestCaselessRelayRows, manifestRelayRows } from '@app/api-contracts';
-import { CASES_LIST_AUDIENCE_SQL } from '@app/permissions';
+import { isCaseAccessEnforced } from '@app/global/case-access';
+import { CASES_LIST_AUDIENCE_LIMIT_OFF_SQL, CASES_LIST_AUDIENCE_SQL } from '@app/permissions';
 import {
   EDGE_REVOCATION_REDIS_KEYS,
   EdgeKeyCache,
@@ -45,9 +46,12 @@ import { CASE_OF_BUNDLE_DETAIL_SQL } from '../services/session/session-access-ga
  *     - the account must still be active (UserMaster.cStatus = 'A', the rule et_signin and authapi's edge sign-in
  *       apply; review #10 read it with a 60 s cache, F2 reads it every request): 401 user_inactive;
  *     - every case the request reaches must be one the person may still work in: an ACTIVE team row or a session
- *       assignment in the case, neither past the access limit (@app/permissions CASES_LIST_AUDIENCE_SQL, the rule of
- *       the session lists; no platform-admin path, as authapi mints edge tokens with none): 403 case_not_allowed. A
- *       case-less row needs that standing in one case the box holds.
+ *       assignment in the case (@app/permissions CASES_LIST_AUDIENCE_SQL, the rule of the session lists; no
+ *       platform-admin path, as authapi mints edge tokens with none): 403 case_not_allowed. A case-less row needs that
+ *       standing in one case the box holds. The access limit's ended test (dAccessEnd) is part of it only while
+ *       CASE_ACCESS_ENFORCE is on, as everywhere else (fix round 3b, M1; switch off: CASES_LIST_AUDIENCE_LIMIT_OFF_SQL,
+ *       the same text without it). The session routes' own rule (SESSION_ACCESS_SQL) refuses an ended person whatever
+ *       the switch, as before this round.
  *    A failed look-up refuses (503 check_unavailable). Only this person's requests are refused: nothing about the box
  *    or other people is read or changed, and the box's own device credential never reaches this file.
  *
@@ -376,12 +380,15 @@ export class EdgeTokenAuthenticator {
 
   /**
    * F2: the cases among `cases` the person `nUserid` may still work in NOW: an ACTIVE team row or a session assignment
-   * in the case, neither past the access limit (CASES_LIST_AUDIENCE_SQL), lower-cased; null when the look-up failed.
+   * in the case, lower-cased; null when the look-up failed. The ended test (dAccessEnd) follows CASE_ACCESS_ENFORCE as
+   * the rest of the access limit does (fix round 3b, M1): CASES_LIST_AUDIENCE_SQL while the switch is on,
+   * CASES_LIST_AUDIENCE_LIMIT_OFF_SQL (the same text without the ended test) while it is off. Read on every request.
    */
   private async standing(nUserid: string, cases: readonly string[]): Promise<Set<string> | null> {
     if (!cases.length) return new Set();
+    const text = isCaseAccessEnforced() ? CASES_LIST_AUDIENCE_SQL : CASES_LIST_AUDIENCE_LIMIT_OFF_SQL;
     try {
-      const found = await rows(this.deps.db, CASES_LIST_AUDIENCE_SQL, [[...cases], String(nUserid).toLowerCase()]);
+      const found = await rows(this.deps.db, text, [[...cases], String(nUserid).toLowerCase()]);
       return new Set(found.map((r) => String(r?.nCaseid ?? '').toLowerCase()));
     } catch (error) {
       this.logger.warn(`edge-token case standing lookup failed: ${(error as Error)?.message ?? error}`);
@@ -443,7 +450,8 @@ export class EdgeTokenAuthenticator {
         const held = await this.boxAssigned(claims.edge, claims.cases);
         if (held === null) return refuse(503, 'check_unavailable', 'Room sign-ins cannot be checked right now.');
         if (!held.size) return refuse(403, 'case_not_allowed', 'This room sign-in does not cover this case.');
-        // F2: the person must still stand in one of those cases (active team row or session assignment, not ended).
+        // F2: the person must still stand in one of those cases (active team row or session assignment; not ended
+        // while CASE_ACCESS_ENFORCE is on, M1).
         const standing = await this.standing(claims.sub, [...held]);
         if (standing === null) return refuse(503, 'check_unavailable', 'Room sign-ins cannot be checked right now.');
         if (!standing.size) return refuse(403, 'case_not_allowed', 'This room sign-in does not cover this case.');

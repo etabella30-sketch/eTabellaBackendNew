@@ -13,7 +13,7 @@ import {
 } from '@app/edge-token';
 
 import { manifestRelayRows } from '@app/api-contracts';
-import { CASES_LIST_AUDIENCE_SQL } from '@app/permissions';
+import { CASES_LIST_AUDIENCE_LIMIT_OFF_SQL, CASES_LIST_AUDIENCE_SQL } from '@app/permissions';
 import { IssueListParam } from '../interfaces/issue.interface';
 import {
   RealtimeAuthBase,
@@ -110,8 +110,9 @@ function makeDeps(opts: { env?: Record<string, any>; revoked?: string[]; revocat
         return { success: true, data: box === BOX ? cases.filter((c: string) => answers.boxCases!.includes(c)).map((c: string) => ({ nCaseid: c })) : [] };
       }
       // Task 20 fix round 3, F2: the token user's current standing in the cases reached (this world: ME stands in every
-      // case asked; the rule itself is covered in realtime-edge-token.standing.spec.ts).
-      if (sql === CASES_LIST_AUDIENCE_SQL) return { success: true, data: params[1] === ME ? params[0].map((c: string) => ({ nCaseid: c })) : [] };
+      // case asked; the rule itself is covered in realtime-edge-token.standing.spec.ts). Fix round 3b (M1): the text
+      // without the ended test is asked while CASE_ACCESS_ENFORCE is off; nobody here has ended access, same answer.
+      if (sql === CASES_LIST_AUDIENCE_SQL || sql === CASES_LIST_AUDIENCE_LIMIT_OFF_SQL) return { success: true, data: params[1] === ME ? params[0].map((c: string) => ({ nCaseid: c })) : [] };
       if (Object.values(EDGE_SCOPE_ENTITY_SQL).includes(sql)) return { success: true, data: [] };
       throw new Error(`unexpected query ${sql}`);
     }),

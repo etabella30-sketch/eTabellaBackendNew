@@ -74,6 +74,18 @@ export const CASES_LIST_AUDIENCE_SQL = `SELECT c.id AS "nCaseid" FROM unnest($1:
                 WHERE r."nCaseid" = c.id AND r."dDelDt" IS NULL AND d."nUserid" = $2
                   AND NOT public.et_case_access_ended($2, c.id))`;
 
+/**
+ * Task 20 fix round 3b (M1, coordinator ruling 2026-12-05): CASES_LIST_AUDIENCE_SQL without its two ended tests. The
+ * access limit (dAccessEnd) applies only while CASE_ACCESS_ENFORCE is on, so realtime-server's edge-token standing
+ * check asks this text while the switch is off: an ACTIVE team row or an assignment in a session not deleted still
+ * decides, only the ended test waits for the switch. Pinned word for word to the text above
+ * (case-membership.session-lists.spec.ts). $1 = case ids (uuid[]), $2 = the caller.
+ */
+export const CASES_LIST_AUDIENCE_LIMIT_OFF_SQL = `SELECT c.id AS "nCaseid" FROM unnest($1::uuid[]) AS c(id)
+ WHERE EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = c.id AND t."nUserid" = $2 AND t."cStatus" = 'A')
+    OR EXISTS (SELECT 1 FROM "RSessionMaster" r JOIN "RSessionDetail" d ON d."nSesid" = r."nSesid"
+                WHERE r."nCaseid" = c.id AND r."dDelDt" IS NULL AND d."nUserid" = $2)`;
+
 /*
  * Task 20 fix round 2 (review concern B1; owner 2026-12-05 "Yes, own FACTs"): coreapi navigation/sharedusers 'F' also
  * serves a caller who OWNS the FACT (FactMaster."nUserid", the owner test of et_fact_permissions) and is assigned to a

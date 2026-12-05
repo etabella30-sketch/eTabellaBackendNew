@@ -1,4 +1,4 @@
-import { CASES_LIST_AUDIENCE_SQL, SESSIONS_LIST_ACCESS_SQL } from './case-membership';
+import { CASES_LIST_AUDIENCE_LIMIT_OFF_SQL, CASES_LIST_AUDIENCE_SQL, SESSIONS_LIST_ACCESS_SQL } from './case-membership';
 
 /*
  * Task 20 fix round 1 (review I2, owner 2026-12-05 "Yes, refuse inactive"): the session lists (realtime-server
@@ -29,5 +29,17 @@ describe('session-list access texts', () => {
     expect(norm(SESSIONS_LIST_ACCESS_SQL)).toMatch(/^SELECT r\."nSesid" FROM "RSessionMaster" r WHERE r\."nSesid" = ANY\(\$1::uuid\[\]\) AND r\."dDelDt" IS NULL AND \(/);
     expect(norm(CASES_LIST_AUDIENCE_SQL)).toMatch(/^SELECT c\.id AS "nCaseid" FROM unnest\(\$1::uuid\[\]\) AS c\(id\) WHERE EXISTS/);
     expect(norm(CASES_LIST_AUDIENCE_SQL)).toContain('r."dDelDt" IS NULL AND d."nUserid" = $2');
+  });
+
+  // Task 20 fix round 3b (M1): realtime-server's edge-token standing check asks this text while CASE_ACCESS_ENFORCE is
+  // off. It is CASES_LIST_AUDIENCE_SQL word for word with ONLY the two ended tests taken out: the active team row and
+  // the assignment in a session not deleted still decide.
+  it('CASES_LIST_AUDIENCE_LIMIT_OFF_SQL is CASES_LIST_AUDIENCE_SQL without its two ended tests, nothing else changed', () => {
+    const withoutEnded = norm(CASES_LIST_AUDIENCE_SQL).replace(/ AND NOT public\.et_case_access_ended\(\$2, c\.id\)/g, '');
+    expect(norm(CASES_LIST_AUDIENCE_LIMIT_OFF_SQL)).toBe(withoutEnded);
+    expect(withoutEnded).not.toBe(norm(CASES_LIST_AUDIENCE_SQL));
+    expect(CASES_LIST_AUDIENCE_LIMIT_OFF_SQL).not.toContain('et_case_access_ended');
+    expect(norm(CASES_LIST_AUDIENCE_LIMIT_OFF_SQL).match(/t\."cStatus" = 'A'/g)).toHaveLength(1);
+    expect(norm(CASES_LIST_AUDIENCE_LIMIT_OFF_SQL)).toContain('r."dDelDt" IS NULL AND d."nUserid" = $2');
   });
 });

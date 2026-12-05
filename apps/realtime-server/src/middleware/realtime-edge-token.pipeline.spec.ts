@@ -8,7 +8,7 @@ import * as request from 'supertest';
 import { EDGE_TOKEN_ISSUER, EDGE_TOKEN_TYP, edgeAudience, generateEdgeSigningKey } from '@app/edge-token';
 import { DbService } from '@app/global/db/pg/db.service';
 import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
-import { CASES_LIST_AUDIENCE_SQL } from '@app/permissions';
+import { CASES_LIST_AUDIENCE_LIMIT_OFF_SQL, CASES_LIST_AUDIENCE_SQL } from '@app/permissions';
 
 import {
   RealtimeAdminMiddleware,
@@ -65,7 +65,8 @@ const db = {
     if (sql === EDGE_SCOPE_SESSIONS_SQL) return { success: true, data: params[0].filter((id: string) => id === SES).map((id: string) => ({ nSesid: id, nCaseid: CASE })) };
     if (sql === EDGE_BOX_CASES_SQL) return { success: true, data: params[1].filter((c: string) => c === CASE).map((c: string) => ({ nCaseid: c })) };
     // Task 20 fix round 3, F2: the token user still stands in CASE (an active team row or an assignment, not ended).
-    if (sql === CASES_LIST_AUDIENCE_SQL) return { success: true, data: params[1] === ME ? params[0].filter((c: string) => c === CASE).map((c: string) => ({ nCaseid: c })) : [] };
+    // Fix round 3b (M1): the text without the ended test is asked while CASE_ACCESS_ENFORCE is off; same answer here.
+    if (sql === CASES_LIST_AUDIENCE_SQL || sql === CASES_LIST_AUDIENCE_LIMIT_OFF_SQL) return { success: true, data: params[1] === ME ? params[0].filter((c: string) => c === CASE).map((c: string) => ({ nCaseid: c })) : [] };
     return { success: true, data: [] };
   }),
 };

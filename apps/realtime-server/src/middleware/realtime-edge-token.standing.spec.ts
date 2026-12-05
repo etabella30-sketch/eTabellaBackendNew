@@ -1,7 +1,7 @@
 import { Logger } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { importJWK, JWK, SignJWT } from 'jose';
-import { CASES_LIST_AUDIENCE_SQL } from '@app/permissions';
+import { CASES_LIST_AUDIENCE_LIMIT_OFF_SQL, CASES_LIST_AUDIENCE_SQL } from '@app/permissions';
 import { EDGE_TOKEN_ISSUER, EDGE_TOKEN_TYP, edgeAudience, edgeRoomTokenClaims, generateEdgeSigningKey, signEdgeBoxToken } from '@app/edge-token';
 
 import { sessionRuleRowQuery, SessionRuleWorld } from '../services/session/session-rule-world-spec';
@@ -26,6 +26,9 @@ import {
  * test may change between two requests carrying the SAME token. The table is the owner's, one test per row.
  * Device / service credentials (the box's device key, the service key) never reach this authenticator: they are
  * checked by edge/edge-auth.middleware.ts and RealtimeServiceOrAdminMiddleware and are untouched by F2.
+ * Fix round 3b (M1, coordinator ruling): the ENDED test (dAccessEnd) follows CASE_ACCESS_ENFORCE like the rest of the
+ * access limit. The owner table runs with the switch on; the switch-off rows are in the M1 describe; the session routes
+ * describe runs with the switch off (the production default): the account and the active row / assignment still decide.
  */
 
 const BOX = 'b0c5b0c5-0000-4000-8000-0000000000b1';
@@ -97,7 +100,13 @@ beforeEach(() => {
   jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
   jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
 });
-afterEach(() => jest.restoreAllMocks());
+const SAVED_SWITCH = process.env.CASE_ACCESS_ENFORCE;
+afterEach(() => {
+  if (SAVED_SWITCH === undefined) delete process.env.CASE_ACCESS_ENFORCE; else process.env.CASE_ACCESS_ENFORCE = SAVED_SWITCH;
+  jest.restoreAllMocks();
+});
+/** The access-limit switch, as the interceptor reads it (exactly 'true' is on). */
+const setSwitch = (on: boolean) => { if (on) process.env.CASE_ACCESS_ENFORCE = 'true'; else delete process.env.CASE_ACCESS_ENFORCE; };
 
 /** An online edge token as authapi signs it for `who`, valid for both cases (minted while `who` was entitled to them). */
 async function tokenFor(who: string, claims: Record<string, any> = {}): Promise<string> {
@@ -124,6 +133,9 @@ const NOT_MEMBER = { ok: false, status: 403, cCode: 'case_not_allowed' };
 const INACTIVE_ACCOUNT = { ok: false, status: 401, cCode: 'user_inactive' };
 
 describe('F2 owner table: a person-bound venue-box token follows the person\'s CURRENT permissions', () => {
+  // With the access limit on (CASE_ACCESS_ENFORCE=true): the ended rows need it (fix round 3b, M1).
+  beforeEach(() => setSwitch(true));
+
   it('active member + valid token: allowed; the membership rule asked is the session lists\' rule with the token user', async () => {
     const { db, auth } = build();
     const token = await tokenFor(ACTIVE);
@@ -186,7 +198,7 @@ describe('F2 owner table: a person-bound venue-box token follows the person\'s C
     await expect(auth.authenticate(realtimeData(S_OTHER), narrow)).resolves.toMatchObject(NOT_MEMBER);
   });
 
-  it('access ended: denied, team row or not', async () => {
+  it('access ended, CASE_ACCESS_ENFORCE on: denied, team row or not', async () => {
     const { auth } = build();
     await expect(auth.authenticate(realtimeData(S1), await tokenFor(ENDED))).resolves.toMatchObject(NOT_MEMBER);
   });
@@ -216,7 +228,7 @@ describe('F2 owner table: a person-bound venue-box token follows the person\'s C
     await expect(auth.authenticate(realtimeData(S2), await tokenFor(INACTIVE_ASSIGNED))).resolves.toMatchObject(ALLOWED);
   });
 
-  it('a code-table read (caseless) needs standing in at least one case the box holds', async () => {
+  it('a code-table read (caseless) needs standing in at least one case the box holds (switch on: not ended)', async () => {
     const { auth } = build();
     const codes = req('GET', '/issue/dynamiccombo?nCategoryid=22', { nCategoryid: '22' });
     await expect(auth.authenticate(codes, await tokenFor(INACTIVE))).resolves.toMatchObject(NOT_MEMBER);
@@ -234,6 +246,79 @@ describe('F2 owner table: a person-bound venue-box token follows the person\'s C
       return real(text, params);
     });
     await expect(auth.authenticate(req('GET', '/issue/dynamiccombo', { nCategoryid: '22' }), await tokenFor(ACTIVE))).resolves.toMatchObject({ ok: false, status: 503, cCode: 'check_unavailable' });
+  });
+});
+
+/*
+ * Fix round 3b (M1, coordinator ruling 2026-12-05): the ended test of the standing check follows CASE_ACCESS_ENFORCE,
+ * as the rest of the access limit does; with the switch off production behaves as before this round for an ended
+ * person on the non-session relay rows. The account, the active team row or assignment, and the session rule behind
+ * the session routes are checked with the switch off too.
+ */
+describe('M1: the ended test of the standing check follows CASE_ACCESS_ENFORCE; every other test does not', () => {
+  const factDetail = () => req('GET', `/factsheet/detail?nFSid=${FACT}`, { nFSid: FACT });
+  const issueList = () => req('GET', `/issue/issuelist_V2?nCaseid=${CASE}`, { nCaseid: CASE });
+  const codes = () => req('GET', '/issue/dynamiccombo?nCategoryid=22', { nCategoryid: '22' });
+
+  it('switch off: an ended active member is served on non-session relay rows (by FACT, by case, a code table); the text asked has no ended test', async () => {
+    setSwitch(false);
+    const { db, auth } = build();
+    const token = await tokenFor(ENDED);
+    await expect(auth.authenticate(factDetail(), token)).resolves.toMatchObject({ ...ALLOWED, userId: ENDED, edge: { cases: [CASE] } });
+    await expect(auth.authenticate(issueList(), token)).resolves.toMatchObject({ ...ALLOWED, userId: ENDED, edge: { cases: [CASE] } });
+    await expect(auth.authenticate(codes(), token)).resolves.toMatchObject({ ...ALLOWED, edge: { cases: [] } });
+    expect(db.rowQuery).toHaveBeenCalledWith(CASES_LIST_AUDIENCE_LIMIT_OFF_SQL, [[CASE], ENDED]);
+    expect(db.rowQuery).not.toHaveBeenCalledWith(CASES_LIST_AUDIENCE_SQL, expect.anything());
+  });
+
+  it('switch on: the same ended member is refused (403 case_not_allowed) on the same rows; the text asked carries the ended test', async () => {
+    setSwitch(true);
+    const { db, auth } = build();
+    const token = await tokenFor(ENDED);
+    await expect(auth.authenticate(factDetail(), token)).resolves.toMatchObject(NOT_MEMBER);
+    await expect(auth.authenticate(issueList(), token)).resolves.toMatchObject(NOT_MEMBER);
+    await expect(auth.authenticate(codes(), token)).resolves.toMatchObject(NOT_MEMBER);
+    expect(db.rowQuery).toHaveBeenCalledWith(CASES_LIST_AUDIENCE_SQL, [[CASE], ENDED]);
+    expect(db.rowQuery).not.toHaveBeenCalledWith(CASES_LIST_AUDIENCE_LIMIT_OFF_SQL, expect.anything());
+  });
+
+  it('the switch is read on every request: the SAME token is served, refused when the switch turns on, served again when it turns off', async () => {
+    const { auth } = build();
+    const token = await tokenFor(ENDED);
+    setSwitch(false);
+    await expect(auth.authenticate(factDetail(), token)).resolves.toMatchObject(ALLOWED);
+    setSwitch(true);
+    await expect(auth.authenticate(factDetail(), token)).resolves.toMatchObject(NOT_MEMBER);
+    setSwitch(false);
+    await expect(auth.authenticate(factDetail(), token)).resolves.toMatchObject(ALLOWED);
+    // anything but the exact text 'true' is off, as for the interceptor
+    process.env.CASE_ACCESS_ENFORCE = 'TRUE';
+    await expect(auth.authenticate(factDetail(), token)).resolves.toMatchObject(ALLOWED);
+  });
+
+  it('switch off: current permissions still decide: disabled account 401, inactive unassigned 403, other case 403; active member and assignment served', async () => {
+    setSwitch(false);
+    const { db, auth } = build();
+    await expect(auth.authenticate(factDetail(), await tokenFor(DISABLED))).resolves.toMatchObject(INACTIVE_ACCOUNT);
+    await expect(auth.authenticate(factDetail(), await tokenFor(INACTIVE))).resolves.toMatchObject(NOT_MEMBER);
+    await expect(auth.authenticate(codes(), await tokenFor(INACTIVE))).resolves.toMatchObject(NOT_MEMBER);
+    await expect(auth.authenticate(realtimeData(S_OTHER), await tokenFor(ACTIVE))).resolves.toMatchObject(NOT_MEMBER);
+    await expect(auth.authenticate(factDetail(), await tokenFor(ACTIVE))).resolves.toMatchObject(ALLOWED);
+    await expect(auth.authenticate(factDetail(), await tokenFor(INACTIVE_ASSIGNED))).resolves.toMatchObject(ALLOWED);
+    await expect(auth.authenticate(factDetail(), await tokenFor(ASSIGNEE))).resolves.toMatchObject(ALLOWED);
+    expect(db.rowQuery).toHaveBeenCalledWith(EDGE_USER_ACTIVE_SQL, [DISABLED]);
+  });
+
+  it('switch off: a failed standing look-up still refuses (503 check_unavailable), never passes', async () => {
+    setSwitch(false);
+    const { db, auth } = build();
+    const real = db.rowQuery.getMockImplementation()!;
+    db.rowQuery.mockImplementation(async (text: string, params: any[]) => {
+      if (text === CASES_LIST_AUDIENCE_LIMIT_OFF_SQL) throw new Error('connection reset');
+      return real(text, params);
+    });
+    await expect(auth.authenticate(factDetail(), await tokenFor(ACTIVE))).resolves.toMatchObject({ ok: false, status: 503, cCode: 'check_unavailable' });
+    await expect(auth.authenticate(codes(), await tokenFor(ACTIVE))).resolves.toMatchObject({ ok: false, status: 503, cCode: 'check_unavailable' });
   });
 });
 
