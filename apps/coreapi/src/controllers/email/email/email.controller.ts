@@ -40,8 +40,10 @@ export class EmailController {
 
     /**
      * In this order, before any bucket read or write:
-     *  1. cPath is a case key `doc/case<uuid>/...` (normal, no climb, no leading '/'): else 400 'Invalid file.'
-     *  2. the caller is a member of that case or a global admin (UserMaster.isAdmin): else 403 'Case access required'
+     *  1. cPath is a case key `doc/case<uuid>/...` or legacy `doc/case<ZnCaseid>/...` (normal, no climb, no leading '/'):
+     *     else 400 'Invalid file.'. A legacy integer is resolved to its one case uuid (none or several: 403); every
+     *     step below then runs on that uuid.
+     *  2. the caller is an active member of that case or an active global admin: else 403 'Case access required'
      *  3. getemailparse: nId is that case's document stored at cPath: else 403 'Case access required'
      *  4. the per-case access limit (ended caller: the standard 403; check unavailable: 503)
      *  5. Export / Download where EXPORT_REQUIRED says so: else 403 with the owner sentence

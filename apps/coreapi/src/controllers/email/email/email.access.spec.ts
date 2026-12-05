@@ -10,7 +10,7 @@ import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
 import { JwtMiddleware } from '@app/global/middleware/jwt.middleware';
 import { HttpErrorFilter } from '@app/global/middleware/exception';
 import { CaseAccessGateService } from '@app/global/case-access';
-import { KEY_CASE_ACCESS_SQL } from '@app/global/utility/filesystem/case-file-access';
+import { KEY_CASE_ACCESS_SQL, LEGACY_CASE_SQL } from '@app/global/utility/filesystem/case-file-access';
 import { ED_REFUSED_TEXT } from '@app/global/utility/module-permission/module-permission';
 import { EmailService } from '../../../services/email/email/email.service';
 import { EmailController } from './email.controller';
@@ -50,9 +50,16 @@ const ED_REFUSED = { msg: -1, value: ED_REFUSED_TEXT };
 
 const team = new Set([`${MEMBER}|${CASE}`, `${OUTSIDER}|${OTHER_CASE}`]);
 const admins = new Set([ADMIN]);
-const documents = [{ id: DOC, c: CASE, cPath: KEY }, { id: OTHER_DOC, c: OTHER_CASE, cPath: OTHER_KEY }];
+// Legacy integer folders: CaseMaster.ZnCaseid. 777 is (wrongly) shared by two cases; 4242 names no case.
+const AMB_1 = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+const AMB_2 = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+const zn: Record<number, string[]> = { 1131: [CASE], 1085: [OTHER_CASE], 777: [AMB_1, AMB_2] };
+const INT_KEY = 'doc/case1131/legacy.msg'; // a document of CASE stored under its legacy integer folder
+const INT_DOC = 'd1d1d1d1-d1d1-4d1d-8d1d-d1d1d1d1d1d1';
+const documents = [{ id: DOC, c: CASE, cPath: KEY }, { id: OTHER_DOC, c: OTHER_CASE, cPath: OTHER_KEY }, { id: INT_DOC, c: CASE, cPath: INT_KEY }];
 const failing = { doc: false };
 const rowQuery = jest.fn(async (sql: string, p: any[]) => {
+    if (sql === LEGACY_CASE_SQL) return { success: true, data: [{ aCases: (zn[p[0]] ?? []).slice(0, 2) }] };
     if (sql === KEY_CASE_ACCESS_SQL) {
         const [u, c] = p;
         const aCases = team.has(`${u}|${c}`) ? [c] : [];
@@ -311,6 +318,104 @@ describe('email routes: only files of the caller\'s cases (HTTP)', () => {
             expect(res.status).toBe(400);
             expect(rowQuery).not.toHaveBeenCalled();
             noBucket();
+        });
+    });
+
+    describe('legacy integer case folders doc/case<ZnCaseid>/...: the same checks on the one case the integer names', () => {
+        const INT_ROUTES: Array<[string, (cPath: string, user: string, nId?: string) => request.Test]> = [
+            ['getemailparse', (cPath, user, nId = INT_DOC) => parse(cPath, nId, user)],
+            ['getattechment', (cPath, user) => attachment(cPath, '0', user)],
+        ];
+
+        describe.each(INT_ROUTES)('%s', (_route, call) => {
+            it('serves a member of the case the integer names', async () => {
+                const res = await call(INT_KEY, MEMBER);
+                expect(res.status).toBe(200);
+                expect(fetch).toHaveBeenCalledWith(INT_KEY);
+                expect(rowQuery).toHaveBeenCalledWith(LEGACY_CASE_SQL, [1131]);
+                expect(rowQuery).toHaveBeenCalledWith(KEY_CASE_ACCESS_SQL, [MEMBER, CASE, null]);
+            });
+
+            it('serves a global admin on no team, through the resolved case', async () => {
+                const res = await call(INT_KEY, ADMIN);
+                expect(res.status).toBe(200);
+                expect(rowQuery).toHaveBeenCalledWith(KEY_CASE_ACCESS_SQL, [ADMIN, CASE, null]);
+            });
+
+            it('refuses the integer folder of another case with 403, and touches no bucket', async () => {
+                const res = await call('doc/case1085/mail.msg', MEMBER);
+                expect(res.status).toBe(403);
+                expect(errorBody(res)).toEqual(REFUSED);
+                noBucket();
+            });
+
+            it.each([['names no case', 'doc/case4242/mail.msg'], ['names two cases', 'doc/case777/mail.msg']])(
+                'refuses an integer that %s with 403, even for a global admin, and touches no bucket', async (_l, cPath) => {
+                    for (const user of [MEMBER, ADMIN]) {
+                        const res = await call(cPath, user);
+                        expect(res.status).toBe(403);
+                        expect(errorBody(res)).toEqual(REFUSED);
+                    }
+                    expect(rowQuery.mock.calls.some((c) => c[0] === KEY_CASE_ACCESS_SQL)).toBe(false);
+                    noBucket();
+                });
+
+            it.each([['a leading zero', 'doc/case01131/mail.msg'], ['case007', 'doc/case007/mail.msg'], ['a sign', 'doc/case-1/mail.msg'],
+                ['an exponent', 'doc/case1e3/mail.msg'], ['a space', 'doc/case 12/mail.msg'], ['a huge number', 'doc/case99999999999999999999/mail.msg'],
+                ['zero', 'doc/case0/mail.msg']])('refuses an integer folder with %s with 400 before any look-up, and touches no bucket', async (_l, cPath) => {
+                const res = await call(cPath, MEMBER);
+                expect(res.status).toBe(400);
+                expect(errorBody(res)).toEqual(INVALID);
+                expect(rowQuery).not.toHaveBeenCalled();
+                noBucket();
+            });
+
+            it('refuses a member whose Export / Download is denied and switched on, with the owner sentence', async () => {
+                edDenied.add(`${MEMBER}|${CASE}`);
+                edSwitch.on = true;
+                const res = await call(INT_KEY, MEMBER);
+                expect(res.status).toBe(403);
+                expect(errorBody(res)).toEqual(ED_REFUSED);
+                expect(executeRef).toHaveBeenCalledWith('pm_get_user_permission', { nCaseid: CASE, nMasterid: MEMBER });
+                noBucket();
+            });
+
+            describe('with the access limit switched on', () => {
+                const saved = process.env.CASE_ACCESS_ENFORCE;
+                beforeEach(() => { process.env.CASE_ACCESS_ENFORCE = 'true'; });
+                afterEach(() => { if (saved === undefined) delete process.env.CASE_ACCESS_ENFORCE; else process.env.CASE_ACCESS_ENFORCE = saved; });
+
+                it('refuses a member whose access to the resolved case has ended, and touches no bucket', async () => {
+                    gate.check.mockImplementation(async () => ({ kind: 'ended', nCaseid: CASE }));
+                    const res = await call(INT_KEY, MEMBER);
+                    expect(res.status).toBe(403);
+                    expect(errorBody(res)).toMatchObject({ cCode: 'case_access_ended', nCaseid: CASE });
+                    expect(gate.check).toHaveBeenCalledWith({ userId: MEMBER, isAdmin: false }, [{ nCaseid: CASE }]);
+                    noBucket();
+                });
+            });
+        });
+
+        it.each([
+            ['the same case\'s document stored under its uuid folder', DOC],
+            ['a document of another case', OTHER_DOC],
+        ])('getemailparse: refuses an integer key with nId of %s (403, no bucket)', async (_l, nId) => {
+            const res = await parse(INT_KEY, nId, MEMBER);
+            expect(res.status).toBe(403);
+            expect(errorBody(res)).toEqual(REFUSED);
+            noBucket();
+        });
+
+        it('getemailparse: the document check gets the resolved uuid and the integer key exactly', async () => {
+            const res = await parse(INT_KEY, INT_DOC, MEMBER);
+            expect(res.status).toBe(200);
+            expect(rowQuery).toHaveBeenCalledWith(EMAIL_DOCUMENT_IN_CASE_SQL, [INT_DOC, CASE, INT_KEY]);
+        });
+
+        it('a uuid key still names its case directly (no legacy look-up)', async () => {
+            const res = await parse(KEY, DOC, MEMBER);
+            expect(res.status).toBe(200);
+            expect(rowQuery.mock.calls.some((c) => c[0] === LEGACY_CASE_SQL)).toBe(false);
         });
     });
 

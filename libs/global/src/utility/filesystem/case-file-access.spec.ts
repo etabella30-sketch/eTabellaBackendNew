@@ -1,6 +1,6 @@
 import * as os from 'os';
 import * as path from 'path';
-import { caseFileAccess, caseObjectKeyAccess, caseOfAssetPath, caseOfObjectKey, KEY_CASE_ACCESS_SQL } from './case-file-access';
+import { caseFileAccess, caseObjectKeyAccess, caseOfAssetPath, caseOfObjectKey, KEY_CASE_ACCESS_SQL, LEGACY_CASE_SQL } from './case-file-access';
 import { resolveInside } from './safe-path';
 
 /**
@@ -124,7 +124,15 @@ describe('case-file-access', () => {
       [`doc/case${CASE}/a%20b.msg`, CASE], // an escape that decodes to an ordinary character is allowed
       [`doc/case${CASE.toUpperCase()}/x.msg`, CASE],
     ])('%s belongs to case %s', (key, expected) => {
-      expect(caseOfObjectKey(key)).toBe(expected);
+      expect(caseOfObjectKey(key)).toEqual({ nCaseid: expected, nZnCaseid: null });
+    });
+
+    it.each([
+      ['doc/case1131/x.msg', 1131],
+      ['doc/case1/a/b.msg', 1],
+      ['doc/case999999999/x.msg', 999999999],
+    ])('%s is the legacy integer case %s (resolved later through CaseMaster.ZnCaseid)', (key, zn) => {
+      expect(caseOfObjectKey(key)).toEqual({ nCaseid: null, nZnCaseid: zn });
     });
 
     it.each([
@@ -142,7 +150,9 @@ describe('case-file-access', () => {
       [`doc/case${CASE}/%2E/x.msg`],
       [`doc/case${CASE}/..%2fcase${OTHER}%2fx.msg`],
       [`doc/case${CASE}/a%5cb.msg`],
-      ['doc/case1131/x.msg'],
+      ['doc/case007/x.msg'], ['doc/case0/x.msg'], ['doc/case-1/x.msg'], ['doc/case1e3/x.msg'], ['doc/case 12/x.msg'],
+      ['doc/case+12/x.msg'], ['doc/case12.0/x.msg'], ['doc/case1000000000/x.msg'], ['doc/case99999999999999999999/x.msg'],
+      ['doc/case1131/'], ['doc/case1131/../case1085/x.msg'], ['doc/case1131/%2e%2e/x.msg'], ['/doc/case1131/x.msg'],
       [`doc/case${CASE}/` + 'a'.repeat(1100)],
       [undefined], [null], [42], [''],
     ])('%p is not a case key', (key) => {
@@ -192,6 +202,49 @@ describe('case-file-access', () => {
 
     it.each([['fail'], ['throw']])('answers 500 when the lookup %s', async (mode) => {
       await expect(caseObjectKeyAccess(db(mode as any), USER, KEY)).resolves.toEqual({ ok: false, status: 500 });
+    });
+
+    describe('legacy integer keys doc/case<ZnCaseid>/...: resolved to exactly one case, then the same rule', () => {
+      const INT_KEY = 'doc/case1131/mail.msg';
+      /** CaseMaster.ZnCaseid -> uuid(s), then KEY_CASE_ACCESS_SQL answered by `access`. */
+      const intDb = (cases: string[] | 'fail', access: { bAllowed: boolean; bAdmin?: boolean; aCases?: string[] } = { bAllowed: true, bAdmin: false, aCases: [CASE] }) => ({
+        rowQuery: jest.fn(async (sql: string) => {
+          if (sql === LEGACY_CASE_SQL) return cases === 'fail' ? { success: false, error: 'x' } : { success: true, data: [{ aCases: cases }] };
+          return { success: true, data: [access] };
+        }),
+      });
+
+      it('resolves the integer, then asks the shared rule about the resolved uuid only', async () => {
+        const d = intDb([CASE]);
+        await expect(caseObjectKeyAccess(d, USER, INT_KEY)).resolves.toEqual({ ok: true, nCaseid: CASE, scope: { bAdmin: false, nCaseids: [CASE] } });
+        expect(d.rowQuery.mock.calls).toEqual([[LEGACY_CASE_SQL, [1131]], [KEY_CASE_ACCESS_SQL, [USER, CASE, null]]]);
+      });
+
+      it('a global admin who is on no team still gets the resolved case', async () => {
+        await expect(caseObjectKeyAccess(intDb([CASE], { bAllowed: true, bAdmin: true, aCases: [] }), USER, INT_KEY))
+          .resolves.toEqual({ ok: true, nCaseid: CASE, scope: { bAdmin: true, nCaseids: [] } });
+      });
+
+      it('refuses a non-member of the resolved case with 403', async () => {
+        await expect(caseObjectKeyAccess(intDb([OTHER], { bAllowed: false, bAdmin: false, aCases: [] }), USER, INT_KEY))
+          .resolves.toEqual({ ok: false, status: 403 });
+      });
+
+      it.each([['no case', []], ['two cases', [CASE, OTHER]]])('refuses an integer that names %s with 403, before the membership rule', async (_l, cases) => {
+        const d = intDb(cases as string[], { bAllowed: true, bAdmin: true, aCases: [] });
+        await expect(caseObjectKeyAccess(d, USER, INT_KEY)).resolves.toEqual({ ok: false, status: 403 });
+        expect(d.rowQuery).toHaveBeenCalledTimes(1);
+      });
+
+      it('answers 500 when the integer cannot be resolved', async () => {
+        await expect(caseObjectKeyAccess(intDb('fail'), USER, INT_KEY)).resolves.toEqual({ ok: false, status: 500 });
+      });
+
+      it('the resolver reads CaseMaster.ZnCaseid and returns at most two cases (enough to see "not exactly one")', () => {
+        const sql = LEGACY_CASE_SQL.replace(/\s+/g, ' ');
+        expect(sql).toContain('FROM "CaseMaster" c WHERE c."ZnCaseid" = $1::int');
+        expect(sql).toContain('LIMIT 2');
+      });
     });
   });
 });
