@@ -150,6 +150,41 @@ describe('IssuesService: an issue or claim is deleted / changed only by a member
     expect(calls[0].params).toEqual(expect.objectContaining({ nUserid: ME, nMasterid: ME }));
   });
 
+  describe('updateClaimDetail', () => {
+    const claim = (nICid: unknown, more: Record<string, unknown> = {}) => ({ nICid, cCategory: 'Quantum', ...more }) as any;
+
+    it('refuses a member of another case, an inactive team row, an ended member and an unknown claim; nothing is written', async () => {
+      const { svc, calls } = build();
+      for (const [user, nICid] of [[STRANGER, CLAIM], [INACTIVE, CLAIM], [ENDED, CLAIM], [ME, CLAIM_B], [ME, ISSUE_UNKNOWN]]) {
+        expect([user, nICid, await refusal(svc.updateClaim(as(user), claim(nICid)))])
+          .toEqual([user, nICid, ['forbidden', 'You are not permitted to change this claim']]);
+      }
+      expect(calls).toEqual([]);
+    });
+
+    it('an active member (or a platform admin on any case) updates, with the same SP arguments as before', async () => {
+      const { svc, calls, lookups } = build();
+      await expect(svc.updateClaim(CALLER, claim(CLAIM, { nUserid: STRANGER }))).resolves.toEqual({ msg: 1, value: 'Done' });
+      await svc.updateClaim(as(ADMIN, { isPlatformAdmin: true }), claim(CLAIM_B));
+      expect(calls).toEqual([
+        { name: ISSUES_SP.updateClaim, schema: 'realtime', params: { nICid: CLAIM, cCategory: 'Quantum', nUserid: ME, nMasterid: ME } },
+        { name: ISSUES_SP.updateClaim, schema: 'realtime', params: { nICid: CLAIM_B, cCategory: 'Quantum', nUserid: ADMIN, nMasterid: ADMIN } },
+      ]);
+      expect(lookups).toEqual([['claim', ME, [CLAIM]], ['claim', ADMIN, [CLAIM_B]]]);
+    });
+
+    it('answers invalid for a malformed, nil or missing claim id; a failed look-up is unavailable; nothing is written', async () => {
+      const { svc, calls, lookups } = build();
+      for (const nICid of ['not-a-uuid', '00000000-0000-0000-0000-000000000000', undefined, null]) {
+        expect(await refusal(svc.updateClaim(CALLER, claim(nICid)))).toEqual(['invalid', 'A claim id is required']);
+      }
+      expect(lookups).toEqual([]);
+      const broken = build(true);
+      expect(await refusal(broken.svc.updateClaim(CALLER, claim(CLAIM)))).toEqual(['unavailable', 'Could not check access to this case']);
+      expect([...calls, ...broken.calls]).toEqual([]);
+    });
+  });
+
   it('an edge caller\'s case list is a ceiling on top of membership', async () => {
     const { svc, calls } = build();
     const edge = (cases: string[]) => as(STRANGER, { family: 'edge-online', caseScope: cases });

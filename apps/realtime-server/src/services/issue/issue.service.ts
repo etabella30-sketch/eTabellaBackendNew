@@ -44,7 +44,7 @@ import {
 import { ExportService } from '../export/export.service';
 import { schemaType } from '@app/global/interfaces/db.interface';
 import { assertCallerCanChangeIssueDetail, assertCallerCanReadIssueDetail, assertCallerCanSeeSessions } from '../session/session-access-gate';
-import { assertCallerCanChangeCaseObjects, objectIdOf } from './issue-change-gate';
+import { assertCallerCanChangeCaseObjects, objectIdOf, objectIdsOf } from './issue-change-gate';
 import { assertCanAddQuickMark } from '../session/quick-mark-gate';
 import type { RealtimeUser } from '../../middleware/realtime-auth.middleware';
 // import { IssueFgaService } from '../issue-fga/issue-fga.service';
@@ -525,6 +525,8 @@ export class IssueService {
 
   async updateIssueDetailNote(param: updateDetailIssueNote, caller: string | undefined): Promise<any> {
     if (!caller) return missingCaller();
+    // Task 19: et_realtime_issue_detail_note rewrites the note of whatever mark nIDid names: its author or an admin only.
+    await assertCallerCanChangeIssueDetail(this.db, caller, param?.nIDid);
     const res = await this.db.executeRef('realtime_issue_detail_note', { ...param, nUserid: caller, nMasterid: caller });
 
     if (res.success) {
@@ -624,7 +626,11 @@ export class IssueService {
     }
   }
 
-  async issueSequence(body: issueSequenceParam): Promise<any> {
+  /** Task 19: upserts RIssueSequence for every jIssues nIid: each issue must be on a case the caller may change. */
+  async issueSequence(body: issueSequenceParam, caller: string | undefined): Promise<any> {
+    if (!caller) return missingCaller();
+    const ids = objectIdsOf(body?.jIssues, 'nIid', 'Issue ids are required');
+    await assertCallerCanChangeCaseObjects(this.db, caller, 'issue', ids, 'You are not permitted to re-order these issues');
     let res = await this.db.executeRef(
       'realtime_handle_issue_secquence',
       body,
@@ -638,7 +644,11 @@ export class IssueService {
   }
 
   
-  async claimSequence(body: claimSequenceParam): Promise<any> {
+  /** Task 19: upserts RClaimSequence (and its nUserid) for every jClaims nICid: each claim must be on a case the caller may change. */
+  async claimSequence(body: claimSequenceParam, caller: string | undefined): Promise<any> {
+    if (!caller) return missingCaller();
+    const ids = objectIdsOf(body?.jClaims, 'nICid', 'Claim ids are required');
+    await assertCallerCanChangeCaseObjects(this.db, caller, 'claim', ids, 'You are not permitted to re-order these claims');
     let res = await this.db.executeRef(
       'realtime_handle_claim_secquence',
       body,

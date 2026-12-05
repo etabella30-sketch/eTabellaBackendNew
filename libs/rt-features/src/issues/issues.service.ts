@@ -75,6 +75,8 @@ export const ISSUES_CHANGE_TEXT = Object.freeze({
   issuesRequired: 'Issue ids are required',
   issueRefused: 'You are not permitted to delete this issue',
   issuesRefused: 'You are not permitted to delete these issues',
+  claimRequired: 'A claim id is required',
+  claimRefused: 'You are not permitted to change this claim',
   checkFailed: 'Could not check access to this case',
 });
 
@@ -204,10 +206,16 @@ export class IssuesService implements IssuesOperations {
     return this.firstCursor(ISSUES_SP.qfactClaimSequence, withActor(caller, body), ISSUES_FAILED.qfactClaimSequence, 'realtime');
   }
 
+  /**
+   * Renames / recolours the claim nICid (and makes the caller its nUserid) whatever case it is in: gated after the
+   * Unassigned-yellow answer (kept first so that refusal is unchanged), before the SP.
+   */
   async updateClaim(caller: Caller, body: ClaimUpdateFields): Promise<unknown> {
     if (await this.yellowChangeRefused(CLAIM_STORED_COLOR_SQL, body.nICid, body.cColor, body.cCategory)) {
       return issuesFailure(RESERVED_UNASSIGNED_COLOR_MESSAGE, 'reserved colour');
     }
+    if (!isObjectId(body?.nICid)) throw new DomainError('invalid', ISSUES_CHANGE_TEXT.claimRequired);
+    await this.assertCanChange(caller, 'claim', [body.nICid.toLowerCase()], ISSUES_CHANGE_TEXT.claimRefused);
     const outcome = await this.sp.call(ISSUES_SP.updateClaim, withActor(caller, body), 'realtime');
     return outcome.ok === false ? issuesFailure(ISSUES_FAILED.updateClaim, outcome.error) : outcome.cursors[0]?.[0];
   }

@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Param, Post, Put, Query, Req, UsePipes, ValidationPipe } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpException, Param, Post, Put, Query, Req, UsePipes, ValidationPipe } from '@nestjs/common';
 import { CheckNavigatedata, DeleteIssueCategoryParam, DeleteIssueDetailParam, GetAllFactList, GetIssueDetailsGroupedParam, GetIssueDetailsParam, GetQfactList, GetQmarkList, HighlightListParam, InsertHighlightsRequestBody, InsertIssueDetailRequestBody, IssueCategoryRequestBody, IssueListParam, IssueRequestBody, UpdateIssueDetailRequestBody, annotationsReq, catListParam, defaultSetupReq, deleteHighlightsParam, deleteHighlightsRequestBody, deleteIssueRequestBody, getAnnotHighlightEEP, getIssueAnnotationListBody, getLastIssueMDL, isseDetailByIdBody, issuedetaillist_by_issueidBody, removeMultipleHighlightsReq, updateDetailIssueNote, updateHighlightIssueIdsReq, issueSequenceParam, IssueByidParam, claimSequenceParam, qfactSequenceParam, qfactClaimSequenceParam, UpdateClaimRequestBody, deleteClaimRequestBody } from '../../interfaces/issue.interface';
 import { IssueService } from '../../services/issue/issue.service';
 import { ApiTags } from '@nestjs/swagger';
@@ -165,6 +165,8 @@ export class IssueController {
     try {
       return await this.issu.updateIssueDetailNote(body, callerOf(req));
     } catch (error) {
+      // Task 19: the mark change gate's 400 / 403 / 500 leave as HTTP errors (fixed text); anything else as before.
+      if (error instanceof HttpException) throw error;
       return { msg: -1, error: error.message };
     }
 
@@ -206,14 +208,16 @@ export class IssueController {
   }
 
   @Post('sequence')
-  async issueSecquence(@Body() body: issueSequenceParam): Promise<any> {
-    return this.issu.issueSequence(body);
+  async issueSecquence(@Body() body: issueSequenceParam, @Req() req: RealtimeRequest): Promise<any> {
+    // Task 19: every issue named must be on a case the token user may change (see IssueService.issueSequence).
+    return this.issu.issueSequence(body, callerOf(req));
   }
 
-  
+
   @Post('claim/sequence')
-  async claimSecquence(@Body() body: claimSequenceParam): Promise<any> {
-    return this.issu.claimSequence(body);
+  async claimSecquence(@Body() body: claimSequenceParam, @Req() req: RealtimeRequest): Promise<any> {
+    // Task 19: every claim named must be on a case the token user may change (see IssueService.claimSequence).
+    return this.issu.claimSequence(body, callerOf(req));
   }
 
   
