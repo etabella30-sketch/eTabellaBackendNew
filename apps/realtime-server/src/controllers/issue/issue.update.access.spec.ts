@@ -397,4 +397,47 @@ describe('realtime issue updates and ordering: only a member of the object\'s ca
       expect(writes()).toEqual([['realtime_handle_issue_detail', { ...detail({ nCaseid: CASE_A, nSessionid: SES }), cPermission: 'I', nUserid: MEMBER }]]);
     });
   });
+
+  describe('PUT issue/updateCategory (fix round 1, I1c: the claim gate, as updateClaimDetail)', () => {
+    const update = (user: string, body: Record<string, unknown>) => call('put', 'updateCategory', user, { nCaseid: CASE_A, cCategory: 'Quantum', ...body });
+    const args = (nICid: string, user: string, more: Record<string, unknown> = {}) =>
+      ({ nICid, nCaseid: CASE_A, cCategory: 'Quantum', ...more, cICtype: 'U', nUserid: user, nMasterid: user });
+    const COLOUR_READ = 'SELECT "cColor" FROM public."IssueCategory" WHERE "nICid" = $1::uuid';
+
+    it('refuses a member of another case, an inactive team row, an ended member and an unknown claim: 403, nothing written', async () => {
+      for (const [user, nICid] of [[STRANGER, C_A], [INACTIVE, C_A], [ENDED, C_A], [MEMBER, C_B], [MEMBER, C_UNKNOWN]]) {
+        const res = await update(user, { nICid });
+        expect({ user, nICid, status: res.status, text: textOf(res) }).toEqual({ user, nICid, status: 403, text: 'You are not permitted to change this claim' });
+      }
+      expect(writes()).toEqual([]);
+    });
+
+    it('updates for an active member (or a platform admin on any case) with the same SP arguments as before', async () => {
+      const res = await update(MEMBER, { nICid: C_A, nUserid: MEMBER });
+      expect([res.status, res.body]).toEqual([200, [{ msg: 1, message: 'Done' }]]);
+      expect((await update(ADMIN, { nICid: C_B, nCaseid: CASE_B, nUserid: ADMIN })).status).toBe(200);
+      expect(writes()).toEqual([
+        ['realtime_handle_issue_category', args(C_A, MEMBER)],
+        ['realtime_handle_issue_category', args(C_B, ADMIN, { nCaseid: CASE_B })],
+      ]);
+    });
+
+    it('answers 400 for a malformed, nil or missing claim id and looks nothing up; a failed look-up is a 500 with no database text', async () => {
+      for (const nICid of ['not-a-uuid', NIL, undefined]) expect([nICid, (await update(MEMBER, { nICid })).status]).toEqual([nICid, 400]);
+      expect(world.lookups()).toEqual([]);
+      world.failNext();
+      const res = await update(MEMBER, { nICid: C_A });
+      expect([res.status, textOf(res)]).toEqual([500, 'Could not check access to this case']);
+      expect(JSON.stringify(res.body)).not.toMatch(NO_DB_TEXT);
+      expect(writes()).toEqual([]);
+    });
+
+    it('checks the token user, whatever user id the body carries, before the stored colour is read', async () => {
+      expect((await update(STRANGER, { nICid: C_A, nUserid: MEMBER, cColor: 'fdff6e' })).status).toBe(403);
+      expect(rowQuery.mock.calls.map(([sql]) => sql)).not.toContain(COLOUR_READ);
+      expect((await update(MEMBER, { nICid: C_A, nUserid: STRANGER })).status).toBe(200);
+      expect(world.lookups()).toEqual([['claim', STRANGER, [C_A]], ['claim', MEMBER, [C_A]]]);
+      expect(writes()).toEqual([['realtime_handle_issue_category', args(C_A, MEMBER)]]);
+    });
+  });
 });

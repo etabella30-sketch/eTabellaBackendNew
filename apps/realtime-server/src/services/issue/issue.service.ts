@@ -144,6 +144,12 @@ export class IssueService {
     caller: string | undefined,
   ): Promise<any> {
     if (!caller) return missingCaller();
+    // Task 19 fix round 1 (issue/updateCategory): 'U' overwrites cCategory / nUserid of whatever claim nICid names, so
+    // the claim gate of updateClaimDetail runs first, before the stored colour is read.
+    if (permission === 'U') {
+      const nICid = objectIdOf(body?.nICid, 'A claim id is required');
+      await assertCallerCanChangeCaseObjects(this.db, caller, 'claim', [nICid], 'You are not permitted to change this claim');
+    }
     // The yellow kept for Unassigned (2026-11-06): an update may not change a claim's colour into it; a claim that
     // already has it keeps it. A create is refused on the body (NotUnassignedYellow).
     if (permission === 'U' && body.nICid && isReservedUnassignedColor(body.cColor)) {
