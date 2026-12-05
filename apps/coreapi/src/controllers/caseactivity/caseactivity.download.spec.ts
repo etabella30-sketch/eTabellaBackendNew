@@ -10,7 +10,7 @@ import { DbService } from '@app/global/db/pg/db.service';
 import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
 import { JwtMiddleware } from '@app/global/middleware/jwt.middleware';
 import { CaseAccessGateService } from '@app/global/case-access';
-import { CASE_MEMBER_SQL } from '@app/permissions';
+import { ACTIVE_CASE_MEMBER_SQL } from '@app/permissions';
 import { CaseactivityController } from './caseactivity.controller';
 import { CaseactivityService } from '../../services/caseactivity/caseactivity.service';
 import { DownloadexcelService } from '../../services/caseactivity/downloadexcel/downloadexcel.service';
@@ -43,7 +43,7 @@ let assets = '';
 
 const members = new Set([`${CASE}|${MEMBER}`, `${OTHER_CASE}|${MEMBER}`]);
 const memberRows = async (sql: string, params: any[]) => {
-    if (sql === CASE_MEMBER_SQL) return { success: true, data: members.has(`${params[0]}|${params[1]}`) ? [{ '?column?': 1 }] : [] };
+    if (sql === ACTIVE_CASE_MEMBER_SQL) return { success: true, data: members.has(`${params[0]}|${params[1]}`) ? [{ '?column?': 1 }] : [] };
     return { success: false, error: 'unexpected query' };
 };
 const db = { rowQuery: jest.fn(memberRows), executeRef: jest.fn(async () => ({ success: true, data: [] })) };
@@ -85,7 +85,7 @@ describe('GET caseactivity/download (HTTP)', () => {
         request(app.getHttpServer()).get('/caseactivity/download').query({ cPath, ...extra })
             .set('Authorization', `Bearer ${token(user)}`).buffer(true).parse(asText);
     const json = (res: any) => JSON.parse(res.body);
-    const memberLookups = () => db.rowQuery.mock.calls.filter((c) => c[0] === CASE_MEMBER_SQL).map((c) => c[1]);
+    const memberLookups = () => db.rowQuery.mock.calls.filter((c) => c[0] === ACTIVE_CASE_MEMBER_SQL).map((c) => c[1]);
 
     beforeAll(async () => {
         jest.spyOn(console, 'log').mockImplementation(() => undefined);

@@ -6,12 +6,20 @@
  *
  * Deliberately NOT part of this rule: the `cStatus = 'A'` test some create gates add (coreapi fact-access.ts,
  * realtime-server fact-create-gate.ts) and the global-admin exemption. Reads use plain membership today; a slice
- * that needs the stricter form adds it in its own commit, with its behaviour-change list.
+ * that needs the stricter form adds it in its own commit, with its behaviour-change list (G2: ACTIVE_CASE_MEMBER_SQL
+ * below, used by coreapi caseactivity/download only; PgCaseAccess and the realtime-server gates keep the plain rule).
  */
 import { isUuidText } from '@app/api-kernel';
 
 /** One row when user $2 is on case $1 (any team, any role, any cStatus), nothing otherwise. */
 export const CASE_MEMBER_SQL = `SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = $1 AND t."nUserid" = $2 LIMIT 1`;
+
+/**
+ * The stricter form for a read gate that must stop at once when a person is taken off a case or disabled (G2): one row
+ * when user $2 holds an ACTIVE TeamRelation row on case $1 and the account is ACTIVE (same rule as the shared case
+ * file rule KEY_CASE_ACCESS_SQL). Same parameters as CASE_MEMBER_SQL, so hasCaseMemberRow / caseMemberParams apply.
+ */
+export const ACTIVE_CASE_MEMBER_SQL = `SELECT 1 FROM "TeamRelation" t JOIN "UserMaster" um ON um."nUserid" = t."nUserid" AND um."cStatus" = 'A' WHERE t."nCaseid" = $1 AND t."nUserid" = $2 AND t."cStatus" = 'A' LIMIT 1`;
 
 /**
  * Hyphenated RFC 4122 form, the only shape ids reach the gates in. The sql above compares against uuid columns, so
