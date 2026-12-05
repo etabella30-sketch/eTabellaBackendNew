@@ -4,6 +4,7 @@ import { UserDashboardService } from '../../services/user-dashboard/user-dashboa
 import { activityFeedReq, dashInfoReq, endedCasesReq, userCaseListReq } from '../../interfaces/user-dashboard.interface';
 import { LogInterceptor } from '@app/global/interceptor/log.interceptor';
 import { ApiId } from '@app/global/decorator/apiid';
+import { CallerIsAdmin } from '@app/global/case-access';
 
 @ApiBearerAuth('JWT')
 @ApiTags('user-dashboard')
@@ -40,8 +41,9 @@ export class UserDashboardController {
 
     @Get('dashinfo')
     @UsePipes(new ValidationPipe({ transform: true }))
-    async getDashInfo(@Query() query: dashInfoReq): Promise<any> {
-        return await this.userdashboardService.getDashInfo(query);
+    async getDashInfo(@Query() query: dashInfoReq, @CallerIsAdmin() isAdmin?: boolean): Promise<any> {
+        // Task 20: the live-session list keeps only the sessions the token user may see (a platform admin keeps all).
+        return await this.userdashboardService.getDashInfo(query, isAdmin);
     }
 
 

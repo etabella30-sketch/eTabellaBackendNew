@@ -2,6 +2,7 @@ import { DbService } from '@app/global/db/pg/db.service';
 import { BadRequestException, Injectable, InternalServerErrorException } from '@nestjs/common';
 import { activityFeedReq, dashInfoReq, endedCasesReq, userCaseListReq } from '../../interfaces/user-dashboard.interface';
 import { ACTIVITY_FEED, ACTIVITY_PAGE_DEFAULT, ACTIVITY_PAGE_MAX, ACTIVITY_WINDOW_DAYS } from './activity-feed.query';
+import { visibleDashSessions } from './dash-sessions-access';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CURSOR_ID = /^[a-z]+:[0-9A-Za-z:-]{1,150}$/;
@@ -67,10 +68,16 @@ export class UserDashboardService {
     }
 
 
-    async getDashInfo(query: dashInfoReq): Promise<any> {
+    async getDashInfo(query: dashInfoReq, isAdmin?: boolean): Promise<any> {
         query.ref = 3;
         let res = await this.db.executeRef('dashboard_info', query);
         if (res.success) {
+            // Task 20: cursor 2 lists every live session of every case; keep the ones the token user (nMasterid,
+            // stamped by JwtMiddleware) may see under realtime-server's session rule (dash-sessions-access.ts).
+            const data: any = res.data;
+            if (Array.isArray(data) && data.length > 1) {
+                return [data[0], await visibleDashSessions(this.db, query?.nMasterid, isAdmin, data[1]), ...data.slice(2)];
+            }
             return res.data;
         } else {
             return { msg: -1, value: 'Failed to fetch', error: res.error }
