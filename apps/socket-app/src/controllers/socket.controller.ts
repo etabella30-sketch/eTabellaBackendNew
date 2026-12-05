@@ -7,11 +7,14 @@ import { PaginationService } from '../services/pagination/pagination.service';
 import { BatchfileService } from '../services/batchfile/batchfile.service';
 import { ExportService } from '../services/export/export.service';
 import { RealtimeService } from '../services/realtime/realtime.service';
+import { CASE_ACCESS_CHANGED_TOPIC, readCaseAccessChanged } from '@app/global/case-access';
+import { EventsGateway } from '../events/events.gateway';
 @Controller()
 export class SocketController {
 
   constructor(private readonly upload: UploadService, private readonly index: IndexService, private user: UsersService, private readonly pagination: PaginationService,
-    private readonly batchfile: BatchfileService, private readonly fileexport: ExportService, private readonly realtime: RealtimeService) { }
+    private readonly batchfile: BatchfileService, private readonly fileexport: ExportService, private readonly realtime: RealtimeService,
+    private readonly gateway: EventsGateway) { }
 
 
 
@@ -109,6 +112,14 @@ export class SocketController {
   @MessagePattern('private-groups-changed')
   privateGroupsChanged(@Payload() message: unknown) {
     return this.realtime.emitPrivateGroupsChanged(message);
+  }
+
+  /** Task 24 (from coreapi and realtime-server): re-check the named users' open Presentation / FACT comment rooms now. */
+  @MessagePattern(CASE_ACCESS_CHANGED_TOPIC)
+  async onCaseAccessChanged(@Payload() message: unknown): Promise<number> {
+    const notice = readCaseAccessChanged(message);
+    if (!notice) return 0;
+    return this.gateway.recheckAccess(notice.userIds);
   }
 
 }

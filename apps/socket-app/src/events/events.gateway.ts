@@ -17,7 +17,13 @@ import { PresentService } from '../services/present/present.service';
 import { NotificationService } from '../services/notification/notification.service';
 import { RealtimeService } from '../services/realtime/realtime.service';
 import { isAnonymousSocket, isServiceSocket, wsActingUserId, wsVerifiedUserId, wsWarnThrottled } from '@app/global/utility/ws-auth/ws-auth';
-import { SocketRoomAccess, cachedPresentRole, factIdOfRoom, factRoom, isUuid, presentIdOfRoom, presentRoom, roomNameOf, sameId, userIdOfRoom } from './socket-room-access';
+import { ACCESS_REVOKED_EVENT, RoomRevocation, SocketRoomAccess, cachedPresentRole, factIdOfRoom, factRoom, isUuid, presentIdOfRoom, presentRoom, roomNameOf, sameId, userIdOfRoom } from './socket-room-access';
+
+/** Backstop re-check of open Presentation / FACT comment rooms (Task 24): catches what no CASE-ACCESS-CHANGED named. */
+const RECHECK_MS = (() => {
+  const n = Number(process.env.SOCKET_ACCESS_RECHECK_MS);
+  return Number.isFinite(n) && n >= 1000 ? n : 60_000;
+})();
 
 type SocketKind = 'user' | 'anonymous' | 'service' | 'none';
 
@@ -60,6 +66,70 @@ export class EventsGateway implements OnGatewayConnection, OnGatewayDisconnect {
     this.present.setServer(server);
     this.notification.setServer(server);
     this.realtime.setServer(server);
+    if (!this.recheckTimer) {
+      this.recheckTimer = setInterval(() => { void this.recheckAccess([]); }, RECHECK_MS);
+      this.recheckTimer.unref?.();
+    }
+  }
+
+  onModuleDestroy() {
+    if (this.recheckTimer) clearInterval(this.recheckTimer);
+    this.recheckTimer = undefined;
+  }
+
+  private recheckTimer?: ReturnType<typeof setInterval>;
+  private recheckChain: Promise<unknown> = Promise.resolve();
+
+  /**
+   * Task 24: re-checks the open Presentation and FACT comment rooms of the named users' sockets on this instance
+   * (every user socket when the list is empty) and takes each socket out of the rooms its person may no longer be
+   * in. Passes run one after another. Service sockets and transition-mode anonymous sockets are not re-checked; a
+   * socket keeps its own U room. Returns how many rooms were left; never throws.
+   */
+  recheckAccess(userIds: readonly string[]): Promise<number> {
+    const run = this.recheckChain.then(() => this.recheckNow(userIds));
+    this.recheckChain = run.catch(() => undefined);
+    return run.catch((error) => {
+      this.logger.error(`[access] re-check failed: ${(error as any)?.message ?? error}`);
+      return 0;
+    });
+  }
+
+  /** Resolves when the passes queued so far have finished. */
+  async recheckIdle(): Promise<void> {
+    await this.recheckChain;
+  }
+
+  private async recheckNow(userIds: readonly string[]): Promise<number> {
+    const wanted = new Set(userIds.map((u) => String(u).toLowerCase()));
+    const all: any[] = Array.from(this.server?.sockets?.sockets?.values?.() ?? []);
+    let left = 0;
+    let failed = 0;
+    for (const client of all) {
+      if (this.kindOf(client) !== 'user') continue;
+      const me = wsVerifiedUserId(client);
+      if (wanted.size && !wanted.has(me.toLowerCase())) continue;
+      const result = await this.access.recheck(client);
+      failed += result.failed;
+      for (const r of result.revoked) {
+        this.evict(client, me, r);
+        left++;
+      }
+    }
+    if (failed) this.logger.warn(`[access] ${failed} room(s) could not be re-checked; kept until the next pass`);
+    return left;
+  }
+
+  private evict(client: any, me: string, r: RoomRevocation): void {
+    client.leave(r.room);
+    if (r.kind === 'present') {
+      this.redis.removeUser(me, r.room)?.catch?.(() => undefined);
+      this.user.deleteUserFromPresentation(r.id, me, client.id);
+      this.server.to(r.room).emit('presentation', { event: 'USER-LEFT', data: { nUserid: me } });
+    }
+    const object = r.kind === 'present' ? { nPresentid: r.id } : { nFSid: r.id };
+    client.emit(ACCESS_REVOKED_EVENT, { room: r.room, ...object, nCaseid: r.nCaseid, reason: r.reason });
+    this.logger.log(`[access] user ${me} taken out of ${r.room} (${r.reason})`);
   }
 
   private kindOf(client: any): SocketKind {

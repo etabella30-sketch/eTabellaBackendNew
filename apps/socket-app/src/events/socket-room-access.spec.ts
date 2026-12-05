@@ -9,7 +9,21 @@ import {
   roomNameOf,
   userIdOfRoom,
 } from './socket-room-access';
+import { CASE_OF_REF_SQL, CASES_LIST_AUDIENCE_LIMIT_OFF_SQL, CASES_LIST_AUDIENCE_SQL } from '@app/permissions';
 
+const CASE = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+
+/*
+ * Task 24: presentRole / canViewFact also ask whether the person stands in the object's case. These specs are about
+ * the role / view query, so the standing lookups get their own "yes" here and `rowQuery` keeps seeing only the role /
+ * view queries (its call counts are unchanged). Standing itself is covered in events.gateway.revocation.spec.ts.
+ */
+const STANDING_SQL = new Set<string>([CASE_OF_REF_SQL.present, CASE_OF_REF_SQL.fact, CASES_LIST_AUDIENCE_SQL, CASES_LIST_AUDIENCE_LIMIT_OFF_SQL]);
+const withStanding = (rowQuery: jest.Mock) => ({
+  rowQuery: (sql: string, params: any[]) => STANDING_SQL.has(sql)
+    ? Promise.resolve({ success: true, data: [{ nCaseid: CASE }] })
+    : rowQuery(sql, params),
+});
 const USER = '11111111-1111-4111-8111-111111111111';
 const PRES = '33333333-3333-4333-8333-333333333333';
 const FACT = '44444444-4444-4444-8444-444444444444';
@@ -47,7 +61,7 @@ describe('SocketRoomAccess.presentRole', () => {
   beforeEach(() => {
     rowQuery = jest.fn();
     onError = jest.fn();
-    access = new SocketRoomAccess({ rowQuery }, onError);
+    access = new SocketRoomAccess(withStanding(rowQuery), onError);
   });
 
   it('returns host / member from one parametrised query and caches the answer on the socket', async () => {
@@ -128,7 +142,7 @@ describe('SocketRoomAccess.canViewFact', () => {
 
   beforeEach(() => {
     rowQuery = jest.fn();
-    access = new SocketRoomAccess({ rowQuery });
+    access = new SocketRoomAccess(withStanding(rowQuery));
   });
 
   it('allows when the bCanView query returns a row, and caches it', async () => {

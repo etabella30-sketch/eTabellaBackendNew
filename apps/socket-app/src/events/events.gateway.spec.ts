@@ -1,6 +1,9 @@
 import { EventsGateway } from './events.gateway';
 import { UsersService } from '../services/users/users.service';
 import { FACT_VIEW_SQL, PRESENT_ROLE_SQL } from './socket-room-access';
+import { CASE_OF_REF_SQL, CASES_LIST_AUDIENCE_LIMIT_OFF_SQL, CASES_LIST_AUDIENCE_SQL } from '@app/permissions';
+
+const CASE = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
 
 const USER = '11111111-1111-4111-8111-111111111111';
 const OTHER = '22222222-2222-4222-8222-222222222222';
@@ -70,6 +73,10 @@ describe('EventsGateway (socket-app)', () => {
         if (sql === FACT_VIEW_SQL) {
           return { success: true, data: params[0] === FACT && factViewers.has(params[1]) ? [{}] : [] };
         }
+        // Task 24: everyone here stands in the presentation's / fact's case (standing is covered in events.gateway.revocation.spec.ts).
+        if (sql === CASE_OF_REF_SQL.present) return { success: true, data: params[0] === PRES ? [{ nCaseid: CASE }] : [] };
+        if (sql === CASE_OF_REF_SQL.fact) return { success: true, data: params[0] === FACT ? [{ nCaseid: CASE }] : [] };
+        if (sql === CASES_LIST_AUDIENCE_SQL || sql === CASES_LIST_AUDIENCE_LIMIT_OFF_SQL) return { success: true, data: [{ nCaseid: CASE }] };
         return { success: false, error: 'unexpected query' };
       }),
     };
@@ -94,6 +101,8 @@ describe('EventsGateway (socket-app)', () => {
     jest.spyOn((gateway as any).logger, 'warn').mockImplementation(() => undefined);
     jest.spyOn((gateway as any).logger, 'error').mockImplementation(() => undefined);
   });
+
+  afterEach(() => gateway.onModuleDestroy());
 
   const connect = async (s: FakeSocket) => {
     sockets.push(s);
