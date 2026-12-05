@@ -1,0 +1,185 @@
+import { SESSIONS_LIST_ACCESS_LIMIT_OFF_SQL, SESSIONS_LIST_ACCESS_SQL } from '@app/permissions';
+import { CASE_ACCESS_CHANGED_TOPIC } from '@app/global/case-access';
+import { EventsGateway } from './events.gateway';
+import { UsersService } from '../services/users/users.service';
+import { ACCESS_REVOKED_EVENT, ENDED_SESSIONS_SQL } from './realtime-access-sweep';
+import { SESSION_ACCESS_SQL } from './realtime-socket-access';
+import { AuthEventsController } from '../controllers/auth-events/auth-events.controller';
+
+/*
+ * Task 24, Part B (realtime-server): a person whose access ends while their socket is in a live session room stops
+ * receiving that room's broadcasts; everyone else in the room, the admin and the service / box sockets keep receiving
+ * every line with no gap; the person can come back through the normal join check once reactivated.
+ * The database is a small in-memory world answering the join text and the re-check texts by who is allowed.
+ */
+
+const A = '11111111-1111-4111-8111-111111111111'; // member, made inactive
+const B = '22222222-2222-4222-8222-222222222222'; // member
+const C = '33333333-3333-4333-8333-333333333333'; // assignee only
+const ADMIN = '44444444-4444-4444-8444-444444444444';
+const SES = 'abcdef12-3456-4abc-8def-abcdef123456';
+const CASE = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+
+function world() {
+  const allowed = new Set<string>([A, B, C]);
+  const ended = new Set<string>();
+  const rowQuery = jest.fn(async (sql: string, params: any[]) => {
+    if (sql === SESSION_ACCESS_SQL) return { success: true, data: allowed.has(params[1]) && !ended.has(params[1]) ? [{ '?column?': 1 }] : [] };
+    if (sql === SESSIONS_LIST_ACCESS_SQL || sql === SESSIONS_LIST_ACCESS_LIMIT_OFF_SQL) {
+      // the limit-off text (CASE_ACCESS_ENFORCE off) has no ended test
+      const ok = allowed.has(params[1]) && (sql === SESSIONS_LIST_ACCESS_LIMIT_OFF_SQL || !ended.has(params[1]));
+      return { success: true, data: ok ? (params[0] as string[]).map(nSesid => ({ nSesid })) : [] };
+    }
+    if (sql === ENDED_SESSIONS_SQL) return { success: true, data: ended.has(params[1]) ? (params[0] as string[]).map(nSesid => ({ nSesid, nCaseid: CASE })) : [] };
+    throw new Error(`unexpected sql ${sql}`);
+  });
+
+  const sockets = new Map<string, any>();
+  const server: any = {
+    sockets: { sockets },
+    to: (room: string) => ({
+      emit: (event: string, payload: any) => {
+        for (const s of sockets.values()) if (s.rooms.has(room)) s.inbox.push({ event, payload });
+      },
+    }),
+    in: () => ({ allSockets: async () => new Set(), fetchSockets: async () => [] }),
+  };
+  const make = (id: string, data: any) => {
+    const rooms = new Set<string>([id]);
+    const s: any = {
+      id, data, rooms, inbox: [] as Array<{ event: string; payload: any }>,
+      handshake: { query: {}, auth: {}, headers: {} },
+      join: jest.fn((r: string) => { rooms.add(r); }),
+      leave: jest.fn((r: string) => { rooms.delete(r); }),
+      emit: jest.fn((event: string, payload: any) => s.inbox.push({ event, payload })),
+      disconnect: jest.fn(),
+    };
+    sockets.set(id, s);
+    return s;
+  };
+  const feed = {
+    sanitizeLineCodes: (codes: any) => codes, feedReceive: jest.fn(), refreshReceive: jest.fn(),
+    checkSessionExists: jest.fn().mockReturnValue(true), streamSessionData: jest.fn(),
+  };
+  const gateway = new EventsGateway(
+    { stopDemoStream: jest.fn() } as any, {} as any, { joiningLog: jest.fn() } as any, new UsersService(), {} as any,
+    {} as any, feed as any, {} as any, { rowQuery } as any,
+  );
+  gateway.server = server;
+  (gateway as any).logger = { log: jest.fn(), warn: jest.fn(), error: jest.fn(), fatal: jest.fn(), verbose: jest.fn() };
+  return { gateway, server, sockets, make, allowed, ended, rowQuery };
+}
+
+const lines = (s: any) => s.inbox.filter((m: any) => m.event === 'message').map((m: any) => m.payload.p);
+const revoked = (s: any) => s.inbox.filter((m: any) => m.event === ACCESS_REVOKED_EVENT).map((m: any) => m.payload);
+
+async function line(gateway: EventsGateway, p: number) {
+  await gateway.ingestTcpData({ date: SES, p, d: [] });
+}
+
+beforeAll(() => {
+  jest.spyOn(console, 'log').mockImplementation(() => { });
+  jest.spyOn(console, 'error').mockImplementation(() => { });
+});
+afterAll(() => jest.restoreAllMocks());
+
+describe('realtime-server: revocation of open session rooms (Task 24)', () => {
+  async function hearing() {
+    const w = world();
+    const a = w.make('sock-a', { kind: 'user', userId: A, isAdmin: false });
+    const b = w.make('sock-b', { kind: 'user', userId: B, isAdmin: false });
+    const c = w.make('sock-c', { kind: 'user', userId: C, isAdmin: false });
+    const admin = w.make('sock-admin', { kind: 'user', userId: ADMIN, isAdmin: true });
+    const service = w.make('sock-svc', { kind: 'service' });
+    for (const s of [a, b, c, admin, service]) await w.gateway.handleConnection(s); // user sockets get their U room here
+    for (const s of [a, b, c, admin]) await w.gateway.handleJoinRoom({ room: `S${SES}`, nSesid: SES }, s);
+    for (const s of [a, b, c, admin]) expect(s.rooms.has(`S${SES}`)).toBe(true);
+    for (let p = 1; p <= 3; p++) await line(w.gateway, p);
+    return { ...w, a, b, c, admin, service };
+  }
+
+  it('member made inactive (CASE-ACCESS-CHANGED for that member): evicted at once, no later line reaches them; the others get every line', async () => {
+    const h = await hearing();
+    h.allowed.delete(A);
+    await h.gateway.recheckAccess([A]);
+    expect(h.a.rooms.has(`S${SES}`)).toBe(false);
+    expect(revoked(h.a)).toEqual([{ room: `S${SES}`, nSesid: SES, nCaseid: '', reason: 'revoked' }]);
+    for (let p = 4; p <= 6; p++) await line(h.gateway, p);
+    expect(lines(h.a)).toEqual([1, 2, 3]);
+    for (const s of [h.b, h.c, h.admin]) expect(lines(s)).toEqual([1, 2, 3, 4, 5, 6]);
+    for (const s of [h.b, h.c, h.admin, h.service]) expect(revoked(s)).toEqual([]);
+    expect(h.service.leave).not.toHaveBeenCalled();
+    expect(h.a.disconnect).not.toHaveBeenCalled(); // its own U room stays: notifications keep working
+    // only A was asked about: the event names one user
+    expect(h.rowQuery.mock.calls.filter(c => c[0] !== SESSION_ACCESS_SQL).map(c => c[1][1])).toEqual([A]);
+  });
+
+  it('access limit passes while joined: the 60 s backstop evicts with reason ended; the others are not interrupted', async () => {
+    jest.useFakeTimers();
+    try {
+      const h = await hearing();
+      h.gateway.afterInit(h.server);
+      h.ended.add(A);
+      const prev = process.env.CASE_ACCESS_ENFORCE;
+      process.env.CASE_ACCESS_ENFORCE = 'true';
+      try {
+        await jest.advanceTimersByTimeAsync(59_999);
+        expect(h.a.rooms.has(`S${SES}`)).toBe(true);
+        await jest.advanceTimersByTimeAsync(1);
+        await (h.gateway as any).accessSweep.idle();
+      } finally {
+        if (prev === undefined) delete process.env.CASE_ACCESS_ENFORCE; else process.env.CASE_ACCESS_ENFORCE = prev;
+      }
+      expect(h.a.rooms.has(`S${SES}`)).toBe(false);
+      expect(revoked(h.a)).toEqual([{ room: `S${SES}`, nSesid: SES, nCaseid: CASE, reason: 'ended' }]);
+      for (let p = 4; p <= 5; p++) await line(h.gateway, p);
+      expect(lines(h.a)).toEqual([1, 2, 3]);
+      for (const s of [h.b, h.c, h.admin]) expect(lines(s)).toEqual([1, 2, 3, 4, 5]);
+      (h.gateway as any).onModuleDestroy();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('reactivated: the person re-joins through the normal join check and receives again', async () => {
+    const h = await hearing();
+    h.allowed.delete(A);
+    await h.gateway.recheckAccess([A]);
+    await h.gateway.handleJoinRoom({ room: `S${SES}`, nSesid: SES }, h.a);
+    expect(h.a.rooms.has(`S${SES}`)).toBe(false); // still inactive: the join check refuses
+    h.allowed.add(A);
+    await h.gateway.handleJoinRoom({ room: `S${SES}`, nSesid: SES }, h.a);
+    expect(h.a.rooms.has(`S${SES}`)).toBe(true);
+    await line(h.gateway, 4);
+    expect(lines(h.a)).toEqual([1, 2, 3, 4]);
+  });
+
+  it('a lookup error keeps everyone in the room (keep and retry), and the next pass evicts', async () => {
+    const h = await hearing();
+    h.allowed.delete(A);
+    const real = h.rowQuery.getMockImplementation()!;
+    h.rowQuery.mockImplementation(async (sql: string, params: any[]) => {
+      if (sql === SESSIONS_LIST_ACCESS_SQL || sql === SESSIONS_LIST_ACCESS_LIMIT_OFF_SQL) throw new Error('db down');
+      return real(sql, params);
+    });
+    await h.gateway.recheckAccess([]);
+    for (const s of [h.a, h.b, h.c]) expect(s.rooms.has(`S${SES}`)).toBe(true);
+    h.rowQuery.mockImplementation(real);
+    await h.gateway.recheckAccess([]);
+    expect(h.a.rooms.has(`S${SES}`)).toBe(false);
+    expect(h.b.rooms.has(`S${SES}`)).toBe(true);
+  });
+
+  it('the Kafka consumer hands the named users to the gateway; a message that is not one re-checks no one', async () => {
+    const gateway = { recheckAccess: jest.fn(async () => 0), endOtherDevices: jest.fn() };
+    const ctrl = new AuthEventsController(gateway as any);
+    await ctrl.onCaseAccessChanged({ nCaseid: CASE, userIds: [A.toUpperCase(), 'nope'] });
+    expect(gateway.recheckAccess).toHaveBeenCalledWith([A]);
+    await ctrl.onCaseAccessChanged({ nCaseid: CASE });
+    expect(gateway.recheckAccess).toHaveBeenLastCalledWith([]);
+    gateway.recheckAccess.mockClear();
+    await ctrl.onCaseAccessChanged('garbage');
+    expect(gateway.recheckAccess).not.toHaveBeenCalled();
+    expect(CASE_ACCESS_CHANGED_TOPIC).toBe('CASE-ACCESS-CHANGED');
+  });
+});

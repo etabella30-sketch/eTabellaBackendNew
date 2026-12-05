@@ -163,12 +163,29 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
     // This server's own sockets only (not fetchSockets(), which crosses the Redis adapter). Enforcement is read on every pass.
     if (!this.accessSweepTimer) {
       this.accessSweepTimer = setInterval(() => {
-        const local: Map<string, any> | undefined = this.server?.sockets?.sockets;
-        this.accessSweep.sweepOnce(local ? Array.from(local.values()) : []).catch(() => undefined);
+        this.accessSweep.sweepOnce(this.localSockets()).catch(() => undefined);
       }, REALTIME_ACCESS_RECHECK_MS);
       this.accessSweepTimer.unref?.();
     }
     console.log('WebSocket server initialized');
+  }
+
+  /** The root namespace's sockets on this process (venue-box device sockets live in `/edge` and are never here). */
+  private localSockets(): any[] {
+    const local: Map<string, any> | undefined = this.server?.sockets?.sockets;
+    return local ? Array.from(local.values()) : [];
+  }
+
+  /**
+   * CASE-ACCESS-CHANGED (Task 24): re-check now, against the join rule, the session rooms the named users' sockets hold
+   * (every user socket when the list is empty). Resolves to how many rooms were left; never rejects.
+   */
+  async recheckAccess(userIds: readonly string[]): Promise<number> {
+    try {
+      return await this.accessSweep.sweepOnce(this.localSockets(), userIds);
+    } catch {
+      return 0;
+    }
   }
 
   /**

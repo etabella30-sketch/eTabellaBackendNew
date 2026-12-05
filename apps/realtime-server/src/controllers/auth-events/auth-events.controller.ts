@@ -1,11 +1,13 @@
 import { Controller } from '@nestjs/common';
 import { MessagePattern, Payload } from '@nestjs/microservices';
+import { CASE_ACCESS_CHANGED_TOPIC, readCaseAccessChanged } from '@app/global/case-access';
 import { EventsGateway } from '../../events/events.gateway';
 
 /**
  * Sign-in (LOGIN-VERIFY) or sign-out (SESSION-ENDED) on one browser, from authapi: tell the user's realtime
  * sockets, then close the ones on every other browser, so the live feed stops server-side even for a client that
  * ignores the event. The socket bound to the event's browser stays open.
+ * CASE-ACCESS-CHANGED (Task 24, from coreapi and this server): re-check the named users' open session rooms now.
  */
 @Controller()
 export class AuthEventsController {
@@ -19,5 +21,12 @@ export class AuthEventsController {
   @MessagePattern('SESSION-ENDED')
   onSignOut(@Payload() message: any) {
     return this.gateway.endOtherDevices(message?.data?.nMasterid, message?.data?.cBroweserid, 'SESSION-ENDED');
+  }
+
+  @MessagePattern(CASE_ACCESS_CHANGED_TOPIC)
+  async onCaseAccessChanged(@Payload() message: unknown): Promise<number> {
+    const notice = readCaseAccessChanged(message);
+    if (!notice) return 0;
+    return this.gateway.recheckAccess(notice.userIds);
   }
 }

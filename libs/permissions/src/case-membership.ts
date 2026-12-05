@@ -66,6 +66,17 @@ export const SESSIONS_LIST_ACCESS_SQL = `SELECT r."nSesid" FROM "RSessionMaster"
      OR EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = r."nCaseid" AND t."nUserid" = $2 AND t."cStatus" = 'A'
                   AND NOT public.et_case_access_ended($2, r."nCaseid")))`;
 
+/**
+ * Task 24: SESSIONS_LIST_ACCESS_SQL without its two ended tests, for realtime-server's re-check of session rooms already
+ * joined while CASE_ACCESS_ENFORCE is off (the access limit waits for the switch; an inactive or removed team row and a
+ * removed assignment do not). Pinned word for word to the text above (case-membership.session-lists.spec.ts).
+ * $1 = session ids (uuid[]), $2 = the caller.
+ */
+export const SESSIONS_LIST_ACCESS_LIMIT_OFF_SQL = `SELECT r."nSesid" FROM "RSessionMaster" r
+ WHERE r."nSesid" = ANY($1::uuid[]) AND r."dDelDt" IS NULL
+   AND (EXISTS (SELECT 1 FROM "RSessionDetail" d WHERE d."nSesid" = r."nSesid" AND d."nUserid" = $2)
+     OR EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = r."nCaseid" AND t."nUserid" = $2 AND t."cStatus" = 'A'))`;
+
 /** $1 = case ids (uuid[]), $2 = the caller: the cases whose sessions the caller may list. */
 export const CASES_LIST_AUDIENCE_SQL = `SELECT c.id AS "nCaseid" FROM unnest($1::uuid[]) AS c(id)
  WHERE EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = c.id AND t."nUserid" = $2 AND t."cStatus" = 'A'

@@ -1,4 +1,4 @@
-import { CASES_LIST_AUDIENCE_LIMIT_OFF_SQL, CASES_LIST_AUDIENCE_SQL, SESSIONS_LIST_ACCESS_SQL } from './case-membership';
+import { CASES_LIST_AUDIENCE_LIMIT_OFF_SQL, CASES_LIST_AUDIENCE_SQL, SESSIONS_LIST_ACCESS_LIMIT_OFF_SQL, SESSIONS_LIST_ACCESS_SQL } from './case-membership';
 
 /*
  * Task 20 fix round 1 (review I2, owner 2026-12-05 "Yes, refuse inactive"): the session lists (realtime-server
@@ -41,5 +41,17 @@ describe('session-list access texts', () => {
     expect(CASES_LIST_AUDIENCE_LIMIT_OFF_SQL).not.toContain('et_case_access_ended');
     expect(norm(CASES_LIST_AUDIENCE_LIMIT_OFF_SQL).match(/t\."cStatus" = 'A'/g)).toHaveLength(1);
     expect(norm(CASES_LIST_AUDIENCE_LIMIT_OFF_SQL)).toContain('r."dDelDt" IS NULL AND d."nUserid" = $2');
+  });
+
+  // Task 24: realtime-server's re-check of open session rooms asks this text while CASE_ACCESS_ENFORCE is off (the
+  // access limit waits for the switch; membership and assignment do not). SESSIONS_LIST_ACCESS_SQL word for word with
+  // ONLY the two ended tests taken out.
+  it('SESSIONS_LIST_ACCESS_LIMIT_OFF_SQL is SESSIONS_LIST_ACCESS_SQL without its two ended tests, nothing else changed', () => {
+    const withoutEnded = norm(SESSIONS_LIST_ACCESS_SQL).replace(/ AND NOT public\.et_case_access_ended\(\$2, r\."nCaseid"\)/g, '');
+    expect(norm(SESSIONS_LIST_ACCESS_LIMIT_OFF_SQL)).toBe(withoutEnded);
+    expect(withoutEnded).not.toBe(norm(SESSIONS_LIST_ACCESS_SQL));
+    expect(SESSIONS_LIST_ACCESS_LIMIT_OFF_SQL).not.toContain('et_case_access_ended');
+    expect(norm(SESSIONS_LIST_ACCESS_LIMIT_OFF_SQL).match(/t\."cStatus" = 'A'/g)).toHaveLength(1);
+    expect(norm(SESSIONS_LIST_ACCESS_LIMIT_OFF_SQL)).toMatch(/^SELECT r\."nSesid" FROM "RSessionMaster" r WHERE r\."nSesid" = ANY\(\$1::uuid\[\]\) AND r\."dDelDt" IS NULL AND \(/);
   });
 });

@@ -26,6 +26,8 @@ import { CASE_OF_BUNDLE_DETAIL_SQL, CASE_OF_BUNDLE_SQL, CASE_OF_SECTION_SQL, cal
 import type { RealtimeUser } from '../../middleware/realtime-auth.middleware';
 import { CompletenessVerdict, TranscriptCompletenessService, acknowledgementRequested, completenessSummary, toBlockedResponse } from '../transcript-completeness/transcript-completeness.service';
 import { EDGE_ASSIGN_PUSH, EdgeAssignPush } from '../transcript-completeness/edge-assign-push';
+import { KafkaGlobalService } from '@app/global/utility/kafka/kafka.shared.service';
+import { announceCaseAccessChanged } from '@app/global/case-access';
 
 /**
  * The venue-edge columns of listed sessions (2026-10-01 rt_edge migration, file 02), for rows that ever had a feed
@@ -48,7 +50,9 @@ export class SessionService implements OnApplicationBootstrap {
         private readonly config: ConfigService, private issueService: IssueService, private feedData: FeedDataService,
         private conversionJs: ConversionJsService, private eclipseSession: EclipseSessionService,
         // Pushes c.assign{op:'end'} to a venue box (spec 4.4); provided by the edge module, absent until then.
-        @Optional() @Inject(EDGE_ASSIGN_PUSH) private readonly edgeAssignPush?: EdgeAssignPush) {
+        @Optional() @Inject(EDGE_ASSIGN_PUSH) private readonly edgeAssignPush?: EdgeAssignPush,
+        // CASE-ACCESS-CHANGED after session/assign (Task 24). Absent without Kafka: nothing is sent.
+        @Optional() private readonly kafka?: KafkaGlobalService) {
 
     }
 
@@ -644,6 +648,9 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             console.log('ASSIGNED', res);
             // this.setNotifcation(res.data[0]);
+            // Task 24: the write may have removed people from the session; open sockets are re-checked (everyone: the
+            // SP does not say who was removed). Never awaited, never fails the request; the 60 s re-check is the guarantee.
+            void announceCaseAccessChanged(this.kafka, res.data?.[0]?.[0]?.nCaseid ?? (body as any)?.nCaseid, []);
 
             this.sessionSchedular(res.data[0][0]);
 
