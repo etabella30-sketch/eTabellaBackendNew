@@ -10,6 +10,7 @@ import { NodeHttpHandler } from '@aws-sdk/node-http-handler';
 import { ConfigService } from '@nestjs/config';
 import * as path from 'path';
 import { resolveInside } from '@app/global/utility/filesystem/safe-path';
+import { caseFileAccess, CaseFileAccess } from '@app/global/utility/filesystem/case-file-access';
 
 @Injectable()
 export class CaseactivityService {
@@ -226,12 +227,20 @@ export class CaseactivityService {
         }
     }
 
-    downloadFile(query: dwdpathReq, res: any) {
+    async downloadFile(query: dwdpathReq, res: any) {
         console.log('Download batch file req', query)
         const filePath = resolveInside(this.filepath, query.cPath);
         if (!filePath) {
             console.error(`caseactivity/download: refused a path outside ASSETS (user ${query.nMasterid})`);
             return res.status(400).json({ message: 'Invalid file path' });
+        }
+        // Generated files live in doc/case<uuid>/: only members of that case (or a global admin).
+        const access: CaseFileAccess = await caseFileAccess(this.db, query.nMasterid, this.filepath, filePath);
+        if (access.ok === false) {
+            console.error(`caseactivity/download: refused a file outside the caller's cases (${access.status}, user ${query.nMasterid})`);
+            return access.status === 500
+                ? res.status(500).json({ message: 'Could not check access to this file.' })
+                : res.status(403).json({ message: 'You are not permitted to download this file.' });
         }
         res.download(filePath, path.basename(filePath), (err) => {
             if (err) {

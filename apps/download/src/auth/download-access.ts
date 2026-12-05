@@ -1,5 +1,6 @@
 import { ForbiddenException, InternalServerErrorException, Logger } from '@nestjs/common';
 import { DbService } from '@app/global/db/pg/db.service';
+import { KEY_CASE_ACCESS_SQL } from '@app/global/utility/filesystem/case-file-access';
 
 const logger = new Logger('DownloadAccess');
 
@@ -36,19 +37,10 @@ export function parseDocumentKey(key: unknown): DocumentKey | null {
 /**
  * Case rule for a key ($1 caller, $2 uuid case or null, $3 legacy integer case or null): a global
  * admin, or a TeamRelation member of the case the key names. Same membership rule as coreapi
- * FACT_CREATE_ACCESS_SQL and et_share_sectionbundle.
+ * FACT_CREATE_ACCESS_SQL and et_share_sectionbundle. Lives in libs/global so the batchfile and
+ * coreapi case-file downloads use the same rule.
  */
-export const KEY_CASE_ACCESS_SQL = `
-SELECT (
-    EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true)
-    OR EXISTS (
-        SELECT 1
-        FROM "CaseMaster" c
-        JOIN "TeamRelation" tr ON tr."nCaseid" = c."nCaseid" AND tr."nUserid" = $1::uuid
-        WHERE c."nCaseid" = $2::uuid OR c."ZnCaseid" = $3::int
-    )
-) AS "bAllowed"
-`;
+export { KEY_CASE_ACCESS_SQL };
 
 /**
  * Second chance for a key the case rule refused ($1 caller, $2 key): a document of a case the caller
