@@ -214,13 +214,21 @@ export async function callerCanListCaseSessions(db: RowQueryDb, user: RealtimeUs
 }
 
 /**
- * One transcript mark ($1 = RIssueDetail.nIDid): its session, its case (the row's own nCaseid, else its session's:
- * legacy rows carry none of their own), its author ("nOwner") and whether the author's access to that case is still
- * open ("bOwnerOpen", the access limit's ended test on (author, that case)). No row when there is no such mark.
+ * One transcript mark ($1 = RIssueDetail.nIDid, the only parameter): its session, its case (the row's own nCaseid, else
+ * its session's: legacy rows carry none of their own), its author ("nOwner") and whether the author may still read it
+ * ("bOwnerOpen"). That needs all of: the case resolves to something; the author still has a path to it, one of the two
+ * this app's session rule accepts (SESSION_ACCESS_SQL, events/realtime-socket-access.ts:66-72: a TeamRelation row for
+ * (author, case), any status, as CASE_MEMBER_SQL above reads it; or an RSessionDetail row on the mark's session while
+ * that session is not deleted); and the access limit's ended test on (author, case) is false. et_case_access_ended
+ * alone answers false for a NULL case or a person with no TeamRelation row, so it cannot stand for the path test.
+ * No row when there is no such mark.
  */
 export const ISSUE_DETAIL_SCOPE_SQL = `SELECT d."nSessionid"::text AS "nSesid", COALESCE(d."nCaseid", r."nCaseid")::text AS "nCaseid",
        d."nUserid"::text AS "nOwner",
-       NOT public.et_case_access_ended(d."nUserid", COALESCE(d."nCaseid", r."nCaseid")) AS "bOwnerOpen"
+       (COALESCE(d."nCaseid", r."nCaseid") IS NOT NULL
+        AND (EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = COALESCE(d."nCaseid", r."nCaseid") AND t."nUserid" = d."nUserid")
+          OR EXISTS (SELECT 1 FROM "RSessionDetail" sd WHERE sd."nSesid" = r."nSesid" AND sd."nUserid" = d."nUserid" AND r."dDelDt" IS NULL))
+        AND NOT public.et_case_access_ended(d."nUserid", COALESCE(d."nCaseid", r."nCaseid"))) AS "bOwnerOpen"
   FROM "RIssueDetail" d LEFT JOIN "RSessionMaster" r ON r."nSesid" = d."nSessionid"
  WHERE d."nIDid" = $1 LIMIT 1`;
 
@@ -230,9 +238,10 @@ const MARK_REFUSED = 'You are not permitted to read this mark';
 /**
  * Read gate for one transcript mark by id (issue/getissuedetails, issue/getIssueDetailById). 400 unless nIDid is a
  * UUID other than the nil one: et_realtime_get_issue_details reads a NULL or nil id as "every mark of every case".
- * Then a global admin, or the mark's author while their access to the mark's case has not ended (ISSUE_DETAIL_SCOPE_SQL
- * answers both): QFACTs and Quick Marks are visible to their author only (libs/permissions/src/mark-audience.ts; the
- * other RIssueDetail reads return the caller's own marks), so there is no team or session path here. 403 otherwise, an
+ * Then a global admin, or the mark's author while they still have a path to the mark's case and their access to it has
+ * not ended (ISSUE_DETAIL_SCOPE_SQL answers both): QFACTs and Quick Marks are visible to their author only
+ * (libs/permissions/src/mark-audience.ts; the other RIssueDetail reads return the caller's own marks), so other team
+ * members and session users are not readers. 403 otherwise, an
  * unknown mark included, and whenever the look-up does not answer bOwnerOpen === true (fails closed); 500 when the
  * mark itself cannot be looked up. Used by these two routes only.
  */
