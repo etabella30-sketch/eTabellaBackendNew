@@ -1,6 +1,6 @@
 import { Caller, DomainError, RowQuery } from '@app/api-kernel';
 import { CASE_OBJECTS_ACCESS_SQL } from '@app/permissions';
-import { ISSUES_SP, IssuesService } from './issues.service';
+import { CLAIM_STORED_COLOR_SQL, ISSUES_SP, IssuesService } from './issues.service';
 import { CALLER, CASE, CLAIM, happyScript, ISSUE, MATE, ME, scriptedExecutor } from './testing/conformance';
 
 /*
@@ -191,6 +191,17 @@ describe('IssuesService: an issue or claim is deleted / changed only by a member
       const broken = build(true);
       expect(await refusal(broken.svc.updateClaim(CALLER, claim(CLAIM)))).toEqual(['unavailable', 'Could not check access to this case']);
       expect([...calls, ...broken.calls]).toEqual([]);
+    });
+
+    it('fix round 1 (M1): the id check and the gate run before the stored colour is read, so a stranger learns nothing about a foreign claim', async () => {
+      const { svc, calls, reads } = build();
+      expect(await refusal(svc.updateClaim(as(STRANGER), claim(CLAIM, { cColor: 'fdff6e' })))).toEqual(['forbidden', 'You are not permitted to change this claim']);
+      expect(await refusal(svc.updateClaim(as(STRANGER), claim('not-a-uuid', { cColor: 'fdff6e' })))).toEqual(['invalid', 'A claim id is required']);
+      expect(reads).toEqual([CASE_OBJECTS_ACCESS_SQL.claim]);
+      expect(calls).toEqual([]);
+      // A member still gets the colour rule after the gate passes.
+      await svc.updateClaim(CALLER, claim(CLAIM, { cColor: 'fdff6e' }));
+      expect(reads).toEqual([CASE_OBJECTS_ACCESS_SQL.claim, CASE_OBJECTS_ACCESS_SQL.claim, CLAIM_STORED_COLOR_SQL]);
     });
   });
 

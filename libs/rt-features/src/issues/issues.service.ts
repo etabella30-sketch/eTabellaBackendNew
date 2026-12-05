@@ -220,15 +220,16 @@ export class IssuesService implements IssuesOperations {
   }
 
   /**
-   * Renames / recolours the claim nICid (and makes the caller its nUserid) whatever case it is in: gated after the
-   * Unassigned-yellow answer (kept first so that refusal is unchanged), before the SP.
+   * Renames / recolours the claim nICid (and makes the caller its nUserid) whatever case it is in: the id check and
+   * the gate first (fix round 1: before the stored colour is read, so a stranger learns nothing about a foreign
+   * claim), then the Unassigned-yellow answer, then the SP.
    */
   async updateClaim(caller: Caller, body: ClaimUpdateFields): Promise<unknown> {
+    if (!isObjectId(body?.nICid)) throw new DomainError('invalid', ISSUES_CHANGE_TEXT.claimRequired);
+    await this.assertCanChange(caller, 'claim', [body.nICid.toLowerCase()], ISSUES_CHANGE_TEXT.claimRefused);
     if (await this.yellowChangeRefused(CLAIM_STORED_COLOR_SQL, body.nICid, body.cColor, body.cCategory)) {
       return issuesFailure(RESERVED_UNASSIGNED_COLOR_MESSAGE, 'reserved colour');
     }
-    if (!isObjectId(body?.nICid)) throw new DomainError('invalid', ISSUES_CHANGE_TEXT.claimRequired);
-    await this.assertCanChange(caller, 'claim', [body.nICid.toLowerCase()], ISSUES_CHANGE_TEXT.claimRefused);
     const outcome = await this.sp.call(ISSUES_SP.updateClaim, withActor(caller, body), 'realtime');
     return outcome.ok === false ? issuesFailure(ISSUES_FAILED.updateClaim, outcome.error) : outcome.cursors[0]?.[0];
   }
