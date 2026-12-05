@@ -8,8 +8,9 @@ const ENDED = { message: 'Your access to this case has ended.', cCode: 'case_acc
 
 function dbWith(isAdmin: boolean, allowed = true) {
     return { rowQuery: jest.fn(async (sql: string, _p?: unknown[]) => {
+        // The membership statement also carries "bAdmin" and "nCaseid" (for the ED step), so match it first.
+        if (/bAllowed/.test(sql)) return { success: true, data: [{ bAllowed: allowed, bAdmin: false, nCaseid: CASE }] };
         if (/bAdmin/.test(sql)) return { success: true, data: [{ bAdmin: isAdmin }] };
-        if (/bAllowed/.test(sql)) return { success: true, data: [{ bAllowed: allowed }] };
         return { success: true, data: [{ nCaseid: CASE }] };
     }) };
 }

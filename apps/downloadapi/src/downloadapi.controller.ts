@@ -7,6 +7,7 @@ import { DbService } from '@app/global/db/pg/db.service';
 import { assertCaseAccess } from 'apps/download/src/auth/download-access';
 import { assertJobAccess } from './auth/job-access';
 import { CallerIsAdmin, CaseAccessGateService } from '@app/global/case-access';
+import { assertExportAllowed } from '@app/global/utility/module-permission/module-permission';
 
 // JwtMiddleware (downloadapi.module.ts) puts the caller's id in nMasterid. A package is built from
 // the case and section the caller names, and get/url mints a URL for any nDPid, so those routes also
@@ -26,7 +27,7 @@ export class DownloadapiController {
 
   @Post('startdownload')
   async startDownload(@Body() body: downloadReq): Promise<{ msg: number, value: string, error?: any }> {
-    await assertCaseAccess(this.db, body.nMasterid, body.nCaseid, body.nSectionid);
+    const edScope = await assertCaseAccess(this.db, body.nMasterid, body.nCaseid, body.nSectionid);
     // Hyperlink packages run the PDF link-rewrite stage (python GoToR burn via
     // the s3-file-processing queue) BEFORE the shared archive pipeline; plain
     // packages go straight to the archive queue. Same job row, same progress
@@ -36,6 +37,8 @@ export class DownloadapiController {
     // a hyperlink job takes the plain archive path (still bundles the source +
     // linked docs + Master Index, just no burned-in links) instead of hanging
     // on a missing python binary. Lets local/un-provisioned envs work.
+    // Export / Download (ED) last: after membership and the access limit.
+    await assertExportAllowed(this.db, body.nMasterid, edScope);
     return body?.isHyperlink && this.s3FileService.isRewriteConfigured()
       ? await this.s3FileService.insertDownloadJob(body)
       : await this.downloadapiService.insertDownloadJob(body);
@@ -47,7 +50,9 @@ export class DownloadapiController {
   // 2026-07-02 and 2026-07-09 SPs), the queue and Spaces steps after them did not look at that answer.
   @Post('startjob')
   async startDownloadJob(@Body() body: downloadJobReq, @CallerIsAdmin() isAdmin?: boolean): Promise<{ msg: number, value: string, error?: any }> {
-    await assertJobAccess(this.db, body.nMasterid, body.jobId, { gate: this.gate, isAdmin });
+    const edScope = await assertJobAccess(this.db, body.nMasterid, body.jobId, { gate: this.gate, isAdmin });
+    // Export / Download (ED) last: after membership and the access limit.
+    await assertExportAllowed(this.db, body.nMasterid, edScope);
     return await this.downloadapiService.startDownloadJob(body);
   }
 
@@ -59,7 +64,9 @@ export class DownloadapiController {
 
   @Post('retryjob')
   async retryJob(@Body() body: retryJobReq, @CallerIsAdmin() isAdmin?: boolean): Promise<{ msg: number, value?: string, error?: any }> {
-    await assertJobAccess(this.db, body.nMasterid, body.nDPid, { gate: this.gate, isAdmin });
+    const edScope = await assertJobAccess(this.db, body.nMasterid, body.nDPid, { gate: this.gate, isAdmin });
+    // Export / Download (ED) last: after membership and the access limit.
+    await assertExportAllowed(this.db, body.nMasterid, edScope);
     return await this.downloadapiService.retryFailedJob(body);
   }
 
@@ -76,14 +83,18 @@ export class DownloadapiController {
 
   @Get('get/url')
   async getUrl(@Query() query: getUrlReq, @CallerIsAdmin() isAdmin?: boolean): Promise<{ cUrl: string }> {
-    await assertJobAccess(this.db, query.nMasterid, query.nDPid, { gate: this.gate, isAdmin });
+    const edScope = await assertJobAccess(this.db, query.nMasterid, query.nDPid, { gate: this.gate, isAdmin });
+    // Export / Download (ED) last: after membership and the access limit.
+    await assertExportAllowed(this.db, query.nMasterid, edScope);
     return await this.downloadapiService.getDownloadUrl(query);
   }
 
 
   @Post('startdownloadhyperlink')
   async starthyperlinkDownload(@Body() body: downloadReq): Promise<{ msg: number, value: string, error?: any }> {
-    await assertCaseAccess(this.db, body.nMasterid, body.nCaseid, body.nSectionid);
+    const edScope = await assertCaseAccess(this.db, body.nMasterid, body.nCaseid, body.nSectionid);
+    // Export / Download (ED) last: after membership and the access limit.
+    await assertExportAllowed(this.db, body.nMasterid, edScope);
     return await this.s3FileService.insertDownloadJob(body);
   }
 
