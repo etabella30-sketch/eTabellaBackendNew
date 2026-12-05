@@ -11,7 +11,7 @@ import { LogService } from '@app/global/utility/log/log.service';
 import { CloudPlatformModule, LegacyEnvelope } from '@app/platform-cloud';
 import { FACTSHEET_LEGACY_SHAPES } from '@app/rt-features/factsheet';
 import { EVENT_DELIVERY } from '@app/api-kernel';
-import { DOCLINK_DELETE_ACCESS_SQL } from '@app/permissions';
+import { CASE_OBJECTS_ACCESS_SQL, DOCLINK_DELETE_ACCESS_SQL } from '@app/permissions';
 import { QFACT_DELETE_FORBIDDEN } from '@app/permissions';
 import { FeedDataService } from '../../services/feed-data/feed-data.service';
 import { TranscriptModule } from './transcript.module';
@@ -21,6 +21,7 @@ const OWNER = '11111111-1111-4111-8111-111111111111';
 const OTHER = '22222222-2222-4222-8222-222222222222';
 const FACT = '33333333-3333-4333-8333-333333333333';
 const DOC = '44444444-4444-4444-8444-444444444444';
+const CASE = '55555555-5555-4555-8555-555555555555';
 
 @Module({ imports: [CloudPlatformModule.forRoot({ envelope: new LegacyEnvelope({ legacyShape: FACTSHEET_LEGACY_SHAPES }) }), TranscriptModule] })
 class ProductionTranscriptHarness {}
@@ -51,10 +52,14 @@ describe('production TranscriptModule Factsheet wiring', () => {
       if (name === 'factsheet_delete') return guardedDb.executeRef(name, params, 'realtime');
       throw new Error(`Unexpected stored procedure: ${name}`);
     }),
-    rowQuery: jest.fn(async (sql: string, params: unknown[]) => ({
-      success: true,
-      data: sql === DOCLINK_DELETE_ACCESS_SQL ? [{ bAllowed: params[1] === OWNER }] : [],
-    })),
+    rowQuery: jest.fn(async (sql: string, params: unknown[]) => {
+      // Task 26 (C1 reads): factsheet/* reads ask the FACT's case team first (CaseTeamFactsheetService). OWNER is an
+      // active member of the FACT's case; OTHER is on no team and owns nothing (no own-work row).
+      if (sql === CASE_OBJECTS_ACCESS_SQL.fact) {
+        return { success: true, data: (params[1] as string[]).map((nRefid) => ({ nRefid, nCaseid: CASE, bAdmin: false, bMember: params[0] === OWNER, bEnded: false })) };
+      }
+      return { success: true, data: sql === DOCLINK_DELETE_ACCESS_SQL ? [{ bAllowed: params[1] === OWNER }] : [] };
+    }),
   };
   const config = { get: (key: string) => key === 'JWT_SECRET' ? SECRET : undefined };
   const redis = { getValue: jest.fn(async () => JSON.stringify({ id: 'browser-1', a: false })) };
@@ -91,7 +96,8 @@ describe('production TranscriptModule Factsheet wiring', () => {
     const res = await request(app.getHttpServer()).get(`/factsheet/detail?nFSid=${FACT}`).set('Cookie', `access_token=${token(OTHER)}`);
     expect(res.status).toBe(200);
     expect(JSON.stringify(res.body)).not.toContain('private test note');
-    expect(db.executeRef.mock.calls.map(([name]) => name)).toEqual(['fact_permissions']);
+    // Task 26 (C1 reads): the case team refuses OTHER before the shared fact view rule runs, so no SP at all.
+    expect(db.executeRef.mock.calls.map(([name]) => name)).toEqual([]);
   });
 
   it('routes DocLink deletes through the owner gate in the production module', async () => {

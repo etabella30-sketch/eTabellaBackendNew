@@ -209,10 +209,29 @@ export class FactService {
     }
   }
 
+  /**
+   * Task 26 (C1 reads, audit §3.2): the read rule of the single-FACT list reads (factcontact, factshared, facttask).
+   * The fact view rule (callerCanViewFact; its 500 / 404 still throw), then Task 20 fix round 3 B2's rule
+   * (assertCanReadFactAsTeam: platform admin, ACTIVE member of the FACT's case, or the FACT's owner assigned to a
+   * session of that case) and the access limit of that case. false for either refusal (the route answers its empty
+   * body, no SP); a failed look-up is a 500 with fixed text; the limit's 403 / 503 pass.
+   */
+  private async callerCanReadFactAsTeam(query: factDetailSingle): Promise<boolean> {
+    if (!(await callerCanViewFact(this.db, query.nMasterid, query.nFSid))) return false;
+    try {
+      await assertCanReadFactAsTeam(this.gate, this.db, query.nMasterid, query.nFSid, FACT_NOT_VIEWABLE);
+      return true;
+    } catch (error) {
+      if (isCaseObjectRefusal(error, FACT_NOT_VIEWABLE)) return false;
+      if (error instanceof InternalServerErrorException) throw new InternalServerErrorException(CASE_OBJECT_CHECK_FAILED);
+      throw error;
+    }
+  }
+
   async getFactcontact(query: factDetailSingle): Promise<any> {
     // List read: a caller who may not view the fact gets the SP's empty result, not a 403
     // (see callerCanViewFact: the legacy app redirects 403s to its dashboard).
-    if (!(await callerCanViewFact(this.db, query.nMasterid, query.nFSid))) return [];
+    if (!(await this.callerCanReadFactAsTeam(query))) return [];
     try {
       const res = await this.db.executeRef(
         'fact_get_contact',
@@ -232,7 +251,7 @@ export class FactService {
   async getFactshared(query: factDetailSingle): Promise<any> {
     // List read, as getFactcontact. The legacy task table reads this for a task's fact, which the
     // assignee may not be allowed to view.
-    if (!(await callerCanViewFact(this.db, query.nMasterid, query.nFSid))) return [];
+    if (!(await this.callerCanReadFactAsTeam(query))) return [];
     try {
       // const permissions = await this.factFga.getFactUserPermissions(
       //   query.nFSid,
@@ -600,7 +619,7 @@ export class FactService {
 
   async getFacttask(query: factDetailSingle): Promise<any> {
     // List read, as getFactcontact. Empty result = the three empty cursors of et_fact_get_task.
-    if (!(await callerCanViewFact(this.db, query.nMasterid, query.nFSid))) return [[], [], []];
+    if (!(await this.callerCanReadFactAsTeam(query))) return [[], [], []];
     try {
       query['ref'] = 3;
       const res = await this.db.executeRef('fact_get_task', query);

@@ -3,6 +3,7 @@ import { BuiltInstance, buildInRootModule, stubToken } from '@app/global/testing
 import { TranscriptModule } from './modules/transcript/transcript.module';
 import { RealtimeServerModule } from './realtime-server.module';
 import { CaseTeamDocLinkService } from './services/doclink/case-team-doclink.service';
+import { CaseTeamFactsheetService } from './services/factsheet/case-team-factsheet.service';
 import { FactService } from './services/fact/fact.service';
 
 /*
@@ -18,7 +19,7 @@ import { FactService } from './services/fact/fact.service';
 describe('RealtimeServerModule DI graph: the B2 team-read services receive CaseAccessGateService (Task 20 fix round 3b, M3)', () => {
   let built: Map<Function, BuiltInstance<any>[]>;
   beforeAll(async () => {
-    built = await buildInRootModule(RealtimeServerModule, [CaseAccessGateService, FactService, CaseTeamDocLinkService]);
+    built = await buildInRootModule(RealtimeServerModule, [CaseAccessGateService, FactService, CaseTeamDocLinkService, CaseTeamFactsheetService]);
   }, 120_000);
 
   const theGate = () => {
@@ -50,6 +51,16 @@ describe('RealtimeServerModule DI graph: the B2 team-read services receive CaseA
     expect(instance).toBeInstanceOf(CaseTeamDocLinkService);
     expect(instance.gate).toBeDefined();
     expect(instance.gate).toBe(theGate());
+  });
+
+  // Task 26 (C1 reads): factsheet/* reads go through CaseTeamFactsheetService (TranscriptModule's FACTSHEET_OPS).
+  it('CaseTeamFactsheetService (FACTSHEET_OPS of TranscriptModule, in FactsheetRealtimeHttpModule) receives that gate', () => {
+    const sheets = built.get(CaseTeamFactsheetService)!;
+    expect(sheets.map((d) => d.module)).toEqual(['FactsheetRealtimeHttpModule']);
+    const [{ instance }] = sheets;
+    expect(instance).toBeInstanceOf(CaseTeamFactsheetService);
+    expect(stubToken((instance as any).gate)).toBeUndefined();
+    expect((instance as any).gate).toBe(theGate());
   });
 
   // (CaseTeamDocLinkService is left out of the control: without the app's global kernel ports TranscriptModule alone

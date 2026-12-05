@@ -96,6 +96,13 @@ const COREAPI_FACT_TEAM_READ: [string, ...string[]] = [
  * the last test below; behaviour in case-object-team-read.spec.ts).
  */
 const CASE_OBJECT_TEAM_READ = 'libs/global/src/case-access/case-object-team-read.ts';
+const REALTIME_FACT_SERVICE = 'apps/realtime-server/src/services/fact/fact.service.ts';
+const REALTIME_FACT_TEAM_LIST: [string, ...string[]] = [
+  'if (!(await this.callerCanReadFactAsTeam(query))) return',
+  'await assertCanReadFactAsTeam(this.gate, this.db, query.nMasterid, query.nFSid, FACT_NOT_VIEWABLE);',
+];
+const REALTIME_CASE_TEAM_FACTSHEET = 'apps/realtime-server/src/services/factsheet/case-team-factsheet.service.ts';
+const REALTIME_FACTSHEET_TEAM = 'await assertCanReadFactAsTeam(this.gate, this.db(), caller?.userId, query?.nFSid, FACT_NOT_VIEWABLE);';
 const REALTIME_CASE_TEAM_DOCLINK = 'apps/realtime-server/src/services/doclink/case-team-doclink.service.ts';
 const REALTIME_DOCLINK_TEAM_READ = 'return await teamReadableDocLinkIds(this.gate, this.db(), caller?.userId, ids);';
 const CASE_OBJECT_TEAM_READ_LIMITS = [
@@ -218,6 +225,22 @@ const EXPLICIT_CHECKS: Record<string, Record<string, [string, string, ...string[
       'apps/realtime-server/src/services/fact/fact.service.ts',
       'await assertCanReadFactAsTeam(this.gate, this.db, query.nMasterid, query.nFSid, FACT_NOT_VIEWABLE);',
     ],
+    // Task 26 (C1 reads): the single-FACT list reads run the fact view rule, then the case team and the access limit
+    // (callerCanReadFactAsTeam), before the SP. Already `resolved` by the interceptor (nFSid); pinned so the rule stays.
+    'GET /fact/factcontact': [REALTIME_FACT_SERVICE, ...REALTIME_FACT_TEAM_LIST],
+    'GET /fact/factshared': [REALTIME_FACT_SERVICE, ...REALTIME_FACT_TEAM_LIST],
+    'GET /fact/facttask': [REALTIME_FACT_SERVICE, ...REALTIME_FACT_TEAM_LIST],
+    // Task 26 (C1 reads): TranscriptModule binds CaseTeamFactsheetService to the factsheet routes (the box's edge-token
+    // relays included); every read runs the case team and the access limit before the shared service. Already
+    // `resolved` by the interceptor (nFSid); pinned so the rule stays.
+    'GET /factsheet/detail': [REALTIME_CASE_TEAM_FACTSHEET, 'return this.afterTeam(caller, query, () => ({ ...FACTSHEET_NOT_VIEWABLE }), () => super.detail(caller, query));', REALTIME_FACTSHEET_TEAM],
+    'GET /factsheet/permissions': [REALTIME_CASE_TEAM_FACTSHEET, 'return this.afterTeam(caller, query, () => ({ ...FACTSHEET_NOT_VIEWABLE }), () => super.permissions(caller, query));', REALTIME_FACTSHEET_TEAM],
+    'GET /factsheet/shared': [REALTIME_CASE_TEAM_FACTSHEET, 'return this.afterTeam(caller, query, () => [], () => super.shared(caller, query));', REALTIME_FACTSHEET_TEAM],
+    'GET /factsheet/issues': [REALTIME_CASE_TEAM_FACTSHEET, 'return this.afterTeam(caller, query, () => [], () => super.issues(caller, query));', REALTIME_FACTSHEET_TEAM],
+    'GET /factsheet/contacts': [REALTIME_CASE_TEAM_FACTSHEET, 'return this.afterTeam(caller, query, () => [], () => super.contacts(caller, query));', REALTIME_FACTSHEET_TEAM],
+    'GET /factsheet/tasks': [REALTIME_CASE_TEAM_FACTSHEET, 'return this.afterTeam(caller, query, () => [[], [], []], () => super.tasks(caller, query));', REALTIME_FACTSHEET_TEAM],
+    'GET /factsheet/links': [REALTIME_CASE_TEAM_FACTSHEET, 'return this.afterTeam(caller, query, () => [], () => super.links(caller, query));', REALTIME_FACTSHEET_TEAM],
+    'GET /factsheet/factannotation': [REALTIME_CASE_TEAM_FACTSHEET, 'return this.afterTeam(caller, query, () => [], () => super.annotation(caller, query));', REALTIME_FACTSHEET_TEAM],
     // Task 20 fix round 3 (B2): TranscriptModule binds CaseTeamDocLinkService to the shared DocLink routes; both reads
     // keep only the DocLinks the caller may read as a platform admin, an active member of the DocLink's case or its
     // session-assigned owner, and run the limit of those cases (teamReadableDocLinkIds). Before: uncovered (jDocids /
