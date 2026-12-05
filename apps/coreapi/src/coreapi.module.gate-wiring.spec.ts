@@ -3,6 +3,7 @@ import { BuiltInstance, buildInRootModule, stubToken } from '@app/global/testing
 import { CoreapiModule } from './coreapi.module';
 import { CaseTeamDocLinkService } from './services/doclink/case-team-doclink.service';
 import { FactService } from './services/fact/fact.service';
+import { DraftRecoveryService } from './services/draft-recovery/draft-recovery.service';
 
 /*
  * Task 20 fix round 3b (review M3): coreapi FactService (fact/factlinks, factcontact, factshared, facttask) takes
@@ -17,7 +18,7 @@ import { FactService } from './services/fact/fact.service';
 describe('CoreapiModule DI graph: the team-read services receive CaseAccessGateService (Task 20 fix round 3b, M3)', () => {
   let built: Map<Function, BuiltInstance<any>[]>;
   beforeAll(async () => {
-    built = await buildInRootModule(CoreapiModule, [CaseAccessGateService, FactService, CaseTeamDocLinkService]);
+    built = await buildInRootModule(CoreapiModule, [CaseAccessGateService, FactService, CaseTeamDocLinkService, DraftRecoveryService]);
   }, 120_000);
 
   const theGate = () => {
@@ -48,5 +49,14 @@ describe('CoreapiModule DI graph: the team-read services receive CaseAccessGateS
     const [{ instance }] = docLinks;
     expect(instance).toBeInstanceOf(CaseTeamDocLinkService);
     expect(instance.gate).toBe(theGate());
+  });
+
+  // Task 26 (class A): DraftRecoveryService (POST / GET draft-recovery/keys) runs the access limit with an @Optional() gate.
+  it('DraftRecoveryService receives that gate (Task 26)', () => {
+    const drafts = built.get(DraftRecoveryService)!;
+    expect(drafts).toHaveLength(1);
+    expect(drafts[0].instance).toBeInstanceOf(DraftRecoveryService);
+    expect(stubToken(drafts[0].instance.gate)).toBeUndefined();
+    expect(drafts[0].instance.gate).toBe(theGate());
   });
 });

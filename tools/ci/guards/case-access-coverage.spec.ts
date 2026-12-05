@@ -81,6 +81,7 @@ const LIMIT_HELPERS = [
  */
 const CHUNKS_SERVICE = 'apps/upload/src/services/chunks-upload/chunks-upload.service.ts';
 const CASEACTIVITY_SERVICE = 'apps/coreapi/src/services/caseactivity/caseactivity.service.ts';
+const DRAFT_RECOVERY_SERVICE = 'apps/coreapi/src/services/draft-recovery/draft-recovery.service.ts';
 const COREAPI_FACT_SERVICE = 'apps/coreapi/src/services/fact/fact.service.ts';
 const COREAPI_FACT_TEAM_READ: [string, ...string[]] = [
   'await assertCanReadFactAsTeam(this.gate, this.db, query.nMasterid, query.nFSid, FACT_TEAM_REFUSED);',
@@ -116,6 +117,13 @@ const EXPLICIT_CHECKS: Record<string, Record<string, [string, string, ...string[
   // runs the helper itself.
   coreapi: {
     'GET /caseactivity/download': [CASEACTIVITY_SERVICE, 'assertCaseAccessLimit(this.gate'],
+    // Task 26 (class A, audit §4): ATTENTION_ACCESS already requires an active member or a platform admin; the service
+    // then runs the access limit of the case. The attention routes read nCaseid from a Record query (no DTO, so the
+    // static scan sees no key); draft-recovery carries the case as `caseId` in the body / the stored key.
+    'GET /caseactivity/attention-summary': [CASEACTIVITY_SERVICE, 'await assertCaseAccessLimit(this.gate, this.db, query.nMasterid, [{ nCaseid: query.nCaseid }]);'],
+    'GET /caseactivity/attention-documents': [CASEACTIVITY_SERVICE, 'await assertCaseAccessLimit(this.gate, this.db, query.nMasterid, [{ nCaseid: query.nCaseid }]);'],
+    'POST /draft-recovery/keys': [DRAFT_RECOVERY_SERVICE, 'await this.assertWithinLimit(userId, source);', 'return assertCaseAccessLimit(this.gate, this.db, userId, [{ nCaseid: source.caseId }]);'],
+    'GET /draft-recovery/keys/:draftId': [DRAFT_RECOVERY_SERVICE, 'await this.assertWithinLimit(userId, p);', 'return assertCaseAccessLimit(this.gate, this.db, userId, [{ nCaseid: source.caseId }]);'],
     // Same: the case is inside cPath (a storage key); the handler runs the download app's helper itself. In download
     // and export the same CommonModule handler is credited by LIMIT_HELPERS (HELPER_APPS).
     'GET /email/getemailparse': ['apps/coreapi/src/controllers/email/email/email.controller.ts', 'assertKeyWithinLimit(this.gate'],

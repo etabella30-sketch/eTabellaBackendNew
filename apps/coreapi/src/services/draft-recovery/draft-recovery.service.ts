@@ -1,10 +1,11 @@
-import { BadRequestException, ForbiddenException, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'crypto';
 import { DbService } from '@app/global/db/pg/db.service';
 import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
 import { draftRecoveryRecordKey } from '@app/global/db/redis-db/draft-recovery-keys';
 import { ATTENTION_ACCESS, ATTENTION_RECOVERY_DOCUMENT_ACCESS } from '../caseactivity/attention-documents.query';
+import { assertCaseAccessLimit, CaseAccessGateService } from '@app/global/case-access';
 
 type SourceKind = 'pdf' | 'transcript';
 export interface DraftSource { caseId: string; sourceKind: SourceKind; sourceId: string; }
@@ -25,7 +26,11 @@ export const TRANSCRIPT_RECOVERY_ACCESS = `SELECT EXISTS (
  */
 @Injectable()
 export class DraftRecoveryService {
-  constructor(private readonly db: DbService, private readonly redis: RedisDbService, private readonly config: ConfigService) {}
+  // gate: Nest injects it (CaseAccessGateService, the global CaseAccessModule of CoreapiModule). @Optional() lets a spec
+  // that builds the service by hand leave it out: the access limit then cannot pass while CASE_ACCESS_ENFORCE is on
+  // (fails closed, 503), as coreapi FactService.
+  constructor(private readonly db: DbService, private readonly redis: RedisDbService, private readonly config: ConfigService,
+    @Optional() private readonly gate?: CaseAccessGateService) {}
 
   private masterKey(): Buffer {
     const encoded = this.config.get<string>('DRAFT_RECOVERY_MASTER_KEY');
@@ -50,6 +55,15 @@ export class DraftRecoveryService {
       const doc = await this.db.rowQuery(sql, [source.caseId, userId, source.sourceId]);
       return !!(doc?.success && doc.data?.[0]?.allowed === true);
     } catch { return false; }
+  }
+
+  /**
+   * Task 26 (class A, audit §4): after the member / source test, the access limit of the source's case
+   * (assertCaseAccessLimit): an ended member gets the interceptor's 403 case_access_ended while CASE_ACCESS_ENFORCE is
+   * on (the case is in the body / the stored key as `caseId`, which the interceptor does not read); a failed check 503.
+   */
+  private assertWithinLimit(userId: string, source: DraftSource): Promise<void> {
+    return assertCaseAccessLimit(this.gate, this.db, userId, [{ nCaseid: source.caseId }]);
   }
 
   private wrap(master: Buffer, userId: string, draftId: string, payload: WrappedPayload): string {
@@ -81,6 +95,7 @@ export class DraftRecoveryService {
     const master = this.masterKey();
     const epoch = await this.redis.getDraftRecoveryEpoch(userId);
     if (!(await this.allowed(userId, source))) throw new ForbiddenException('Draft recovery unavailable for this source');
+    await this.assertWithinLimit(userId, source);
     const draftId = randomUUID();
     const key = randomBytes(32).toString('base64');
     const expiresAt = Date.now() + TTL_SECONDS * 1000;
@@ -98,6 +113,7 @@ export class DraftRecoveryService {
     if (typeof envelope !== 'string') throw new ForbiddenException('Draft recovery unavailable');
     const p = this.unwrap(master, userId, draftId, envelope);
     if (!(await this.allowed(userId, p))) throw new ForbiddenException('Draft recovery unavailable');
+    await this.assertWithinLimit(userId, p);
     if (await this.redis.getDraftRecoveryIfEpoch(userId, browserId, tokenHash, draftId, p.epoch) !== envelope) throw new ForbiddenException('Draft recovery unavailable');
     return { draftId, key: p.key, expiresAt: p.expiresAt, caseId: p.caseId, sourceKind: p.sourceKind, sourceId: p.sourceId };
   }

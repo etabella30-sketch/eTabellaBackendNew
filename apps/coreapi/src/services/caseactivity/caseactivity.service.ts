@@ -28,6 +28,9 @@ export class CaseactivityService {
         const result = await this.db.rowQuery(ATTENTION_ACCESS, [query.nCaseid, query.nMasterid]);
         if (!result.success) throw new InternalServerErrorException('Unable to load updates');
         if (!result.data?.[0]?.allowed) throw new ForbiddenException('Case access required');
+        // Task 26 (class A, audit §4): then the access limit of the case (an ended member: 403 case_access_ended while
+        // CASE_ACCESS_ENFORCE is on; a failed check 503), as the interceptor does for nCaseid; ATTENTION_ACCESS unchanged.
+        await assertCaseAccessLimit(this.gate, this.db, query.nMasterid, [{ nCaseid: query.nCaseid }]);
     }
 
     async attentionSummary(query: Record<string, string>): Promise<any> {
