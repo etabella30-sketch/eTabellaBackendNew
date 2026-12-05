@@ -2,10 +2,11 @@ import { DbService } from '@app/global/db/pg/db.service';
 import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
 // import { OpenFgaService } from '@app/global/open-fga/open-fga.service';
 import { PasswordHashService } from '@app/global/utility/cryptography/password-hash.service';
-import { ForbiddenException, Injectable, Logger } from '@nestjs/common';
+import { ForbiddenException, Injectable, Logger, Optional } from '@nestjs/common';
 import { isCaseAdmin } from '@app/global/middleware/case.admin.middleware';
 import { Request } from 'express';
-import { CaseAccessGateService } from '@app/global/case-access';
+import { CaseAccessGateService, announceCaseAccessChanged } from '@app/global/case-access';
+import { KafkaGlobalService } from '@app/global/utility/kafka/kafka.shared.service';
 import { AccessLimitListReq, AccessLimitSetReq, HighlightPrefsQuery, HighlightPrefsReq, HighlightPrefsRes, UiModeQuery } from '../../../interfaces/team-setup.interface';
 import { caseUserRow, sameId } from '../team-access';
 import { isDeadlock, rolesBusy } from '../../permission/roles-busy';
@@ -18,7 +19,9 @@ export type UserBuilderAccess = 'admin' | 'self' | 'case-admin' | null;
 export class TeamSetupService {
 
   private readonly logger = new Logger(TeamSetupService.name);
-    constructor(private db: DbService, private passHash: PasswordHashService, public rds: RedisDbService, private gate: CaseAccessGateService
+    /** kafka (Task 24): CASE-ACCESS-CHANGED after a write that can end someone's access, so open live rooms are re-checked. */
+    constructor(private db: DbService, private passHash: PasswordHashService, public rds: RedisDbService, private gate: CaseAccessGateService,
+        @Optional() private readonly kafka?: KafkaGlobalService
         // , private openFgaService: OpenFgaService
     ) { }
 
@@ -37,6 +40,8 @@ export class TeamSetupService {
         body.permission = 'D';
         let res = await this.db.executeRef('teambuilder', body);
         if (res.success) {
+            // the request names no case: every case, everyone
+            void announceCaseAccessChanged(this.kafka, null, []);
             return res.data[0][0];
         } else {
             return { msg: -1, value: 'Deletion failed', error: res.error }
@@ -72,6 +77,7 @@ export class TeamSetupService {
                     if (!team?.success && isDeadlock(team?.error)) {
                         return rolesBusy();
                     }
+                    if (team?.success) void announceCaseAccessChanged(this.kafka, body.nCaseid ?? null, [teamObj.nUserid]);
                 }
                 return res.data[0][0];
             } else {
@@ -134,6 +140,7 @@ export class TeamSetupService {
         const nRoleid = body.nRoleid || target?.nRoleid || undefined;
         const res = await this.db.executeRef('user_team_management', { nUserid, nTeamid, nRoleid, nCaseid, nMasterid });
         if (res.success) {
+            void announceCaseAccessChanged(this.kafka, nCaseid, [nUserid]);
             return { ...res.data[0][0], nUserid, nTeamid };
         }
         if (isDeadlock(res.error)) {
@@ -154,6 +161,7 @@ export class TeamSetupService {
                     console.error('Background task failed', error);
                 });*/
                 this.createCaseTuples(body);
+                void announceCaseAccessChanged(this.kafka, body.nCaseid, []);
                 return res.data[0][0];
             } else {
                 return { msg: -1, value: 'Update failed', error: res.error }
@@ -206,7 +214,10 @@ export class TeamSetupService {
         const res = await this.db.executeRef('case_accesslimit_set', body);
         const row = res.success ? res.data?.[0]?.[0] : undefined;
         if (!row) return { msg: -1, value: 'Could not save the access limit' };
-        if (Number(row.msg) === 1) this.gate.forget(body.nUserid, body.nCaseid);
+        if (Number(row.msg) === 1) {
+            this.gate.forget(body.nUserid, body.nCaseid);
+            void announceCaseAccessChanged(this.kafka, body.nCaseid, [body.nUserid]);
+        }
         return row;
     }
 
@@ -217,6 +228,7 @@ export class TeamSetupService {
         body.permission = 'D';
         let res = await this.db.executeRef('userbuilder', body);
         if (res.success) {
+            void announceCaseAccessChanged(this.kafka, null, [body.nUserid]);
             // call another service for 
             try {
                 this.rds.deleteValue(`user/${body.nUserid}`);

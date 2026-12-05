@@ -1,6 +1,8 @@
 import { DbService } from '@app/global/db/pg/db.service';
 import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
+import { KafkaGlobalService } from '@app/global/utility/kafka/kafka.shared.service';
+import { announceCaseAccessChanged } from '@app/global/case-access';
 import { isDeadlock, isRolesBusy, rolesBusy } from '../roles-busy';
 import { enforcementListReq, enforcementRow, enforcementSetReq, enforcementSetRes, globalRoleApplyCheckedReq, globalRoleApplyReq, globalRoleApplyRes, globalRoleBuilderReq, globalRoleBuilderRes, globalRoleListReq, globalRoleRefusal, globalRoleRow, globalRoleTemplateReq, globalRoleTemplateRes, globalUserRoleSetReq, globalUserRoleSetRes, globalUserRolesReq, globalUserRolesRes, roleBuilderReq, roleBuilderRes, roleModuleReq, roleModuleRes, roleModuleResetReq, roleModuleUpdateReq, roleModuleUpdateRes, rolePermissionReq, roleStatusReq, roleStatusRes, userModuleReq, userPermissionListReq, userPermissionReq, userQuotaReq, userQuotaRes, userStatusReq, userStatusRes } from 'apps/coreapi/src/interfaces/permissions.interface';
 
@@ -20,7 +22,8 @@ const versionAsText = (row: globalRoleApplyRes): globalRoleApplyRes =>
 @Injectable()
 export class PermissionService {
 
-    constructor(private db: DbService, public rds: RedisDbService) {
+    /** kafka (Task 24): CASE-ACCESS-CHANGED after a status change, so open live rooms are re-checked at once. */
+    constructor(private db: DbService, public rds: RedisDbService, @Optional() private readonly kafka?: KafkaGlobalService) {
 
     }
 
@@ -38,6 +41,7 @@ export class PermissionService {
     async updateStatus(body: roleStatusReq): Promise<roleStatusRes> {
         let res = await this.db.executeRef('pm_role_statusmanage', body);
         if (res.success) {
+            void announceCaseAccessChanged(this.kafka, body.nCaseid, []);
             try {
                 // if (body.cStatus != 'A' && res.data[0][0]["users"] && res.data[0][0]["users"].length) {
                 //     const keys = res.data[0][0]["users"].map(id => `user/${id}`);
@@ -104,6 +108,7 @@ export class PermissionService {
     async updateUserStatus(body: userStatusReq): Promise<userStatusRes> {
         let res = await this.db.executeRef('pm_user_statusmanage', body);
         if (res.success) {
+            void announceCaseAccessChanged(this.kafka, body.nCaseid, [body.nUserid]);
             try {
                 // if (body.cStatus != 'A') {
                 //     this.rds.deleteValue(`user/${body.nUserid}`);
