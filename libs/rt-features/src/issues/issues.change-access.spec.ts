@@ -245,19 +245,18 @@ describe('IssuesService: an issue or claim is deleted / changed only by a member
       await expect(svc.update(CALLER, issue(ISSUE, { nUserid: STRANGER, nMasterid: STRANGER }))).resolves.toEqual([{ msg: 1, value: 'Done', nIid: ISSUE }]);
       await svc.update(as(BOTH), issue(ISSUE_2, { nCaseid: CASE.toUpperCase(), nICid: CLAIM.toUpperCase() }));
       await svc.update(as(ADMIN, { isPlatformAdmin: true }), issue(ISSUE_B, { nCaseid: CASE_B, nICid: CLAIM_B }));
-      // nCaseid / nICid not sent (the DTO reads 'null' / '0' as absent): nothing to compare, the issue gate still runs.
-      await svc.update(CALLER, issue(ISSUE, { nCaseid: null, nICid: null }));
+      // Task 20 Addendum 14: nCaseid / nICid not sent (the DTO reads 'null' / '0' as absent) would be written as NULL by
+      // the SP; it is now refused 'invalid' before any look-up (issues.create-access.spec.ts), so it is no longer here.
+      expect(await refusal(svc.update(CALLER, issue(ISSUE, { nCaseid: null, nICid: null })))).toEqual(['invalid', 'A case id is required']);
       expect(calls).toEqual([
         { name: ISSUES_SP.issue, schema: undefined, params: SAME_CASE_ARGS(ISSUE, ME) },
         { name: ISSUES_SP.issue, schema: undefined, params: SAME_CASE_ARGS(ISSUE_2, BOTH, { nCaseid: CASE.toUpperCase(), nICid: CLAIM.toUpperCase() }) },
         { name: ISSUES_SP.issue, schema: undefined, params: SAME_CASE_ARGS(ISSUE_B, ADMIN, { nCaseid: CASE_B, nICid: CLAIM_B }) },
-        { name: ISSUES_SP.issue, schema: undefined, params: SAME_CASE_ARGS(ISSUE, ME, { nCaseid: null, nICid: null }) },
       ]);
       expect(lookups).toEqual([
         ['issue', ME, [ISSUE]], ['claim', ME, [CLAIM]],
         ['issue', BOTH, [ISSUE_2]], ['claim', BOTH, [CLAIM]],
         ['issue', ADMIN, [ISSUE_B]], ['claim', ADMIN, [CLAIM_B]],
-        ['issue', ME, [ISSUE]],
       ]);
     });
 

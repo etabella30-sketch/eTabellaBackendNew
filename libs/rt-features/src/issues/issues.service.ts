@@ -83,6 +83,10 @@ export const ISSUES_CHANGE_TEXT = Object.freeze({
   claimRequired: 'A claim id is required',
   claimRefused: 'You are not permitted to change this claim',
   checkFailed: 'Could not check access to this case',
+  // Task 20: the insert branches, and the ids an issue update must name (Addendum 14).
+  caseRequired: 'A case id is required',
+  issueCreateRefused: 'You are not permitted to add an issue to this case',
+  claimCreateRefused: 'You are not permitted to add a claim to this case',
 });
 
 /** Names for creator IDs already exposed by the authorised Claims & Issues cursors. No roster is returned. */
@@ -101,6 +105,16 @@ export const CLAIM_STORED_COLOR_SQL = `SELECT "cColor" FROM public."IssueCategor
 
 export function withActor(caller: Caller, body: object): Record<string, unknown> {
   return { ...body, nUserid: caller.userId, nMasterid: caller.userId };
+}
+
+/**
+ * Task 20: the case and claim an issue insert or update writes (et_realtime_handle_issue_master stores them as sent,
+ * NULL when absent), lower-cased. 'invalid' unless each is a UUID other than the nil one; the case is checked first.
+ */
+function requiredIssuePlace(body: IssueFields | undefined): { nCaseid: string; nICid: string } {
+  if (!isObjectId(body?.nCaseid)) throw new DomainError('invalid', ISSUES_CHANGE_TEXT.caseRequired);
+  if (!isObjectId(body?.nICid)) throw new DomainError('invalid', ISSUES_CHANGE_TEXT.claimRequired);
+  return { nCaseid: body.nCaseid.toLowerCase(), nICid: body.nICid.toLowerCase() };
 }
 
 /** The hosts' failure row. */
@@ -170,17 +184,29 @@ export class IssuesService implements IssuesOperations {
     }));
   }
 
-  insert(caller: Caller, body: IssueFields): Promise<unknown> {
+  /**
+   * Task 20: 'I' inserts an RIssueMaster row under the body's nCaseid and nICid, whatever case they are. Both ids are
+   * required ('invalid' before any look-up); the claim's case is resolved on the server and the Caller must be allowed
+   * on it (assertCanChange: a platform admin or an active member whose access has not ended; an edge caller's case list
+   * on top), and it must be the body's case, admins included (a data rule): 'forbidden' otherwise.
+   */
+  async insert(caller: Caller, body: IssueFields): Promise<unknown> {
+    const { nCaseid, nICid } = requiredIssuePlace(body);
+    const verdict = await this.assertCanChange(caller, 'claim', [nICid], ISSUES_CHANGE_TEXT.issueCreateRefused);
+    if (verdict.cases.length !== 1 || verdict.cases[0] !== nCaseid) throw new DomainError('forbidden', ISSUES_CHANGE_TEXT.issueCreateRefused);
     return this.firstCursor(ISSUES_SP.issue, { ...withActor(caller, body), cPermission: 'I' }, ISSUES_FAILED.issue);
   }
 
   /**
    * 'U' sets the issue's nICid and nCaseid from the body by nIid alone, so (Task 19 fix round 1) it is gated like the
    * deletes, and the issue stays in its case: without that a member of case B could move an issue of case A into B
-   * and then pass the delete gate. The gate runs before the stored colour is read (a stranger learns nothing).
+   * and then pass the delete gate. The gate runs before the stored colour is read (a stranger learns nothing). Task 20
+   * Addendum 14: an absent nCaseid / nICid would be written as NULL (the issue detached from its case or claim; every
+   * stored issue has a claim and every 3.0 caller sends both), so both are required, 'invalid' before any look-up.
    */
   async update(caller: Caller, body: IssueFields): Promise<unknown> {
     if (!isObjectId(body?.nIid)) throw new DomainError('invalid', ISSUES_CHANGE_TEXT.issueRequired);
+    requiredIssuePlace(body);
     const verdict = await this.assertCanChange(caller, 'issue', [body.nIid.toLowerCase()], ISSUES_CHANGE_TEXT.issueChangeRefused);
     await this.assertIssueStaysInCase(caller, verdict.cases[0] ?? null, body);
     if (await this.yellowChangeRefused(ISSUE_STORED_COLOR_SQL, body.nIid, body.cColor, body.cIName)) {
@@ -207,7 +233,16 @@ export class IssuesService implements IssuesOperations {
     return this.firstCursor(ISSUES_SP.remove, { ...withActor(caller, body), cPermission: 'MD' }, ISSUES_FAILED.removeMany, 'realtime');
   }
 
-  insertCategory(caller: Caller, body: IssueCategoryFields): Promise<unknown> {
+  /**
+   * Task 20: 'I' inserts an IssueCategory row under the body's nCaseid, whatever case it is. The id is required
+   * ('invalid' before any look-up); the case must exist and the Caller be allowed on it (assertCanChange, kind 'case'),
+   * admins included for the existence: 'forbidden' otherwise.
+   */
+  async insertCategory(caller: Caller, body: IssueCategoryFields): Promise<unknown> {
+    if (!isObjectId(body?.nCaseid)) throw new DomainError('invalid', ISSUES_CHANGE_TEXT.caseRequired);
+    const nCaseid = body.nCaseid.toLowerCase();
+    const verdict = await this.assertCanChange(caller, 'case', [nCaseid], ISSUES_CHANGE_TEXT.claimCreateRefused);
+    if (verdict.cases.length !== 1 || verdict.cases[0] !== nCaseid) throw new DomainError('forbidden', ISSUES_CHANGE_TEXT.claimCreateRefused);
     return this.firstCursor(ISSUES_SP.category, { ...withActor(caller, body), cICtype: 'I' }, ISSUES_FAILED.category);
   }
 
@@ -243,7 +278,7 @@ export class IssuesService implements IssuesOperations {
    * minimum rule: no guarded write route for issues or claims exists to copy. A missing row, an object with no case,
    * one refused id: 'forbidden' (403). A failed look-up: 'unavailable' (503), logged, never answered with its text.
    */
-  private async assertCanChange(caller: Caller, kind: 'issue' | 'claim', ids: string[], refused: string): Promise<CaseObjectsVerdict> {
+  private async assertCanChange(caller: Caller, kind: 'case' | 'issue' | 'claim', ids: string[], refused: string): Promise<CaseObjectsVerdict> {
     if (!isObjectId(caller?.userId)) throw new DomainError('forbidden', refused);
     const rows = await this.caseObjectRows(caller, kind, ids);
     const verdict = caseObjectsVerdict(rows, ids, { isAdmin: caller.isPlatformAdmin === true, caseScope: caller.caseScope, refuseEnded: true });
@@ -270,7 +305,7 @@ export class IssuesService implements IssuesOperations {
   }
 
   /** CASE_OBJECTS_ACCESS_SQL[kind] for the Caller; a failed look-up is 'unavailable' (logged, never its text). */
-  private async caseObjectRows(caller: Caller, kind: 'issue' | 'claim', ids: string[]): Promise<readonly CaseObjectAccessRow[]> {
+  private async caseObjectRows(caller: Caller, kind: 'case' | 'issue' | 'claim', ids: string[]): Promise<readonly CaseObjectAccessRow[]> {
     try {
       return await this.rows.rows<CaseObjectAccessRow>(CASE_OBJECTS_ACCESS_SQL[kind], [caller.userId, ids]);
     } catch (error) {

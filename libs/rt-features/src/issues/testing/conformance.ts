@@ -61,14 +61,16 @@ export function scriptedExecutor(script: Record<string, SpOutcome<any>>): { sp: 
 }
 
 /**
- * The change gate's look-up (Task 19, CASE_OBJECTS_ACCESS_SQL.issue / .claim) as Postgres answers it for the fixtures:
- * every id asked is an object of CASE, on whose team ME, MATE and OUTSIDER are active members (not admins, not ended).
- * Its refusals are covered by issues.change-access.spec.ts.
+ * The change gate's look-up (Task 19, CASE_OBJECTS_ACCESS_SQL.issue / .claim; Task 20 adds .case for insertCategory)
+ * as Postgres answers it for the fixtures: every issue or claim asked is an object of CASE and every case asked exists,
+ * and ME, MATE and OUTSIDER are active members (not admins, not ended) of each. Its refusals are covered by
+ * issues.change-access.spec.ts and issues.create-access.spec.ts.
  */
 export function caseObjectMemberRows(sql: string, params: readonly unknown[]): Record<string, unknown>[] | null {
-  if (sql !== CASE_OBJECTS_ACCESS_SQL.issue && sql !== CASE_OBJECTS_ACCESS_SQL.claim) return null;
+  const kase = sql === CASE_OBJECTS_ACCESS_SQL.case;
+  if (!kase && sql !== CASE_OBJECTS_ACCESS_SQL.issue && sql !== CASE_OBJECTS_ACCESS_SQL.claim) return null;
   const member = [ME, MATE, OUTSIDER].includes(params[0] as string);
-  return (params[1] as readonly string[]).map((id) => ({ nRefid: id, nCaseid: CASE, bAdmin: false, bMember: member, bEnded: false }));
+  return (params[1] as readonly string[]).map((id) => ({ nRefid: id, nCaseid: kase ? id : CASE, bAdmin: false, bMember: member, bEnded: false }));
 }
 
 /** The team rule's SQL answered with `outsiders`; `fail` makes the lookup throw. The change gate's look-up is answered by caseObjectMemberRows. */
