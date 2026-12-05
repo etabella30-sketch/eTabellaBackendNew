@@ -1,5 +1,6 @@
 import { DbService } from '@app/global/db/pg/db.service';
-import { BadRequestException, ForbiddenException, Injectable, InternalServerErrorException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, HttpException, Injectable, InternalServerErrorException, Optional } from '@nestjs/common';
+import { assertCaseAccessLimit, CaseAccessGateService } from '@app/global/case-access';
 import { resolveInside } from '@app/global/utility/filesystem/safe-path';
 import { caseFileAccess, CaseFileAccess } from '@app/global/utility/filesystem/case-file-access';
 import { UtilityService } from '../../utility/utility.service';
@@ -20,7 +21,11 @@ export class BatchService {
     private readonly logApp: string = 'batchFile';
     constructor(private db: DbService, private readonly utility: UtilityService, private readonly logService: LogService,
         private rds: RedisDbService,
-        @InjectQueue('batchfile-download') private taskQueue: Queue, private config: ConfigService
+        @InjectQueue('batchfile-download') private taskQueue: Queue, private config: ConfigService,
+        // Task 26: CaseAccessModule (global in batchfile and indexapi, imported by BatchModule) provides it. @Optional()
+        // lets a spec that builds the service by hand leave it out: the access limit then fails closed (503) while
+        // CASE_ACCESS_ENFORCE is on.
+        @Optional() private readonly gate?: CaseAccessGateService,
     ) {
 
     }
@@ -83,9 +88,21 @@ export class BatchService {
      * Case gate for the batch files under ASSETS (all of them live in doc/case<uuid>/): the caller
      * must be a member of the case the path names, or a global admin. Throws 403/500, generic text.
      */
+    /**
+     * Task 26 (class A, audit §4): after caseFileAccess (member of the file's case or platform admin), the access limit
+     * of that case: an ended member gets the interceptor's 403 case_access_ended while CASE_ACCESS_ENFORCE is on, a failed
+     * check 503. KEY_CASE_ACCESS_SQL stays as it is (the download app reads its other columns for its own ended logic).
+     */
+    private assertWithinLimit(nMasterid: unknown, nCaseid: string): Promise<void> {
+        return assertCaseAccessLimit(this.gate, this.db, nMasterid, [{ nCaseid }]);
+    }
+
     private async assertCaseFile(nMasterid: unknown, filePath: string): Promise<string> {
         const access: CaseFileAccess = await caseFileAccess(this.db, nMasterid, this.filepath, filePath);
-        if (access.ok === true) return access.nCaseid;
+        if (access.ok === true) {
+            await this.assertWithinLimit(nMasterid, access.nCaseid);
+            return access.nCaseid;
+        }
         this.logService.error(`Refused batch file outside the caller's cases (${access.status}) for user ${nMasterid}`, this.logApp);
         if (access.status === 500) throw new InternalServerErrorException('Could not check access to this file');
         throw new ForbiddenException('You are not permitted to use this file');
@@ -172,6 +189,13 @@ export class BatchService {
             return access.status === 500
                 ? res.status(500).json({ message: 'Could not check access to this file.' })
                 : res.status(403).json({ message: 'You are not permitted to download this file.' });
+        }
+        try {
+            await this.assertWithinLimit(query.nMasterid, access.nCaseid);
+        } catch (error) {
+            // The access limit's own 403 case_access_ended / 503 body, answered the way this handler answers (it owns res).
+            if (error instanceof HttpException) return res.status(error.getStatus()).json(error.getResponse());
+            throw error;
         }
         this.logService.info(`Download file by user ${query.nMasterid}`, this.logApp);
         res.download(filePath, path.basename(filePath), (err) => {

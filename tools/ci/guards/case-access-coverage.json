@@ -521,11 +521,11 @@
     "PUT /issue/updateIssueDetail": "direct"
   },
   "indexapi": {
-    "GET /batch/download": "uncovered",
+    "GET /batch/download": "resolved",
     "GET /batch/filecolumns": "direct",
     "GET /batch/getbatchlog": "direct",
     "GET /batch/getbatchlogdetail": "resolved",
-    "GET /batch/uploadedfilecols": "uncovered",
+    "GET /batch/uploadedfilecols": "resolved",
     "POST /batch/getbatchfile": "direct",
     "POST /batch/uploadbatchfile": "direct",
     "POST /generateindex/indexdata": "direct"
@@ -604,11 +604,11 @@
     "POST /starthyperlink": "direct"
   },
   "batchfile": {
-    "GET /batch/download": "uncovered",
+    "GET /batch/download": "resolved",
     "GET /batch/filecolumns": "direct",
     "GET /batch/getbatchlog": "direct",
     "GET /batch/getbatchlogdetail": "resolved",
-    "GET /batch/uploadedfilecols": "uncovered",
+    "GET /batch/uploadedfilecols": "resolved",
     "POST /batch/getbatchfile": "direct",
     "POST /batch/uploadbatchfile": "direct"
   },

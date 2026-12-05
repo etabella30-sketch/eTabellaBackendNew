@@ -80,6 +80,8 @@ const LIMIT_HELPERS = [
  * must be in the file (more than one where one route takes several paths, as navigation/sharedusers' three types).
  */
 const CHUNKS_SERVICE = 'apps/upload/src/services/chunks-upload/chunks-upload.service.ts';
+const BATCH_SERVICE = 'apps/batchfile/src/services/batch/batch.service.ts';
+const BATCH_LIMIT = 'return assertCaseAccessLimit(this.gate, this.db, nMasterid, [{ nCaseid }]);';
 const CASEACTIVITY_SERVICE = 'apps/coreapi/src/services/caseactivity/caseactivity.service.ts';
 const DRAFT_RECOVERY_SERVICE = 'apps/coreapi/src/services/draft-recovery/draft-recovery.service.ts';
 const COREAPI_FACT_SERVICE = 'apps/coreapi/src/services/fact/fact.service.ts';
@@ -178,9 +180,17 @@ const EXPLICIT_CHECKS: Record<string, Record<string, [string, string, ...string[
   // Task 20: a batch log read by its own id (BatchModule, mounted by batchfile and indexapi alike).
   batchfile: {
     'GET /batch/getbatchlogdetail': ['apps/batchfile/src/controllers/batch/batch.controller.ts', "assertCanReadCaseObjects(this.gate, this.db, query?.nMasterid, [{ kind: 'batchLog'"],
+    // Task 26 (class A, audit §4): caseFileAccess (KEY_CASE_ACCESS_SQL, unchanged) already requires a member of the
+    // case cPath names, or a platform admin; the service then runs the access limit of that case.
+    'GET /batch/download': [BATCH_SERVICE, 'await this.assertWithinLimit(query.nMasterid, access.nCaseid);', BATCH_LIMIT],
+    'GET /batch/uploadedfilecols': [BATCH_SERVICE, 'await this.assertWithinLimit(nMasterid, access.nCaseid);', BATCH_LIMIT],
   },
   indexapi: {
     'GET /batch/getbatchlogdetail': ['apps/batchfile/src/controllers/batch/batch.controller.ts', "assertCanReadCaseObjects(this.gate, this.db, query?.nMasterid, [{ kind: 'batchLog'"],
+    // Task 26 (class A, audit §4): caseFileAccess (KEY_CASE_ACCESS_SQL, unchanged) already requires a member of the
+    // case cPath names, or a platform admin; the service then runs the access limit of that case.
+    'GET /batch/download': [BATCH_SERVICE, 'await this.assertWithinLimit(query.nMasterid, access.nCaseid);', BATCH_LIMIT],
+    'GET /batch/uploadedfilecols': [BATCH_SERVICE, 'await this.assertWithinLimit(nMasterid, access.nCaseid);', BATCH_LIMIT],
   },
   // Task 23: the request names an export file only (t_<cTransid>_<owner>.pdf). The handler's helper resolves the
   // transcript's session and case from the server's own rows, runs the session rule, then the access limit of that case
