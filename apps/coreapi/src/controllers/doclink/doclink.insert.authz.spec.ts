@@ -15,6 +15,7 @@ import { CloudPlatformModule, LegacyEnvelope } from '@app/platform-cloud';
 import { UtilityService } from '../../services/utility/utility.service';
 import { FACT_CREATE_ACCESS_SQL } from '../../services/fact/fact-access';
 import { DOCLINK_SESSION_ACCESS_SQL, DOCLINK_TARGETS_IN_CASE_SQL } from '../../services/doclink/doclink-create-gate';
+import { withActiveAccountCache } from '@app/global/middleware/account-status.testing';
 
 // doclink/insertdoc through a real Nest HTTP stack: DoclinkController and DoclinkService as shipped,
 // JwtMiddleware wired as IndividualModule wires it (forRoutes(DoclinkController); it writes the token
@@ -45,7 +46,7 @@ const world = {
 };
 
 // Phase 8: the platform-admin exemption is the stamped Caller's (the session's `a` flag), not a UserMaster read.
-const rds = { getValue: jest.fn(async () => JSON.stringify({ id: 'browser-1', a: world.admins.has(ME) })), deleteValue: jest.fn() };
+const rds = { getValue: jest.fn(withActiveAccountCache(async () => JSON.stringify({ id: 'browser-1', a: world.admins.has(ME) }))), deleteValue: jest.fn() };
 const db = {
     executeRef: jest.fn(async (name: string, _params?: any) => {
         if (name === 'doc_insert') return { success: true, data: [[{ msg: 1, nDocid: NEW_DOCLINK, jNotify: [] }]] };

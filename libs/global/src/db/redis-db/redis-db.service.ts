@@ -42,6 +42,11 @@ export class RedisDbService {
       await this.redis.set(key, value, 'EX', expirationInSeconds);
   }
 
+  /** One SET with its TTL in the same command: the key never exists without an expiry (unlike setValue). */
+  async setValueEx(key: string, value: string, ttlSeconds: number): Promise<void> {
+    await this.redis.set(key, value, 'EX', ttlSeconds);
+  }
+
   async setValueMulti(key1: string, key2, data: any, expirationInSeconds?: any): Promise<void> {
     await this.redis
       .multi()

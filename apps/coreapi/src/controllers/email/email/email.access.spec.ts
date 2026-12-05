@@ -15,6 +15,7 @@ import { ED_REFUSED_TEXT } from '@app/global/utility/module-permission/module-pe
 import { EmailService } from '../../../services/email/email/email.service';
 import { EmailController } from './email.controller';
 import { EMAIL_DOCUMENT_IN_CASE_SQL, EXPORT_REQUIRED } from './email-access';
+import { withActiveAccountCache } from '@app/global/middleware/account-status.testing';
 
 // The .msg reader is a stand-in: the tests are about who may reach the bucket, not about parsing Outlook files.
 jest.mock('../../../../../../assets/libs/msglib/MsgReader', () => ({
@@ -79,7 +80,7 @@ const executeRef = jest.fn(async (fn: string, p: any) => (fn === 'pm_get_user_pe
     ? { success: true, data: [[{ msg: 1, jPermission: edDenied.has(`${p.nMasterid}|${p.nCaseid}`) ? ['ED'] : null, jEnforced: edSwitch.on ? ['ED'] : [] }]] }
     : { success: true, data: [] }));
 const db = { rowQuery, executeRef };
-const rds = { getValue: jest.fn(async (key: string) => JSON.stringify({ id: 'browser-1', a: key === `user/${ADMIN}` })), deleteValue: jest.fn() };
+const rds = { getValue: jest.fn(withActiveAccountCache(async (key: string) => JSON.stringify({ id: 'browser-1', a: key === `user/${ADMIN}` }))), deleteValue: jest.fn() };
 const gate = { check: jest.fn(async (): Promise<any> => ({ kind: 'pass' })) };
 const CONFIG: Record<string, string> = { JWT_SECRET: SECRET, ATTACHMENT: 'attachment/', ATTACHMENT_URL: 'https://cdn.test/', DO_SPACES_BUCKET_NAME: 'bucket' };
 

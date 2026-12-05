@@ -11,6 +11,7 @@ import { CALLER_TEAMS_SQL } from '@app/permissions';
 import { CloudPlatformModule, LegacyEnvelope } from '@app/platform-cloud';
 import { CoreTeamUsersController, TEAM_USERS_LEGACY_SHAPES, TeamUsersCoreHttpModule, TeamUsersService } from '@app/rt-features/team-users';
 import { CALLER_TEAM_ROWS, CONFORMANCE_CASE, expectConformantListing, SP_ROWS } from '@app/rt-features/team-users/testing/conformance';
+import { withActiveAccountCache } from '@app/global/middleware/account-status.testing';
 
 /**
  * G0 characterization of GET common/myteamusers as coreapi serves it (Phase 0 of the shared-libraries plan,
@@ -35,7 +36,7 @@ const db = {
   executeRef: jest.fn(),
   rowQuery: jest.fn(async (sql: string) => (sql === CALLER_TEAMS_SQL ? { success: true, data: [{ nTeamid: TEAM }] } : { success: false, error: 'unexpected query' })),
 };
-const rds = { getValue: jest.fn(async () => JSON.stringify({ id: 'browser-1', a: false })), deleteValue: jest.fn() };
+const rds = { getValue: jest.fn(withActiveAccountCache(async () => JSON.stringify({ id: 'browser-1', a: false }))), deleteValue: jest.fn() };
 
 @Module({
   imports: [

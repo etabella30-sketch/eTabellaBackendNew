@@ -14,6 +14,7 @@ import { CASE_MEMBER_SQL } from '@app/permissions';
 import { CaseactivityController } from './caseactivity.controller';
 import { CaseactivityService } from '../../services/caseactivity/caseactivity.service';
 import { DownloadexcelService } from '../../services/caseactivity/downloadexcel/downloadexcel.service';
+import { withActiveAccountCache } from '@app/global/middleware/account-status.testing';
 
 // GET caseactivity/download through a real Nest HTTP app wired like CaseactivityModule: the real controller and
 // service behind JwtMiddleware (forRoutes(Controller)) and main.ts's global ValidationPipe. Only the database, Redis,
@@ -46,7 +47,7 @@ const memberRows = async (sql: string, params: any[]) => {
     return { success: false, error: 'unexpected query' };
 };
 const db = { rowQuery: jest.fn(memberRows), executeRef: jest.fn(async () => ({ success: true, data: [] })) };
-const rds = { getValue: jest.fn(async (key: string) => JSON.stringify({ id: 'browser-1', a: key === `user/${ADMIN}` })), deleteValue: jest.fn() };
+const rds = { getValue: jest.fn(withActiveAccountCache(async (key: string) => JSON.stringify({ id: 'browser-1', a: key === `user/${ADMIN}` }))), deleteValue: jest.fn() };
 const gate = { check: jest.fn(async (): Promise<any> => ({ kind: 'pass' })) };
 
 @Module({

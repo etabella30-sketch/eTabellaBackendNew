@@ -9,12 +9,13 @@ import { JwtMiddleware } from '@app/global/middleware/jwt.middleware';
 import { installHttpSurfaceGuards } from '../../http-surface';
 import { NotificationsController } from './notifications.controller';
 import { NotificationsService } from './notifications.service';
+import { withActiveAccountCache } from '@app/global/middleware/account-status.testing';
 
 const ME='11111111-1111-4111-8111-111111111111',OTHER='22222222-2222-4222-8222-222222222222',ID='33333333-3333-4333-8333-333333333333';
 const SECRET='notification-http-fixture-secret';
 const db={rowQuery:jest.fn(),executeRef:jest.fn()};
 @Module({controllers:[NotificationsController],providers:[NotificationsService,
-  {provide:DbService,useValue:db},{provide:RedisDbService,useValue:{getValue:async()=>JSON.stringify({id:'fixture-browser',a:true})}},
+  {provide:DbService,useValue:db},{provide:RedisDbService,useValue:{getValue:withActiveAccountCache(async()=>JSON.stringify({id:'fixture-browser',a:true}))}},
   {provide:ConfigService,useValue:{get:(key:string)=>key==='JWT_SECRET' ? SECRET : undefined}}]})
 class FixtureModule implements NestModule {configure(c:MiddlewareConsumer){c.apply(JwtMiddleware).forRoutes(NotificationsController);}}
 

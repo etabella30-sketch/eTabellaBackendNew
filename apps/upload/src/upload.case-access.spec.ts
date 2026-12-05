@@ -25,6 +25,7 @@ import { OcrService } from './services/ocr/ocr.service';
 import { ProfileService } from './services/profile/profile.service';
 import { HelpcenterService } from './services/helpcenter/helpcenter.service';
 import { filecopyService } from './services/filecopy/filecopy.service';
+import { withActiveAccountCache } from '@app/global/middleware/account-status.testing';
 
 // Phase 8 of the upload hardening: who may act on which case, image types, the multipart nMasterid,
 // and identifiers named like Object members. Same harness as upload.security.spec.ts: a real Nest HTTP
@@ -78,11 +79,11 @@ const rowQuery = jest.fn(async (_sql: string, params: any[]) => {
 const redisValues = new Map<string, string>();
 const chunkArrays = new Map<string, number[]>();
 const rds = {
-    getValue: jest.fn(async (key: string) => {
+    getValue: jest.fn(withActiveAccountCache(async (key: string) => {
         const user = /^user\/(.+)$/.exec(key)?.[1];
         if (user) return JSON.stringify({ id: 'browser-1', a: user === ADMIN });
         return redisValues.get(key) ?? null;
-    }),
+    })),
     setValue: jest.fn(async (key: string, value: string) => { redisValues.set(key, value); }),
     deleteValue: jest.fn(async () => undefined),
     getMaxFromList: jest.fn(async () => NaN),
