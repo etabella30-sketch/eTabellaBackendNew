@@ -12,8 +12,13 @@
  * TeamRelation row or the case is NULL, so it is never read as a membership test: a non-admin needs a resolved case
  * AND bMember AND NOT bEnded. Whether bEnded is read is the host's choice (`refuseEnded`): realtime-server refuses an
  * ended member always (CASE_MEMBER_SQL); the JWT apps leave it to assertCaseAccessLimit and its release switch.
+ *
+ * Task 21 narrows one kind to a Case Admin action (owner 2026-12-05: stopping a shared pagination job):
+ * CASE_OBJECTS_CASE_ADMIN_SQL adds bCaseAdmin, an active TeamRelation row of the object's case carrying the Case Admin
+ * role (CASE_ADMIN_ROLE_ID, case-admin.ts), and the verdict's requireCaseAdmin reads it.
  */
 import { isUuidText } from '@app/api-kernel';
+import { CASE_ADMIN_ROLE_ID } from './case-admin';
 
 /** A row of a CASE_OBJECTS_ACCESS query: one per id asked ($2), whether or not the object exists. */
 export interface CaseObjectAccessRow {
@@ -24,21 +29,34 @@ export interface CaseObjectAccessRow {
   readonly bAdmin?: boolean | null;
   readonly bMember?: boolean | null;
   readonly bEnded?: boolean | null;
+  /** CASE_OBJECTS_CASE_ADMIN_SQL only: an active TeamRelation row of the object's case with the Case Admin role. */
+  readonly bCaseAdmin?: boolean | null;
 }
 
 /**
  * $1 = the caller (uuid), $2 = the object ids (uuid[]). `caseOf` is a sub-select over `i.id` (the id being asked)
  * that answers at most one "nCaseid". Every id gets one row (LEFT JOIN): an unknown id answers nCaseid NULL.
+ * `caseAdmin` adds "bCaseAdmin": the caller's active (cStatus 'A') TeamRelation row of that case holds the Case
+ * Admin role (the role id comes from the one constant, never typed here; CaseAdminMiddleware's notion, plus the
+ * active-row test).
  */
-function caseObjectsAccessSql(caseOf: string): string {
+function caseObjectsAccessSql(caseOf: string, caseAdmin = false): string {
+  const caseAdminColumn = caseAdmin
+    ? `
+  (t."nCaseid" IS NOT NULL AND EXISTS (SELECT 1 FROM "TeamRelation" tr
+     WHERE tr."nCaseid" = t."nCaseid" AND tr."nUserid" = $1::uuid AND tr."cStatus" = 'A' AND tr."nRoleid" = '${CASE_ADMIN_ROLE_ID}'::uuid)) AS "bCaseAdmin",`
+    : '';
   return `SELECT i.id::text AS "nRefid", t."nCaseid"::text AS "nCaseid",
   EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true) AS "bAdmin",
   (t."nCaseid" IS NOT NULL AND EXISTS (SELECT 1 FROM "TeamRelation" tr
-     WHERE tr."nCaseid" = t."nCaseid" AND tr."nUserid" = $1::uuid AND tr."cStatus" = 'A')) AS "bMember",
+     WHERE tr."nCaseid" = t."nCaseid" AND tr."nUserid" = $1::uuid AND tr."cStatus" = 'A')) AS "bMember",${caseAdminColumn}
   (t."nCaseid" IS NOT NULL AND public.et_case_access_ended($1::uuid, t."nCaseid")) AS "bEnded"
  FROM unnest($2::uuid[]) AS i(id)
  LEFT JOIN LATERAL (${caseOf}) t ON true`;
 }
+
+/** Where a pagination job's case is stored (Paginationtask.nPtaskid → nCaseid). */
+const PAGINATION_TASK_CASE = `SELECT p."nCaseid" FROM "Paginationtask" p WHERE p."nPtaskid" = i.id LIMIT 1`;
 
 /** The kinds of object Task 19's routes name, each with the one place its case is stored. */
 export const CASE_OBJECTS_ACCESS_SQL = Object.freeze({
@@ -50,7 +68,7 @@ export const CASE_OBJECTS_ACCESS_SQL = Object.freeze({
   uploadRow: caseObjectsAccessSql(`SELECT um."nCaseid" FROM "UploadDetail" ud JOIN "UploadMaster" um ON um."nUPid" = ud."nUPid"
      WHERE ud."nUDid" = i.id LIMIT 1`),
   /** A pagination job (Paginationtask.nPtaskid). */
-  paginationTask: caseObjectsAccessSql(`SELECT p."nCaseid" FROM "Paginationtask" p WHERE p."nPtaskid" = i.id LIMIT 1`),
+  paginationTask: caseObjectsAccessSql(PAGINATION_TASK_CASE),
   /** A presentation schedule row (present.PMContact.nPCid). */
   presentSchedule: caseObjectsAccessSql(`SELECT p."nCaseid" FROM present."PMContact" p WHERE p."nPCid" = i.id LIMIT 1`),
   /** An issue (RIssueMaster.nIid): its own nCaseid, else its claim's (IssueCategory.nCaseid). */
@@ -76,6 +94,17 @@ export const CASE_OBJECTS_ACCESS_SQL = Object.freeze({
 });
 
 export type CaseObjectKind = keyof typeof CASE_OBJECTS_ACCESS_SQL;
+
+/**
+ * Task 21: the kinds whose change is a Case Admin / platform admin action, each resolving its case exactly as in
+ * CASE_OBJECTS_ACCESS_SQL and adding "bCaseAdmin". Read with caseObjectsVerdict(..., { requireCaseAdmin: true }).
+ */
+export const CASE_OBJECTS_CASE_ADMIN_SQL = Object.freeze({
+  /** Stop a pagination job: shared by the whole case (owner 2026-12-05: Case Admin or platform admin only). */
+  paginationTask: caseObjectsAccessSql(PAGINATION_TASK_CASE, true),
+});
+
+export type CaseAdminObjectKind = keyof typeof CASE_OBJECTS_CASE_ADMIN_SQL;
 
 /** Longest id list one request may name (the delete / sequence lists are one screen's issues or claims). */
 export const CASE_OBJECTS_MAX_IDS = 500;
@@ -154,6 +183,11 @@ export interface CaseObjectsCaller {
   readonly caseScope?: 'membership' | readonly string[];
   /** Refuse an ended member here (realtime-server), or leave it to the host's access-limit helper (JWT apps). */
   readonly refuseEnded: boolean;
+  /**
+   * Task 21: a non-admin must hold the Case Admin role on an active row of the object's case (the row's bCaseAdmin,
+   * which only CASE_OBJECTS_CASE_ADMIN_SQL answers); an ordinary member is refused.
+   */
+  readonly requireCaseAdmin?: boolean;
 }
 
 /** The verdict over a CASE_OBJECTS_ACCESS query's rows. `cases`: the distinct resolved cases (lower case). */
@@ -184,6 +218,7 @@ export function caseObjectsVerdict(rows: readonly CaseObjectAccessRow[] | null |
     if (nCaseid) cases.add(nCaseid);
     if (admin) continue;
     if (!nCaseid || row.bMember !== true) return refused;
+    if (caller.requireCaseAdmin && row.bCaseAdmin !== true) return refused;
     if (caller.refuseEnded && row.bEnded !== false) return refused;
   }
   return { allowed: true, isAdmin: admin, cases: [...cases] };

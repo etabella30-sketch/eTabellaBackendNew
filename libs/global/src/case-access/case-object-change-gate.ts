@@ -1,5 +1,7 @@
 import { BadRequestException, ForbiddenException, InternalServerErrorException, Logger } from '@nestjs/common';
-import { CASE_OBJECTS_ACCESS_SQL, CaseObjectAccessRow, CaseObjectKind, caseObjectsVerdict, isObjectId } from '@app/permissions';
+import {
+  CASE_OBJECTS_ACCESS_SQL, CASE_OBJECTS_CASE_ADMIN_SQL, CaseAdminObjectKind, CaseObjectAccessRow, CaseObjectKind, caseObjectsVerdict, isObjectId,
+} from '@app/permissions';
 import type { DbService } from '../db/pg/db.service';
 import type { CaseAccessGateService } from './case-access-gate';
 import { assertCaseAccessLimit } from './case-access-assert';
@@ -17,7 +19,8 @@ export const CASE_OBJECT_CHECK_FAILED = 'Could not check access to this case';
 
 /**
  * Change gate for a JWT-app route that names one object of a case by its own id (Task 19: contact/contactdelete,
- * paginationdata/stoppagination, present/setup/scheduleDelete). Runs before any write:
+ * present/setup/scheduleDelete; paginationdata/stoppagination moved to assertCaseAdminOfCaseObject in Task 21).
+ * Runs before any write:
  *  - 400 `{msg: -1, value: text.required}` unless `id` is a UUID other than the nil one (no lookup);
  *  - 403 `{msg: -1, value: text.refused}` unless the caller (`userId`, the token user JwtMiddleware stamped) is a
  *    platform admin or an active member (TeamRelation cStatus 'A') of the case the object is stored under
@@ -37,12 +40,44 @@ export async function assertCanChangeCaseObject(
   id: unknown,
   text: CaseObjectChangeText,
 ): Promise<string | null> {
+  return changeGate(gate, db, kind, CASE_OBJECTS_ACCESS_SQL[kind], false, userId, id, text);
+}
+
+/**
+ * Task 21: change gate for an object whose change is a Case Admin / platform admin action (owner 2026-12-05:
+ * paginationdata/stoppagination). assertCanChangeCaseObject's steps and answers, except that a non-admin must hold the
+ * Case Admin role (CASE_ADMIN_ROLE_ID, @app/permissions case-admin.ts) on an active TeamRelation row (cStatus 'A') of
+ * the object's case (CASE_OBJECTS_CASE_ADMIN_SQL[kind]); an ordinary member gets the route's 403. The access limit
+ * (not ended) follows as there. Answers the object's case (null only for an admin and an object without one).
+ */
+export async function assertCaseAdminOfCaseObject(
+  gate: Pick<CaseAccessGateService, 'check'>,
+  db: Pick<DbService, 'rowQuery'>,
+  kind: CaseAdminObjectKind,
+  userId: unknown,
+  id: unknown,
+  text: CaseObjectChangeText,
+): Promise<string | null> {
+  return changeGate(gate, db, kind, CASE_OBJECTS_CASE_ADMIN_SQL[kind], true, userId, id, text);
+}
+
+/** The one change gate behind both: 400 → look-up (500 on failure) → verdict (403) → access limit. */
+async function changeGate(
+  gate: Pick<CaseAccessGateService, 'check'>,
+  db: Pick<DbService, 'rowQuery'>,
+  kind: CaseObjectKind,
+  sql: string,
+  requireCaseAdmin: boolean,
+  userId: unknown,
+  id: unknown,
+  text: CaseObjectChangeText,
+): Promise<string | null> {
   if (!isObjectId(id)) throw new BadRequestException({ msg: -1, value: text.required });
   const refused = new ForbiddenException({ msg: -1, value: text.refused });
   if (!isObjectId(userId)) throw refused;
   const asked = [id.toLowerCase()];
-  const rows = await caseObjectRows(db, kind, userId, asked);
-  const verdict = caseObjectsVerdict(rows, asked, { refuseEnded: false });
+  const rows = await objectRows(db, kind, sql, userId, asked);
+  const verdict = caseObjectsVerdict(rows, asked, { refuseEnded: false, requireCaseAdmin });
   if (!verdict.allowed) throw refused;
   await assertCaseAccessLimit(gate, db, userId, verdict.cases.map((nCaseid) => ({ nCaseid })), undefined, verdict.isAdmin);
   return verdict.cases[0] ?? null;
@@ -50,8 +85,13 @@ export async function assertCanChangeCaseObject(
 
 /** CASE_OBJECTS_ACCESS_SQL[kind] for (userId, ids); 500 with fixed text when it fails (the error is logged only). */
 async function caseObjectRows(db: Pick<DbService, 'rowQuery'>, kind: CaseObjectKind, userId: string, ids: readonly string[]): Promise<CaseObjectAccessRow[]> {
+  return objectRows(db, kind, CASE_OBJECTS_ACCESS_SQL[kind], userId, ids);
+}
+
+/** One CASE_OBJECTS look-up `sql` for (userId, ids); 500 with fixed text when it fails (the error is logged only). */
+async function objectRows(db: Pick<DbService, 'rowQuery'>, kind: CaseObjectKind, sql: string, userId: string, ids: readonly string[]): Promise<CaseObjectAccessRow[]> {
   try {
-    const res: any = await db.rowQuery(CASE_OBJECTS_ACCESS_SQL[kind], [userId, ids]);
+    const res: any = await db.rowQuery(sql, [userId, ids]);
     if (!res?.success || !Array.isArray(res.data)) throw new Error(String(res?.error?.message ?? res?.error ?? 'no result'));
     return res.data;
   } catch (error) {

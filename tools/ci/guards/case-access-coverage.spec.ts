@@ -116,9 +116,10 @@ const EXPLICIT_CHECKS: Record<string, Record<string, [string, string]>> = {
     // for 'D' and 'F', assertCanReadCaseObjects for 'W'), in shared-users-gate.ts.
     'GET /navigation/sharedusers': ['apps/coreapi/src/services/navigation/shared-users-gate.ts', "assertCaseObjectsWithinLimit(gate, db, 'docLink'"],
   },
-  // Task 19: same, for a pagination job and a presentation schedule row.
+  // Task 19: same, for a pagination job and a presentation schedule row. Task 21: stopping a pagination job is a Case
+  // Admin action; its gate resolves the job's case the same way and runs the same access-limit check (still resolved).
   pagination: {
-    'POST /paginationdata/stoppagination': ['apps/pagination/src/controllers/paginationdata/paginationdata.controller.ts', "assertCanChangeCaseObject(this.gate, this.db, 'paginationTask'"],
+    'POST /paginationdata/stoppagination': ['apps/pagination/src/controllers/paginationdata/paginationdata.controller.ts', "assertCaseAdminOfCaseObject(this.gate, this.db, 'paginationTask'"],
   },
   presentation: {
     'DELETE /present/setup/scheduleDelete': ['apps/presentation/src/controllers/setup/setup.controller.ts', "assertCanChangeCaseObject(this.gate, this.db, 'presentSchedule'"],

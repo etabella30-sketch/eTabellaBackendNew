@@ -9,7 +9,8 @@ import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
 import { HttpErrorFilter } from '@app/global/middleware/exception';
 import { LogService } from '@app/global/utility/log/log.service';
 import {
-    ADMIN, bearer, CASE_A, CASE_B, caseObjectWorld, ENDED, INACTIVE, jwtConfig, MEMBER, STRANGER,
+    ADMIN, bearer, CASE_A, CASE_ADMIN, CASE_ADMIN_B, CASE_B, caseObjectWorld, ENDED, ENDED_CASE_ADMIN, INACTIVE, INACTIVE_CASE_ADMIN,
+    jwtConfig, MEMBER, STRANGER,
 } from '@app/global/testing/case-object-world';
 import { PaginationdataModule } from '../../modules/paginationdata/paginationdata.module';
 import { PaginateService } from '../../services/paginate/paginate.service';
@@ -24,8 +25,9 @@ import { PaginationdataController } from './paginationdata.controller';
  * the case's admins; the in-memory job is flagged to stop. All by nPtaskid alone. Harness: PaginationdataModule's own
  * middleware wiring (JwtMiddleware on the controller), the real controller and data service, main.ts' pipe and filter;
  * Redis, the database, the queue, PaginateService and the access-limit gate are stand-ins.
- * Rule (no guarded write route exists for pagination jobs, so the plan's minimum): a platform admin or an active
- * member of the job's case (Paginationtask.nCaseid); then the access limit.
+ * Rule, Task 19: a platform admin or an active member of the job's case (Paginationtask.nCaseid); then the access limit.
+ * Task 21 (owner 2026-12-05) narrows "active member" to a Case Admin of the job's case: an active TeamRelation row of
+ * that case holding the Case Admin role (CASE_OBJECTS_CASE_ADMIN_SQL.paginationTask). An ordinary member is refused.
  */
 
 const P_A = 'a1000000-0000-4000-8000-00000000000a'; // a pagination job of CASE_A
@@ -60,7 +62,7 @@ class HarnessModule implements NestModule {
 
 const REFUSED = { msg: -1, value: 'You are not permitted to stop this pagination' };
 
-describe('POST /paginationdata/stoppagination: only an active member of the job\'s case (or a platform admin) stops it', () => {
+describe('POST /paginationdata/stoppagination: only a Case Admin of the job\'s case (or a platform admin) stops it', () => {
     let app: INestApplication;
     const saved = process.env.CASE_ACCESS_ENFORCE;
     const stop = (user: string, body: Record<string, unknown>) =>
@@ -103,19 +105,44 @@ describe('POST /paginationdata/stoppagination: only an active member of the job\
         expect(stopped()).toEqual([]);
     });
 
-    it('stops the job for an active member of its case, with the same arguments as before', async () => {
+    it('Task 21: refuses an ordinary active member of the job\'s case: 403 in the route\'s shape, nothing stopped or written', async () => {
         const res = await stop(MEMBER, { nPtaskid: P_A });
-        expect(res.status).toBe(201);
-        expect(res.body).toEqual({ msg: 1, value: 'File Pagination in process' });
-        expect(paginate.update_final.mock.calls).toEqual([[P_A, MEMBER, 'S']]);
-        expect(stopped()).toEqual([P_A]);
-        expect(world.gate.check).toHaveBeenCalledWith({ userId: MEMBER, isAdmin: false }, [{ nCaseid: CASE_A }]);
+        expect(res.status).toBe(403);
+        expect(JSON.parse(res.body.detailedError)).toEqual(REFUSED);
+        expect(paginate.update_final).not.toHaveBeenCalled();
+        expect(db.executeRef).not.toHaveBeenCalled();
+        expect(stopped()).toEqual([]);
+        expect(world.gate.check).not.toHaveBeenCalled();
     });
 
-    it('refuses an ended member with the access-limit 403 and stops nothing', async () => {
-        const res = await stop(ENDED, { nPtaskid: P_A });
+    it('Task 21: refuses a Case Admin of another case, and an inactive Case Admin row of this one', async () => {
+        for (const user of [CASE_ADMIN_B, INACTIVE_CASE_ADMIN]) {
+            const res = await stop(user, { nPtaskid: P_A });
+            expect({ user, status: res.status }).toEqual({ user, status: 403 });
+            expect(JSON.parse(res.body.detailedError)).toEqual(REFUSED);
+        }
+        expect(paginate.update_final).not.toHaveBeenCalled();
+        expect(db.executeRef).not.toHaveBeenCalled();
+        expect(stopped()).toEqual([]);
+    });
+
+    it('stops the job for a Case Admin of its case, with the same arguments as before', async () => {
+        const res = await stop(CASE_ADMIN, { nPtaskid: P_A });
+        expect(res.status).toBe(201);
+        expect(res.body).toEqual({ msg: 1, value: 'File Pagination in process' });
+        expect(paginate.update_final.mock.calls).toEqual([[P_A, CASE_ADMIN, 'S']]);
+        expect(stopped()).toEqual([P_A]);
+        expect(world.gate.check).toHaveBeenCalledWith({ userId: CASE_ADMIN, isAdmin: false }, [{ nCaseid: CASE_A }]);
+        expect(world.lookups()).toEqual([['paginationTask (Case Admin)', CASE_ADMIN, [P_A]]]);
+    });
+
+    it('refuses an ended Case Admin with the access-limit 403, and an ended plain member with the route\'s 403; stops nothing', async () => {
+        const res = await stop(ENDED_CASE_ADMIN, { nPtaskid: P_A });
         expect(res.status).toBe(403);
         expect(JSON.parse(res.body.detailedError)).toMatchObject({ cCode: 'case_access_ended', nCaseid: CASE_A });
+        const member = await stop(ENDED, { nPtaskid: P_A });
+        expect(member.status).toBe(403);
+        expect(JSON.parse(member.body.detailedError)).toEqual(REFUSED);
         expect(paginate.update_final).not.toHaveBeenCalled();
         expect(stopped()).toEqual([]);
     });
@@ -144,11 +171,20 @@ describe('POST /paginationdata/stoppagination: only an active member of the job\
         expect(paginate.update_final).not.toHaveBeenCalled();
     });
 
-    it('checks the token user, whatever user id the body carries', async () => {
-        expect((await stop(STRANGER, { nPtaskid: P_A, nMasterid: MEMBER })).status).toBe(403);
+    it('Task 21: a failed look-up for a Case Admin is the same 500, and stops nothing', async () => {
+        world.failNext();
+        const res = await stop(CASE_ADMIN, { nPtaskid: P_A });
+        expect(res.status).toBe(500);
+        expect(JSON.parse(res.body.detailedError)).toEqual({ msg: -1, value: 'Could not check access to this case' });
         expect(paginate.update_final).not.toHaveBeenCalled();
-        expect((await stop(MEMBER, { nPtaskid: P_A, nMasterid: STRANGER })).status).toBe(201);
-        expect(paginate.update_final.mock.calls).toEqual([[P_A, MEMBER, 'S']]);
-        expect(world.lookups()).toEqual([['paginationTask', STRANGER, [P_A]], ['paginationTask', MEMBER, [P_A]]]);
+        expect(stopped()).toEqual([]);
+    });
+
+    it('checks the token user, whatever user id the body carries', async () => {
+        expect((await stop(MEMBER, { nPtaskid: P_A, nMasterid: CASE_ADMIN })).status).toBe(403);
+        expect(paginate.update_final).not.toHaveBeenCalled();
+        expect((await stop(CASE_ADMIN, { nPtaskid: P_A, nMasterid: MEMBER })).status).toBe(201);
+        expect(paginate.update_final.mock.calls).toEqual([[P_A, CASE_ADMIN, 'S']]);
+        expect(world.lookups()).toEqual([['paginationTask (Case Admin)', MEMBER, [P_A]], ['paginationTask (Case Admin)', CASE_ADMIN, [P_A]]]);
     });
 });

@@ -5,7 +5,7 @@ import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { LogInterceptor } from '@app/global/interceptor/log.interceptor';
 import { ApiId } from '@app/global/decorator/apiid';
 import { DbService } from '@app/global/db/pg/db.service';
-import { assertCanChangeCaseObject, CaseAccessGateService } from '@app/global/case-access';
+import { assertCaseAdminOfCaseObject, CaseAccessGateService } from '@app/global/case-access';
 
 
 @ApiBearerAuth('JWT')
@@ -42,8 +42,10 @@ export class PaginationdataController {
     @Post('stoppagination')
     async stopPagination(@Body() body: stoppaginationReq): Promise<paginationRes> {
         // et_pagination_update_progress (isStop) stops the job and clears its documents' pagination flags by nPtaskid
-        // alone: the token user (nMasterid, stamped by JwtMiddleware) must be able to change the job's case first. Task 19.
-        await assertCanChangeCaseObject(this.gate, this.db, 'paginationTask', body?.nMasterid, body?.nPtaskid,
+        // alone, and the job is shared by the whole case. Task 21 (owner 2026-12-05): the token user (nMasterid, stamped
+        // by JwtMiddleware) must be a platform admin or a Case Admin of the job's case (active row, access not ended);
+        // an ordinary member is refused. Task 19's member rule before it.
+        await assertCaseAdminOfCaseObject(this.gate, this.db, 'paginationTask', body?.nMasterid, body?.nPtaskid,
             { required: 'A pagination job id is required', refused: 'You are not permitted to stop this pagination' });
         return await this.paginationService.stopPaginationData(body);
     }
