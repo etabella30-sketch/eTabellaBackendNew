@@ -25,3 +25,4 @@ export * from './notification-target';
 export * from './share-notifications';
 export * from './qfact-privacy';
 export * from './case-access-limit';
+export * from './module-permission';

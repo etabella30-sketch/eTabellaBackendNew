@@ -47,6 +47,9 @@
     "mipl-queue": [],
     "permissions": [
       "coreapi",
+      "download",
+      "downloadapi",
+      "export",
       "realtime-server",
       "socket-app",
       "upload"

@@ -109,7 +109,7 @@ describe('Export / Download (ED) inside the gates', () => {
     const blocked = { jPermission: ['ED'], jEnforced: ['ED'] };
     const reader = (rows: Record<string, any>) => ({ read: jest.fn(async (_u: string, c: string) => rows[c] ?? null) });
     const rowsDb = (...rows: Array<Record<string, unknown>>) => ({
-        rowQuery: jest.fn(async () => ({ success: true, data: [rows.shift() ?? { bAllowed: false }] })),
+        rowQuery: jest.fn(async (_sql: string, _params: unknown[]) => ({ success: true, data: [rows.shift() ?? { bAllowed: false }] })),
     });
 
     it('assertCaseAccess reads ED for the caller in the case after membership passes, and refuses when blocked', async () => {
