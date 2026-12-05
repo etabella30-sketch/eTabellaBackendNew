@@ -239,7 +239,7 @@
     "POST /contact/casecontact/rolebuilder": "direct",
     "POST /contact/companybuilder": "direct",
     "POST /contact/contactbuilder": "direct",
-    "POST /contact/contactdelete": "uncovered",
+    "POST /contact/contactdelete": "resolved",
     "POST /contact/contactrolebuilder": "direct",
     "POST /doclink/docdelete": "uncovered",
     "POST /doclink/insertdoc": "direct",
@@ -301,10 +301,10 @@
     "POST /ticket/ticketbuilder": "direct",
     "POST /upload/checkduplicacy": "direct",
     "POST /upload/clear-completed": "direct",
-    "POST /upload/replacefile": "uncovered",
+    "POST /upload/replacefile": "resolved",
     "POST /upload/uploadlog": "direct",
     "POST /weblink/deleteweb": "uncovered",
-    "POST /weblink/insertweb": "uncovered",
+    "POST /weblink/insertweb": "resolved",
     "POST /workspace/private-groups": "direct",
     "POST /workspace/tasks/factlink": "resolved",
     "POST /workspace/views": "direct",
@@ -531,7 +531,7 @@
   },
   "presentation": {
     "DELETE /present/setup/clearSchedule": "resolved",
-    "DELETE /present/setup/scheduleDelete": "uncovered",
+    "DELETE /present/setup/scheduleDelete": "resolved",
     "GET /": "none",
     "GET /present/detail": "resolved",
     "GET /present/doc/position": "resolved",
@@ -594,7 +594,7 @@
     "GET /paginationdata/getpagination": "direct",
     "POST /paginationdata/pagination": "resolved",
     "POST /paginationdata/paginationNonPaginated": "direct",
-    "POST /paginationdata/stoppagination": "uncovered"
+    "POST /paginationdata/stoppagination": "resolved"
   },
   "hyperlink": {
     "GET /hyperlinks": "direct",

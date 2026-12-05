@@ -94,6 +94,18 @@ const EXPLICIT_CHECKS: Record<string, Record<string, [string, string]>> = {
     // Same: the case is inside cPath (a storage key); the handler runs the download app's helper itself. In download
     // and export the same CommonModule handler is credited by LIMIT_HELPERS (HELPER_APPS).
     'GET /email/getemailparse': ['apps/coreapi/src/controllers/email/email/email.controller.ts', 'assertKeyWithinLimit(this.gate'],
+    // Task 19: the request names the object only (a contact, an upload row, a document); the handler resolves its
+    // case, checks membership and then runs assertCaseAccessLimit (case-object-change-gate.ts, weblink-create-gate.ts).
+    'POST /contact/contactdelete': ['apps/coreapi/src/controllers/contact/contact.controller.ts', "assertCanChangeCaseObject(this.gate, this.db, 'contact'"],
+    'POST /upload/replacefile': ['apps/coreapi/src/controllers/upload/upload.controller.ts', "assertCanChangeCaseObject(this.gate, this.db, 'uploadRow'"],
+    'POST /weblink/insertweb': ['apps/coreapi/src/controllers/weblink/weblink.controller.ts', 'assertCanAddWebLink(this.db, this.gate'],
+  },
+  // Task 19: same, for a pagination job and a presentation schedule row.
+  pagination: {
+    'POST /paginationdata/stoppagination': ['apps/pagination/src/controllers/paginationdata/paginationdata.controller.ts', "assertCanChangeCaseObject(this.gate, this.db, 'paginationTask'"],
+  },
+  presentation: {
+    'DELETE /present/setup/scheduleDelete': ['apps/presentation/src/controllers/setup/setup.controller.ts', "assertCanChangeCaseObject(this.gate, this.db, 'presentSchedule'"],
   },
 };
 
