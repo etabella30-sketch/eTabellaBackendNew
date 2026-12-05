@@ -1,6 +1,8 @@
 import { Body, Controller, Delete, Get, Post, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { SetupService } from '../../services/setup/setup.service';
+import { DbService } from '@app/global/db/pg/db.service';
+import { assertCanChangeCaseObject, CaseAccessGateService } from '@app/global/case-access';
 import { CaseDetailRes, caseDetailsReq, ContactDetailRes, contactListReq, fileUpdateReq, fileUpdateRes, getValueReq, insertReq, insertRes, ongoinglistReq, OngoingListRes, PresentationReq, PresentationSetUpClearScheduleReq, PresentationSetUpClearScheduleRes, PresentationSetUpDetailReq, PresentationSetUpFilesReq, recentFilesidsReq, recentFilesReq, runningPresentationReq, scheduleDeleteReq, ScheduleDeleteRes, scheduleListReq, ScheduleListRes, setValueReq, setValueRes, StatusUpdateReq, StatusUpdateRes, subTypesReq, TeamReq, TypeRes, TypesReq } from '../../interfaces/setup/setup.interface';
 
 @ApiBearerAuth('JWT')
@@ -8,7 +10,9 @@ import { CaseDetailRes, caseDetailsReq, ContactDetailRes, contactListReq, fileUp
 @Controller('present/setup')
 export class SetupController {
 
-    constructor(private setupservice: SetupService) {
+    constructor(private setupservice: SetupService,
+        private readonly db: DbService,
+        private readonly gate: CaseAccessGateService) {
 
     }
 
@@ -63,6 +67,10 @@ export class SetupController {
 
     @Delete('scheduleDelete')
     async scheduleDelete(@Body() body: scheduleDeleteReq): Promise<ScheduleDeleteRes> {
+        // et_present_schedule_delete marks present."PMContact" nPCid deleted by that id alone: the token user (nMasterid,
+        // stamped by JwtMiddleware) must be able to change the schedule's case first. Task 19.
+        await assertCanChangeCaseObject(this.gate, this.db, 'presentSchedule', body?.nMasterid, body?.nPCid,
+            { required: 'A schedule id is required', refused: 'You are not permitted to delete this schedule' });
         return await this.setupservice.scheduleDelete(body);
     }
 
