@@ -5,7 +5,7 @@ import type { RowQuery } from '@app/api-kernel';
 import { RESERVED_UNASSIGNED_COLOR_MESSAGE } from '@app/api-kernel';
 import { CLAIM_STORED_COLOR_SQL, ISSUE_STORED_COLOR_SQL, ISSUES_SP, IssuesService } from './issues.service';
 import { ClaimUpdateBody, IssueBody, IssueCategoryBody } from './dto/issues.dto';
-import { CALLER, CLAIM_UPDATE_BODY, happyScript, ISSUE_BODY, scriptedExecutor } from './testing/conformance';
+import { CALLER, caseObjectMemberRows, CLAIM_UPDATE_BODY, happyScript, ISSUE_BODY, scriptedExecutor } from './testing/conformance';
 
 /**
  * The yellow kept for Unassigned (user 2026-11-06), on the server: a new issue / claim in it is refused (400 on the
@@ -20,7 +20,11 @@ const messages = (cls: new () => object, body: object) =>
 function build(stored: string | null | 'none' | 'throws') {
   const { sp, calls } = scriptedExecutor(happyScript());
   const reads: string[] = [];
-  const rows: RowQuery = { async rows<R>(sql: string) {
+  const rows: RowQuery = { async rows<R>(sql: string, params: readonly unknown[]) {
+    // Task 19's change gate runs first (its refusals: issues.change-access.spec.ts): CALLER is a member of every
+    // fixture's case. Answered apart so `reads` stays the colour reads only.
+    const gate = caseObjectMemberRows(sql, params);
+    if (gate) return gate as unknown as R[];
     reads.push(sql);
     if (stored === 'throws') throw new Error('db down');
     return (stored === 'none' ? [] : [{ cColor: stored }]) as unknown as R[];

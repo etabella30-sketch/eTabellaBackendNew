@@ -10,6 +10,7 @@
  */
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import {
+  absentId,
   Caller,
   DomainError,
   isDomainError,
@@ -25,6 +26,7 @@ import {
 import {
   CASE_OBJECTS_ACCESS_SQL,
   CaseObjectAccessRow,
+  CaseObjectsVerdict,
   caseObjectsVerdict,
   isObjectId,
   isUuidText,
@@ -67,7 +69,8 @@ export const ISSUES_FAILED = Object.freeze({
 });
 
 /**
- * Task 19: the answers of the change gate (assertCanChange) that runs before the deletes and the claim update. Fixed
+ * Task 19: the answers of the change gate (assertCanChange) that runs before the deletes, the issue update and the
+ * claim update, and of the issue update's same-case rule (fix round 1). Fixed
  * texts: a refusal or a failed look-up never carries the database's own text.
  */
 export const ISSUES_CHANGE_TEXT = Object.freeze({
@@ -75,6 +78,8 @@ export const ISSUES_CHANGE_TEXT = Object.freeze({
   issuesRequired: 'Issue ids are required',
   issueRefused: 'You are not permitted to delete this issue',
   issuesRefused: 'You are not permitted to delete these issues',
+  issueChangeRefused: 'You are not permitted to change this issue',
+  issueMoveRefused: 'You are not permitted to move this issue to another case',
   claimRequired: 'A claim id is required',
   claimRefused: 'You are not permitted to change this claim',
   checkFailed: 'Could not check access to this case',
@@ -169,7 +174,15 @@ export class IssuesService implements IssuesOperations {
     return this.firstCursor(ISSUES_SP.issue, { ...withActor(caller, body), cPermission: 'I' }, ISSUES_FAILED.issue);
   }
 
+  /**
+   * 'U' sets the issue's nICid and nCaseid from the body by nIid alone, so (Task 19 fix round 1) it is gated like the
+   * deletes, and the issue stays in its case: without that a member of case B could move an issue of case A into B
+   * and then pass the delete gate. The gate runs before the stored colour is read (a stranger learns nothing).
+   */
   async update(caller: Caller, body: IssueFields): Promise<unknown> {
+    if (!isObjectId(body?.nIid)) throw new DomainError('invalid', ISSUES_CHANGE_TEXT.issueRequired);
+    const verdict = await this.assertCanChange(caller, 'issue', [body.nIid.toLowerCase()], ISSUES_CHANGE_TEXT.issueChangeRefused);
+    await this.assertIssueStaysInCase(caller, verdict.cases[0] ?? null, body);
     if (await this.yellowChangeRefused(ISSUE_STORED_COLOR_SQL, body.nIid, body.cColor, body.cIName)) {
       return issuesFailure(RESERVED_UNASSIGNED_COLOR_MESSAGE, 'reserved colour');
     }
@@ -229,18 +242,41 @@ export class IssuesService implements IssuesOperations {
    * minimum rule: no guarded write route for issues or claims exists to copy. A missing row, an object with no case,
    * one refused id: 'forbidden' (403). A failed look-up: 'unavailable' (503), logged, never answered with its text.
    */
-  private async assertCanChange(caller: Caller, kind: 'issue' | 'claim', ids: string[], refused: string): Promise<void> {
+  private async assertCanChange(caller: Caller, kind: 'issue' | 'claim', ids: string[], refused: string): Promise<CaseObjectsVerdict> {
     if (!isObjectId(caller?.userId)) throw new DomainError('forbidden', refused);
-    let rows: readonly CaseObjectAccessRow[];
+    const rows = await this.caseObjectRows(caller, kind, ids);
+    const verdict = caseObjectsVerdict(rows, ids, { isAdmin: caller.isPlatformAdmin === true, caseScope: caller.caseScope, refuseEnded: true });
+    if (!verdict.allowed) throw new DomainError('forbidden', refused);
+    return verdict;
+  }
+
+  /**
+   * Task 19 fix round 1: an issue update may not move the issue to another case. `nCaseid` is the issue's case as the
+   * gate resolved it (null: none, only an admin gets here then). A body nCaseid, when sent (absentId: the DTO's "no
+   * id" values), must be that case; a body nICid, when sent, must be a claim stored under that case (resolved on the
+   * server). Otherwise 'forbidden', admins included: the target is a data rule, not a permission.
+   */
+  private async assertIssueStaysInCase(caller: Caller, nCaseid: string | null, body: IssueFields): Promise<void> {
+    const sameCase = (value: unknown) => nCaseid !== null && isUuidText(value) && value.toLowerCase() === nCaseid;
+    const refused = () => new DomainError('forbidden', ISSUES_CHANGE_TEXT.issueMoveRefused);
+    if (!absentId(body?.nCaseid) && !sameCase(body.nCaseid)) throw refused();
+    if (absentId(body?.nICid)) return;
+    if (!isUuidText(body.nICid)) throw refused();
+    const nICid = body.nICid.toLowerCase();
+    const rows = await this.caseObjectRows(caller, 'claim', [nICid]);
+    const claim = rows.find((row) => typeof row?.nRefid === 'string' && row.nRefid.toLowerCase() === nICid);
+    if (!sameCase(claim?.nCaseid)) throw refused();
+  }
+
+  /** CASE_OBJECTS_ACCESS_SQL[kind] for the Caller; a failed look-up is 'unavailable' (logged, never its text). */
+  private async caseObjectRows(caller: Caller, kind: 'issue' | 'claim', ids: string[]): Promise<readonly CaseObjectAccessRow[]> {
     try {
-      rows = await this.rows.rows<CaseObjectAccessRow>(CASE_OBJECTS_ACCESS_SQL[kind], [caller.userId, ids]);
+      return await this.rows.rows<CaseObjectAccessRow>(CASE_OBJECTS_ACCESS_SQL[kind], [caller.userId, ids]);
     } catch (error) {
       const why = isDomainError(error) ? String(error.detail?.error ?? error.message) : String((error as Error)?.message ?? error);
       this.logger.error(`${kind} access look-up failed: ${why}`);
       throw new DomainError('unavailable', ISSUES_CHANGE_TEXT.checkFailed);
     }
-    const verdict = caseObjectsVerdict(rows, ids, { isAdmin: caller.isPlatformAdmin === true, caseScope: caller.caseScope, refuseEnded: true });
-    if (!verdict.allowed) throw new DomainError('forbidden', refused);
   }
 
   /** An update into the Unassigned yellow (see isRefusedUnassignedYellowChange): only a reserved new colour costs a

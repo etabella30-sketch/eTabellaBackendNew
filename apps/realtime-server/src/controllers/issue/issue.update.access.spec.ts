@@ -261,4 +261,71 @@ describe('realtime issue updates and ordering: only a member of the object\'s ca
       expect(writes()).toEqual([[sp, { nUserid: MEMBER, [list]: rows([mine[0]]) }, 'realtime']]);
     });
   });
+
+  /*
+   * Fix round 1. The three update routes that undid the gates above:
+   *  - I1a PUT issue/updateIssue (shared IssuesService, et_realtime_handle_issue_master 'U'): sets the issue's nICid
+   *    and nCaseid from the body by nIid alone, so a member of case B could move an issue of case A into B and then
+   *    pass the delete gate. Now the issue gate on nIid, and a sent nCaseid / nICid must be the issue's own case.
+   *  - I1b PUT issue/updateIssueDetail (et_realtime_handle_issue_detail 'U'): rewrites the mark nIDid, sets its
+   *    nUserid to the caller and its nCaseid / nSessionid from the body, so any caller became its "open author". Now
+   *    the mark gate on nIDid, and a sent nCaseid / nSessionid must be the mark's own.
+   *  - I1c PUT issue/updateCategory (et_realtime_handle_issue_category 'U'): overwrites cCategory / nUserid of the
+   *    claim nICid by the id alone. Now the claim gate, as updateClaimDetail.
+   */
+  describe('PUT issue/updateIssue (fix round 1, I1a)', () => {
+    const update = (user: string, body: Record<string, unknown>) =>
+      call('put', 'updateIssue', user, { cIName: 'Delay', cColor: '2a6fdb', nICid: C_A, nCaseid: CASE_A, ...body });
+    const args = (nIid: string, user: string, more: Record<string, unknown> = {}) =>
+      ({ nIid, cIName: 'Delay', cColor: '2a6fdb', nICid: C_A, nCaseid: CASE_A, ...more, nUserid: user, nMasterid: user, cPermission: 'U' });
+
+    it('refuses a member of another case, an inactive team row, an ended member and an unknown issue: 403, nothing written', async () => {
+      for (const [user, nIid] of [[STRANGER, I_A], [INACTIVE, I_A], [ENDED, I_A], [MEMBER, I_B], [MEMBER, I_UNKNOWN]]) {
+        const res = await update(user, { nIid });
+        expect({ user, nIid, status: res.status, text: textOf(res) }).toEqual({ user, nIid, status: 403, text: 'You are not permitted to change this issue' });
+      }
+      expect(writes()).toEqual([]);
+    });
+
+    it('the two-step bypass: a member of case B moving an issue of case A into B is refused (an admin too); the SP is never called', async () => {
+      const intoB = { nIid: I_A, nCaseid: CASE_B, nICid: C_B };
+      const res = await update(STRANGER, intoB);
+      expect([res.status, textOf(res)]).toEqual([403, 'You are not permitted to change this issue']);
+      for (const body of [intoB, { nIid: I_A, nCaseid: CASE_B }, { nIid: I_A, nICid: C_B }, { nIid: I_A, nICid: C_UNKNOWN }]) {
+        const moved = await update(ADMIN, body);
+        expect([body, moved.status, textOf(moved)]).toEqual([body, 403, 'You are not permitted to move this issue to another case']);
+      }
+      expect((await update(MEMBER, { nIid: I_A, nICid: C_B })).status).toBe(403);
+      expect(writes()).toEqual([]);
+    });
+
+    it('a same-case update (an active member, or a platform admin on any case) calls the SP with the same arguments as before', async () => {
+      const res = await update(MEMBER, { nIid: I_A });
+      expect([res.status, res.body]).toEqual([200, [{ msg: 1, message: 'Done' }]]);
+      expect((await update(MEMBER, { nIid: I_A2, nICid: C_A2 })).status).toBe(200);
+      expect((await update(ADMIN, { nIid: I_B, nCaseid: CASE_B, nICid: C_B })).status).toBe(200);
+      expect(writes()).toEqual([
+        ['realtime_handle_issue_master', args(I_A, MEMBER)],
+        ['realtime_handle_issue_master', args(I_A2, MEMBER, { nICid: C_A2 })],
+        ['realtime_handle_issue_master', args(I_B, ADMIN, { nCaseid: CASE_B, nICid: C_B })],
+      ]);
+    });
+
+    it('answers 400 for a malformed, nil or missing issue id and looks nothing up; a failed look-up is a 503 with no database text', async () => {
+      for (const nIid of ['not-a-uuid', NIL, undefined]) expect([nIid, (await update(MEMBER, { nIid })).status]).toEqual([nIid, 400]);
+      expect(world.lookups()).toEqual([]);
+      world.failNext();
+      const res = await update(MEMBER, { nIid: I_A });
+      expect([res.status, textOf(res)]).toEqual([503, 'Could not check access to this case']);
+      expect(JSON.stringify(res.body)).not.toMatch(NO_DB_TEXT);
+      expect(writes()).toEqual([]);
+    });
+
+    it('checks the token user, whatever user id the body carries (the SP gets the token user too)', async () => {
+      expect((await update(STRANGER, { nIid: I_A, nUserid: MEMBER, nMasterid: MEMBER })).status).toBe(403);
+      expect((await update(MEMBER, { nIid: I_A, nUserid: STRANGER, nMasterid: STRANGER })).status).toBe(200);
+      expect(world.lookups()).toEqual([['issue', STRANGER, [I_A]], ['issue', MEMBER, [I_A]], ['claim', MEMBER, [C_A]]]);
+      expect(writes()).toEqual([['realtime_handle_issue_master', args(I_A, MEMBER)]]);
+    });
+  });
 });

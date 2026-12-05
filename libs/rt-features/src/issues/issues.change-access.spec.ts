@@ -24,10 +24,12 @@ const STRANGER = 'd0000000-0000-4000-8000-00000000000d'; // active member of CAS
 const ENDED = 'e0000000-0000-4000-8000-00000000000e'; // active member of CASE whose access has ended
 const INACTIVE = 'f0000000-0000-4000-8000-00000000000f'; // on CASE's team, cStatus 'I'
 const ADMIN = 'a0000000-0000-4000-8000-00000000000a'; // UserMaster.isAdmin, on no team
+const BOTH = 'b0000000-0000-4000-8000-00000000000b'; // active member of CASE and of CASE_B (fix round 1)
+const CLAIM_NONE = '5ccccccc-cccc-4ccc-8ccc-cccccccccccc'; // a claim with no case
 
 const OBJECTS: Record<'issue' | 'claim', Record<string, string | null>> = {
   issue: { [ISSUE]: CASE, [ISSUE_2]: CASE, [ISSUE_B]: CASE_B, [ISSUE_NONE]: null },
-  claim: { [CLAIM]: CASE, [CLAIM_B]: CASE_B },
+  claim: { [CLAIM]: CASE, [CLAIM_B]: CASE_B, [CLAIM_NONE]: null },
 };
 const TEAM = [
   { u: ME, c: CASE, status: 'A', ended: false },
@@ -35,20 +37,27 @@ const TEAM = [
   { u: ENDED, c: CASE, status: 'A', ended: true },
   { u: INACTIVE, c: CASE, status: 'I', ended: false },
   { u: STRANGER, c: CASE_B, status: 'A', ended: false },
+  { u: BOTH, c: CASE, status: 'A', ended: false },
+  { u: BOTH, c: CASE_B, status: 'A', ended: false },
 ];
 
 const as = (userId: string, more: Partial<Caller> = {}): Caller => ({ ...CALLER, userId, ...more });
 
-function build(fail = false) {
+/** `fail`: every gate look-up throws; or only the look-ups of the kinds listed. `reads`: every SQL text asked, in order. */
+function build(fail: boolean | ReadonlyArray<'issue' | 'claim'> = false) {
   const { sp, calls } = scriptedExecutor(happyScript());
   const lookups: Array<[string, unknown, unknown]> = [];
+  const reads: string[] = [];
   const rows: RowQuery = {
     async rows<R>(sql: string, params: readonly unknown[]): Promise<readonly R[]> {
+      reads.push(sql);
       const kind = (['issue', 'claim'] as const).find((k) => CASE_OBJECTS_ACCESS_SQL[k] === sql);
       if (!kind) return [] as R[]; // the Unassigned-yellow colour read
       lookups.push([kind, params[0], params[1]]);
       // What PgRowQuery throws when the database fails: the driver text rides in the detail, never in the answer.
-      if (fail) throw new DomainError('upstream', 'Row query failed', { error: 'connect ECONNREFUSED 10.0.0.9:5432 select * from secret_table' });
+      if (fail === true || (Array.isArray(fail) && fail.includes(kind))) {
+        throw new DomainError('upstream', 'Row query failed', { error: 'connect ECONNREFUSED 10.0.0.9:5432 select * from secret_table' });
+      }
       const user = params[0] as string;
       return (params[1] as string[]).map((id) => {
         const nCaseid = Object.prototype.hasOwnProperty.call(OBJECTS[kind], id) ? OBJECTS[kind][id] : null;
@@ -57,7 +66,7 @@ function build(fail = false) {
       }) as unknown as R[];
     },
   };
-  return { svc: new IssuesService(sp, rows), calls, lookups };
+  return { svc: new IssuesService(sp, rows), calls, lookups, reads };
 }
 
 /** The DomainError a call rejects with, as [code, message]. */
@@ -182,6 +191,93 @@ describe('IssuesService: an issue or claim is deleted / changed only by a member
       const broken = build(true);
       expect(await refusal(broken.svc.updateClaim(CALLER, claim(CLAIM)))).toEqual(['unavailable', 'Could not check access to this case']);
       expect([...calls, ...broken.calls]).toEqual([]);
+    });
+  });
+
+  /*
+   * Fix round 1, I1a: PUT issue/updateIssue (realtime.et_realtime_handle_issue_master 'U') sets "nICid" and "nCaseid"
+   * of the issue nIid from the body, by nIid alone. Without a gate a member of case B could move an issue of case A
+   * into B (body nCaseid = B, nICid = a claim of B) and then delete it through the gated delete. Now: the issue gate on
+   * nIid (case resolved on the server), and the target must be that same case: a body nCaseid, when sent, equals it;
+   * a body nICid, when sent, is a claim of it. A cross-case move is refused before the SP, admins included.
+   */
+  describe('updateIssue (fix round 1, I1a)', () => {
+    const issue = (nIid: unknown, more: Record<string, unknown> = {}) =>
+      ({ nIid, cIName: 'Delay', cColor: '2a6fdb', nICid: CLAIM, nCaseid: CASE, ...more }) as any;
+    const SAME_CASE_ARGS = (nIid: string, user: string, more: Record<string, unknown> = {}) =>
+      ({ nIid, cIName: 'Delay', cColor: '2a6fdb', nICid: CLAIM, nCaseid: CASE, ...more, nUserid: user, nMasterid: user, cPermission: 'U' });
+
+    it('refuses a member of another case, an inactive team row, an ended member, an unknown issue and an issue with no case; nothing is written', async () => {
+      const { svc, calls } = build();
+      for (const [user, nIid] of [[STRANGER, ISSUE], [INACTIVE, ISSUE], [ENDED, ISSUE], [ME, ISSUE_B], [ME, ISSUE_UNKNOWN], [ME, ISSUE_NONE]]) {
+        expect([user, nIid, await refusal(svc.update(as(user), issue(nIid)))])
+          .toEqual([user, nIid, ['forbidden', 'You are not permitted to change this issue']]);
+      }
+      expect(calls).toEqual([]);
+    });
+
+    it('the two-step bypass: a member of case B cannot move an issue of case A into B (nor can a member of both, nor an admin); the SP is never called', async () => {
+      const { svc, calls } = build();
+      const intoB = issue(ISSUE, { nCaseid: CASE_B, nICid: CLAIM_B });
+      expect(await refusal(svc.update(as(STRANGER), intoB))).toEqual(['forbidden', 'You are not permitted to change this issue']);
+      for (const caller of [as(BOTH), as(ADMIN, { isPlatformAdmin: true })]) {
+        for (const body of [intoB, issue(ISSUE, { nCaseid: CASE_B }), issue(ISSUE, { nICid: CLAIM_B }), issue(ISSUE, { nICid: CLAIM_NONE }), issue(ISSUE, { nICid: ISSUE_UNKNOWN })]) {
+          expect([caller.userId, body.nCaseid, body.nICid, await refusal(svc.update(caller, body))])
+            .toEqual([caller.userId, body.nCaseid, body.nICid, ['forbidden', 'You are not permitted to move this issue to another case']]);
+        }
+      }
+      expect(calls).toEqual([]);
+    });
+
+    it('a same-case update by an active member (or a platform admin on any case) calls the SP with the same arguments as before', async () => {
+      const { svc, calls, lookups } = build();
+      await expect(svc.update(CALLER, issue(ISSUE, { nUserid: STRANGER, nMasterid: STRANGER }))).resolves.toEqual([{ msg: 1, value: 'Done', nIid: ISSUE }]);
+      await svc.update(as(BOTH), issue(ISSUE_2, { nCaseid: CASE.toUpperCase(), nICid: CLAIM.toUpperCase() }));
+      await svc.update(as(ADMIN, { isPlatformAdmin: true }), issue(ISSUE_B, { nCaseid: CASE_B, nICid: CLAIM_B }));
+      // nCaseid / nICid not sent (the DTO reads 'null' / '0' as absent): nothing to compare, the issue gate still runs.
+      await svc.update(CALLER, issue(ISSUE, { nCaseid: null, nICid: null }));
+      expect(calls).toEqual([
+        { name: ISSUES_SP.issue, schema: undefined, params: SAME_CASE_ARGS(ISSUE, ME) },
+        { name: ISSUES_SP.issue, schema: undefined, params: SAME_CASE_ARGS(ISSUE_2, BOTH, { nCaseid: CASE.toUpperCase(), nICid: CLAIM.toUpperCase() }) },
+        { name: ISSUES_SP.issue, schema: undefined, params: SAME_CASE_ARGS(ISSUE_B, ADMIN, { nCaseid: CASE_B, nICid: CLAIM_B }) },
+        { name: ISSUES_SP.issue, schema: undefined, params: SAME_CASE_ARGS(ISSUE, ME, { nCaseid: null, nICid: null }) },
+      ]);
+      expect(lookups).toEqual([
+        ['issue', ME, [ISSUE]], ['claim', ME, [CLAIM]],
+        ['issue', BOTH, [ISSUE_2]], ['claim', BOTH, [CLAIM]],
+        ['issue', ADMIN, [ISSUE_B]], ['claim', ADMIN, [CLAIM_B]],
+        ['issue', ME, [ISSUE]],
+      ]);
+    });
+
+    it('answers invalid for a malformed, nil or missing issue id and looks nothing up; a failed issue or claim look-up is unavailable; nothing is written', async () => {
+      const { svc, calls, lookups } = build();
+      for (const nIid of ['not-a-uuid', '00000000-0000-0000-0000-000000000000', undefined, null]) {
+        expect(await refusal(svc.update(CALLER, issue(nIid)))).toEqual(['invalid', 'An issue id is required']);
+      }
+      expect(lookups).toEqual([]);
+      for (const kinds of [['issue'], ['claim']] as const) {
+        const broken = build(kinds);
+        expect(await refusal(broken.svc.update(CALLER, issue(ISSUE)))).toEqual(['unavailable', 'Could not check access to this case']);
+        expect(broken.calls).toEqual([]);
+      }
+      expect(calls).toEqual([]);
+    });
+
+    it('checks the Caller, whatever user id the body carries; an edge caller stays inside its case list', async () => {
+      const { svc, calls, lookups } = build();
+      expect(await refusal(svc.update(as(STRANGER), issue(ISSUE, { nUserid: ME, nMasterid: ME })))).toEqual(['forbidden', 'You are not permitted to change this issue']);
+      expect(lookups).toEqual([['issue', STRANGER, [ISSUE]]]);
+      const edge = as(BOTH, { family: 'edge-online', caseScope: [CASE_B] });
+      expect(await refusal(svc.update(edge, issue(ISSUE)))).toEqual(['forbidden', 'You are not permitted to change this issue']);
+      expect(calls).toEqual([]);
+    });
+
+    it('M1: the gate runs before the stored colour is read, so a stranger learns nothing about a foreign issue', async () => {
+      const { svc, calls, reads } = build();
+      expect(await refusal(svc.update(as(STRANGER), issue(ISSUE, { cColor: 'FFFF00' })))).toEqual(['forbidden', 'You are not permitted to change this issue']);
+      expect(reads).toEqual([CASE_OBJECTS_ACCESS_SQL.issue]);
+      expect(calls).toEqual([]);
     });
   });
 
