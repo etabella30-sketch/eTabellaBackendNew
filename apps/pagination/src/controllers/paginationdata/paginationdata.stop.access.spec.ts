@@ -8,6 +8,7 @@ import { CaseAccessGateService } from '@app/global/case-access';
 import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
 import { HttpErrorFilter } from '@app/global/middleware/exception';
 import { LogService } from '@app/global/utility/log/log.service';
+import { EventLogService } from '@app/global/utility/event-log/event-log.service';
 import {
     ADMIN, bearer, CASE_A, CASE_ADMIN, CASE_ADMIN_B, CASE_B, caseObjectWorld, ENDED, ENDED_CASE_ADMIN, INACTIVE, INACTIVE_CASE_ADMIN,
     jwtConfig, MEMBER, STRANGER,
@@ -39,6 +40,9 @@ const world = caseObjectWorld({ paginationTask: { [P_A]: CASE_A, [P_B]: CASE_B, 
 const db = { rowQuery: world.rowQuery, executeRef: jest.fn(async (..._args: any[]) => ({ success: true, data: [[{}]] })) };
 const running = () => [{ nPtaskid: P_A, isProcess: true }, { nPtaskid: P_B, isProcess: true }];
 const paginate = { update_final: jest.fn(), paginationProcess: running() };
+// Task 21: the audit entry goes through the shared log_insert helper (EventLogService); a failed write is logged here.
+const eventLog = { insertLog: jest.fn(async (..._args: any[]): Promise<any> => [{ nLogid: 'f0000000-0000-4000-8000-000000000001' }]) };
+const logService = { info: jest.fn(), error: jest.fn() };
 
 @Module({
     controllers: [PaginationdataController],
@@ -46,7 +50,8 @@ const paginate = { update_final: jest.fn(), paginationProcess: running() };
         PaginationdataService,
         { provide: PaginateService, useValue: paginate },
         { provide: UtilityService, useValue: {} },
-        { provide: LogService, useValue: { info: jest.fn(), error: jest.fn() } },
+        { provide: LogService, useValue: logService },
+        { provide: EventLogService, useValue: eventLog },
         { provide: getQueueToken('pagination-queue'), useValue: { on: jest.fn() } },
         { provide: DbService, useValue: db },
         { provide: CaseAccessGateService, useValue: world.gate },
@@ -186,5 +191,65 @@ describe('POST /paginationdata/stoppagination: only a Case Admin of the job\'s c
         expect((await stop(CASE_ADMIN, { nPtaskid: P_A, nMasterid: MEMBER })).status).toBe(201);
         expect(paginate.update_final.mock.calls).toEqual([[P_A, CASE_ADMIN, 'S']]);
         expect(world.lookups()).toEqual([['paginationTask (Case Admin)', MEMBER, [P_A]], ['paginationTask (Case Admin)', CASE_ADMIN, [P_A]]]);
+    });
+
+    describe('Task 21 audit entry (UserLog through log_insert, category 25 "Pagitaton", et_log_user)', () => {
+        const entryFor = (nMasterid: string, nPtaskid: string, nCaseid: string | null) => ({
+            nLCatid: 25,
+            nMasterid,
+            cRemark: 'Pagination stopped',
+            jData: { nPtaskid, nCaseid, dStopDt: expect.any(String) },
+        });
+
+        it('PaginationdataModule provides the shared log helper the controller writes through', () => {
+            expect(Reflect.getMetadata('providers', PaginationdataModule)).toContain(EventLogService);
+        });
+
+        it('a Case Admin\'s stop writes one entry after the stop: who (token user), when, which job, which case', async () => {
+            const before = Date.now();
+            expect((await stop(CASE_ADMIN, { nPtaskid: P_A })).status).toBe(201);
+            expect(eventLog.insertLog.mock.calls).toEqual([[entryFor(CASE_ADMIN, P_A, CASE_A)]]);
+            const when = Date.parse(eventLog.insertLog.mock.calls[0][0].jData.dStopDt);
+            expect(when).toBeGreaterThanOrEqual(before);
+            expect(when).toBeLessThanOrEqual(Date.now());
+            expect(paginate.update_final.mock.invocationCallOrder[0]).toBeLessThan(eventLog.insertLog.mock.invocationCallOrder[0]);
+            expect(logService.error).not.toHaveBeenCalled();
+        });
+
+        it('a platform admin\'s stop is recorded too, with the job\'s case (null for a job with no case)', async () => {
+            for (const nPtaskid of [P_B, P_NONE]) expect((await stop(ADMIN, { nPtaskid })).status).toBe(201);
+            expect(eventLog.insertLog.mock.calls).toEqual([[entryFor(ADMIN, P_B, CASE_B)], [entryFor(ADMIN, P_NONE, null)]]);
+        });
+
+        it('records the token user and the server-resolved case, never the body\'s user id', async () => {
+            expect((await stop(CASE_ADMIN, { nPtaskid: P_A.toUpperCase(), nMasterid: MEMBER })).status).toBe(201);
+            expect(eventLog.insertLog.mock.calls).toEqual([[entryFor(CASE_ADMIN, P_A, CASE_A)]]);
+        });
+
+        it('writes nothing on a refusal, a 400 or a failed look-up', async () => {
+            for (const [user, nPtaskid] of [[MEMBER, P_A], [CASE_ADMIN_B, P_A], [ENDED_CASE_ADMIN, P_A], [STRANGER, P_A], [CASE_ADMIN, 'bad']]) {
+                expect([403, 400]).toContain((await stop(user, { nPtaskid })).status);
+            }
+            world.failNext();
+            expect((await stop(CASE_ADMIN, { nPtaskid: P_A })).status).toBe(500);
+            expect(eventLog.insertLog).not.toHaveBeenCalled();
+        });
+
+        it('a failed audit write is logged and the completed stop is still answered as done', async () => {
+            eventLog.insertLog.mockRejectedValueOnce(new Error('connection lost'));
+            const thrown = await stop(CASE_ADMIN, { nPtaskid: P_A });
+            eventLog.insertLog.mockResolvedValueOnce({ msg: -1, value: 'Failed to insert log', error: 'boom' });
+            const refused = await stop(ADMIN, { nPtaskid: P_B });
+            for (const res of [thrown, refused]) {
+                expect(res.status).toBe(201);
+                expect(res.body).toEqual({ msg: 1, value: 'File Pagination in process' });
+            }
+            expect(paginate.update_final.mock.calls).toEqual([[P_A, CASE_ADMIN, 'S'], [P_B, ADMIN, 'S']]);
+            expect(logService.error).toHaveBeenCalledTimes(2);
+            expect(logService.error.mock.calls[0][0]).toContain(P_A);
+            expect(logService.error.mock.calls[0][0]).toContain('connection lost');
+            expect(logService.error.mock.calls[1][0]).toContain(P_B);
+            expect(logService.error.mock.calls[1][0]).toContain('boom');
+        });
     });
 });

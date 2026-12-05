@@ -12,6 +12,7 @@ import { KafkaModule } from '@app/global/modules/kafka.module';
 import { SharedModule } from '../shared/shared.module';
 import { CaseAdminMiddleware } from '@app/global/middleware/case.admin.middleware';
 import { DeleteProcessor } from '../../processor/filedelete.process';
+import { EventLogService } from '@app/global/utility/event-log/event-log.service';
 
 @Module({
     imports: [SharedModule, KafkaModule.register('etabella-pagination', 'pagination-group'),
@@ -41,7 +42,8 @@ import { DeleteProcessor } from '../../processor/filedelete.process';
 
     ],
     controllers: [PaginationdataController],
-    providers: [PaginationdataService, UtilityService, LogService, paginationProcessor, PaginateService, DeleteProcessor]
+    // EventLogService: the shared log_insert helper; the stop route records who stopped which job (Task 21).
+    providers: [PaginationdataService, UtilityService, LogService, paginationProcessor, PaginateService, DeleteProcessor, EventLogService]
 })
 export class PaginationdataModule implements NestModule {
     configure(consumer: MiddlewareConsumer) {
