@@ -46,6 +46,7 @@
     ],
     "mipl-queue": [],
     "permissions": [
+      "batchfile",
       "coreapi",
       "realtime-server",
       "socket-app",
