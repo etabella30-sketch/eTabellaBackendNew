@@ -6,10 +6,11 @@ import { JwtMiddleware } from '@app/global/middleware/jwt.middleware';
 import { TeamDataController } from '../../controllers/team/team-data.controller';
 import { TeamDataService } from '../../services/team/team-data/team-data.service';
 import { PasswordHashService } from '@app/global/utility/cryptography/password-hash.service';
+import { CaseAccessModule } from '@app/global/case-access';
 import { CaseAdminMiddleware } from '@app/global/middleware/case.admin.middleware';
 
 @Module({
-    imports: [SharedModule],
+    imports: [SharedModule, CaseAccessModule],
     controllers: [TeamDataController, TeamSetupController],
     providers: [TeamSetupService, TeamDataService, PasswordHashService],
 })
@@ -26,6 +27,8 @@ export class TeamSetupModule implements NestModule {
                     // userbuilder / userdelete authorise in TeamSetupService: a user's own
                     // profile save carries no nCaseid, so a route-level case gate would block it.
                     { path: 'team-setup/assignteam', method: RequestMethod.ALL },
+                    { path: 'team-setup/accesslimits', method: RequestMethod.ALL },
+                    { path: 'team-setup/accesslimit', method: RequestMethod.ALL },
                     { path: 'team-data/teamlist', method: RequestMethod.ALL },
                 );
     }

@@ -1,6 +1,7 @@
 import { ForbiddenException, InternalServerErrorException, Logger } from '@nestjs/common';
 import { DbService } from '@app/global/db/pg/db.service';
 import { KEY_CASE_ACCESS_SQL } from '@app/global/utility/filesystem/case-file-access';
+import { assertCaseAccessLimit, CaseAccessGateService, caseAccessException, isCaseAccessEnforced, lookupIsAdmin } from '@app/global/case-access';
 
 const logger = new Logger('DownloadAccess');
 
@@ -185,4 +186,76 @@ export function presentReportCase(params: unknown): string | null {
     } catch {
         return null;
     }
+}
+
+/**
+ * The cases a document key names, for the access limit ($1 caller, $2 uuid case or null, $3 legacy integer case or
+ * null), each with whether the caller is a team member of it.
+ */
+export const KEY_OWN_CASES_SQL = `
+SELECT c."nCaseid"::text AS "nCaseid",
+       EXISTS (SELECT 1 FROM "TeamRelation" tr WHERE tr."nCaseid" = c."nCaseid" AND tr."nUserid" = $1::uuid) AS "bMember"
+FROM "CaseMaster" c
+WHERE c."nCaseid" = $2::uuid OR c."ZnCaseid" = $3::int
+`;
+
+/**
+ * The cases the caller is a team member of that hold a document stored under exactly this key ($1 caller, $2 key):
+ * the case rule's second chance (a document can sit under another case's folder). BundleDetail.cPath has no index, so
+ * this scans it: it runs only for a caller who is not a member of the case the key names.
+ */
+export const KEY_DOCUMENT_CASES_SQL = `
+SELECT s."nCaseid"::text AS "nCaseid"
+FROM "BundleDetail" bd
+LEFT JOIN "BundleMaster" bm ON bm."nBundleid" = bd."nBundleid"
+JOIN "SectionMaster" s ON s."nSectionid" = COALESCE(bd."nSectionid", bm."nSectionid")
+JOIN "TeamRelation" tr ON tr."nCaseid" = s."nCaseid" AND tr."nUserid" = $1::uuid
+WHERE bd."cPath" = $2
+`;
+
+/** Rows of a look-up for the access limit; 503 (the interceptor's body) when it failed. */
+export async function limitRowsOf(db: RowDb, sql: string, params: unknown[]): Promise<any[]> {
+    let res: any;
+    try {
+        res = await db.rowQuery(sql, params);
+    } catch (error) {
+        res = { success: false, error };
+    }
+    if (!res?.success || !Array.isArray(res.data)) {
+        logger.error(`case look-up for the access limit failed: ${res?.error?.message ?? res?.error ?? 'the query returned no result'}`);
+        throw caseAccessException({ kind: 'unavailable' });
+    }
+    return res.data;
+}
+
+/** nCaseid of each row of a look-up for the access limit. */
+export async function caseIdsOf(db: RowDb, sql: string, params: unknown[]): Promise<string[]> {
+    const rows = await limitRowsOf(db, sql, params);
+    return rows.map((row: any) => row?.nCaseid).filter((id: unknown): id is string => typeof id === 'string');
+}
+
+/**
+ * Per-case access limit for the selection routes, after assertCaseAccess: refuses a caller whose access to
+ * `nCaseid` has ended (403, same body as the interceptor), 503 when the check fails. Inert unless CASE_ACCESS_ENFORCE.
+ * `isAdmin` is the middleware's answer (CallerIsAdmin); undefined makes the helper look it up.
+ */
+export async function assertCaseWithinLimit(gate: Pick<CaseAccessGateService, 'check'>, db: RowDb, nMasterid: unknown, nCaseid: unknown, isAdmin?: boolean): Promise<void> {
+    await assertCaseAccessLimit(gate, db, nMasterid, [{ nCaseid }], undefined, isAdmin);
+}
+
+/**
+ * Per-case access limit for GET /download?cPath, after assertCanReadObject. Order: switch, admin (nothing else is
+ * looked up for an admin), the key's own case (uuid, or the legacy integer looked up); only a caller who is not a
+ * member of that case also has the cases of documents stored under this key checked (the second chance). A key that
+ * is not a case document names no case here (the existing gate refuses it).
+ */
+export async function assertKeyWithinLimit(gate: Pick<CaseAccessGateService, 'check'>, db: RowDb, nMasterid: unknown, cPath: unknown, isAdmin?: boolean): Promise<void> {
+    if (!isCaseAccessEnforced()) return;
+    const key = parseDocumentKey(cPath);
+    if (!key || typeof nMasterid !== 'string' || !UUID_RE.test(nMasterid)) return;
+    if (isAdmin === true || (isAdmin === undefined && await lookupIsAdmin(db, nMasterid))) return;
+    const own = await limitRowsOf(db, KEY_OWN_CASES_SQL, [nMasterid, key.nCaseid, key.nZnCaseid]);
+    const ids = own.map((row: any) => row?.nCaseid).filter((id: unknown): id is string => typeof id === 'string');
+    if (!own.some((row: any) => row?.bMember === true)) ids.push(...await caseIdsOf(db, KEY_DOCUMENT_CASES_SQL, [nMasterid, cPath]));
+    if (ids.length) await assertCaseAccessLimit(gate, db, nMasterid, [...new Set(ids)].map((nCaseid) => ({ nCaseid })), undefined, false);
 }

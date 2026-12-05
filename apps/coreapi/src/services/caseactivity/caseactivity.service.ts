@@ -1,16 +1,24 @@
-import { BadRequestException, ForbiddenException, Injectable, InternalServerErrorException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, InternalServerErrorException, Logger } from '@nestjs/common';
 import * as moment from 'moment-timezone';
 import { ATTENTION_ACCESS, ATTENTION_LIST, ATTENTION_SUMMARY } from './attention-documents.query';
 import { CaseLSReq, ConnectionsReq, dwdpathReq, ScanPaginationReq, UserLlogReq, UserLSReq } from '../../interfaces/caseactivity.interface';
 import { DbService } from '@app/global/db/pg/db.service';
+import { assertCaseAccessLimit, CaseAccessGateService } from '@app/global/case-access';
+import { CASE_MEMBER_SQL, caseMemberParams, hasCaseMemberRow, isUuidText } from '@app/permissions';
 import { DownloadexcelService } from './downloadexcel/downloadexcel.service';
+import { parseCaseActivityDownload, resolveInsideAssets } from './caseactivity-download-path';
 import { S3Client, ListObjectsV2Command, HeadObjectCommand } from '@aws-sdk/client-s3';
 import { Agent } from 'https';
 import { NodeHttpHandler } from '@aws-sdk/node-http-handler';
 import { ConfigService } from '@nestjs/config';
-import * as path from 'path';
-import { resolveInside } from '@app/global/utility/filesystem/safe-path';
-import { caseFileAccess, CaseFileAccess } from '@app/global/utility/filesystem/case-file-access';
+
+/** GET caseactivity/download: its own reply bodies (never a path or an error text) and its log. */
+const downloadLogger = new Logger('CaseactivityDownload');
+const invalidFile = () => ({ msg: -1, value: 'Invalid file.' });
+const caseRefused = () => ({ msg: -1, value: 'Case access required' });
+const checkFailed = () => ({ msg: -1, value: 'Could not check access to this file.' });
+const fileNotFound = () => ({ msg: -1, value: 'File not found.' });
+const downloadFailed = () => ({ msg: -1, value: 'Could not download the file.' });
 
 @Injectable()
 export class CaseactivityService {
@@ -57,7 +65,7 @@ export class CaseactivityService {
     bucketName: string = this.config.get('DO_SPACES_BUCKET_NAME');
 
     filepath: string = this.config.get<string>('ASSETS');
-    constructor(private db: DbService, private dwexcel: DownloadexcelService, private config: ConfigService) {
+    constructor(private db: DbService, private dwexcel: DownloadexcelService, private config: ConfigService, private gate: CaseAccessGateService) {
         const agent = new Agent({ keepAlive: true, maxSockets: 50, keepAliveMsecs: 60000 });
         this.s3Client = new S3Client({
             region: 'sgp1', // Set your DigitalOcean region
@@ -227,26 +235,50 @@ export class CaseactivityService {
         }
     }
 
-    async downloadFile(query: dwdpathReq, res: any) {
-        console.log('Download batch file req', query)
-        const filePath = resolveInside(this.filepath, query.cPath);
-        if (!filePath) {
-            console.error(`caseactivity/download: refused a path outside ASSETS (user ${query.nMasterid})`);
-            return res.status(400).json({ message: 'Invalid file path' });
-        }
-        // Generated files live in doc/case<uuid>/: only members of that case (or a global admin).
-        const access: CaseFileAccess = await caseFileAccess(this.db, query.nMasterid, this.filepath, filePath);
-        if (access.ok === false) {
-            console.error(`caseactivity/download: refused a file outside the caller's cases (${access.status}, user ${query.nMasterid})`);
-            return access.status === 500
-                ? res.status(500).json({ message: 'Could not check access to this file.' })
-                : res.status(403).json({ message: 'You are not permitted to download this file.' });
-        }
-        res.download(filePath, path.basename(filePath), (err) => {
-            if (err) {
-                console.error('caseactivity/download failed:', err);
-                if (!res.headersSent) res.status(500).send({ message: 'Could not download the file.' });
+    /**
+     * GET caseactivity/download serves only the case export downlaodscan_paginate wrote (parseCaseActivityDownload),
+     * to the verified caller (`nUserid` from the stamped etCaller, `isAdmin` from the sign-in middleware; never the
+     * query's nMasterid). The producer has no case check of its own, so the rule is: a platform admin, or a member of
+     * the export's case (CASE_MEMBER_SQL); then the per-case access limit; then the file must resolve inside ASSETS.
+     * Nothing touches the file system before the path is accepted; a failed look-up refuses.
+     */
+    async downloadFile(query: dwdpathReq, res: any, nUserid: unknown, isAdmin?: boolean): Promise<void> {
+        const file = parseCaseActivityDownload(query?.cPath);
+        if (!file) throw new BadRequestException(invalidFile());
+        if (!isUuidText(nUserid)) throw new ForbiddenException(caseRefused());
+
+        if (isAdmin !== true) {
+            const params = caseMemberParams(file.nCaseid, nUserid);
+            if (!params) throw new ForbiddenException(caseRefused());
+            let found: any;
+            try {
+                found = await this.db.rowQuery(CASE_MEMBER_SQL, [params[0], params[1]]);
+            } catch {
+                found = null;
             }
+            if (!found?.success) {
+                downloadLogger.error(`membership look-up failed: case=${file.nCaseid}`);
+                throw new InternalServerErrorException(checkFailed());
+            }
+            if (!hasCaseMemberRow(found.data)) throw new ForbiddenException(caseRefused());
+        }
+
+        await assertCaseAccessLimit(this.gate, this.db, nUserid, [{ nCaseid: file.nCaseid }], undefined, isAdmin);
+
+        if (typeof this.filepath !== 'string' || this.filepath === '') {
+            downloadLogger.error('ASSETS is not configured');
+            throw new InternalServerErrorException(downloadFailed());
+        }
+        const full = resolveInsideAssets(this.filepath, file.relPath);
+        if (!full) throw new BadRequestException(invalidFile());
+
+        res.download(full, file.fileName, (err: any) => {
+            if (!err) return;
+            const code = typeof err.code === 'string' && /^[A-Z0-9_]{1,32}$/.test(err.code) ? err.code : 'error';
+            downloadLogger.warn(`download failed: case=${file.nCaseid} file=${file.fileName} code=${code}`);
+            if (res.headersSent) return;
+            const missing = err.code === 'ENOENT' || err.status === 404 || err.statusCode === 404;
+            res.status(missing ? 404 : 500).send(missing ? fileNotFound() : downloadFailed());
         });
     }
 }

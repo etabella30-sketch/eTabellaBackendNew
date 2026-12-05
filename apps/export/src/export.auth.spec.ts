@@ -1,15 +1,17 @@
 import { INestApplication, MiddlewareConsumer, Module, NestModule, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { APP_INTERCEPTOR } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
 import * as cookieParser from 'cookie-parser';
 import * as jwt from 'jsonwebtoken';
 import * as request from 'supertest';
 import { DbService } from '@app/global/db/pg/db.service';
+import { CaseAccessGateService, CaseAccessInterceptor } from '@app/global/case-access';
 import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
 import { HttpErrorFilter } from '@app/global/middleware/exception';
 import { CASE_ACCESS_SQL, FILES_IN_CASE_SQL } from 'apps/download/src/auth/download-access';
 import { issueDownloadTicket } from 'apps/download/src/auth/download-ticket';
-import { EXPORT_KEY_ACCESS_SQL, EXPORT_RERUN_ACCESS_SQL } from './auth/export-access';
+import { EXPORT_KEY_ACCESS_SQL, EXPORT_KEY_CASES_SQL, EXPORT_RERUN_ACCESS_SQL } from './auth/export-access';
 import { ExportModule } from './export.module';
 import { ExportService } from './export.service';
 import { ExportFileService } from './services/export-file/export-file.service';
@@ -87,12 +89,15 @@ const lookups = async (sql: string, p: any[]) => {
         const [c, ids] = p;
         return row(!ids.some((id: string) => id in docCase && docCase[id] !== c));
     }
+    // the access limit's look-up of the case an export file belongs to (only asked while CASE_ACCESS_ENFORCE is on)
+    if (sql === EXPORT_KEY_CASES_SQL) return { success: true, data: exportsTable.filter((e) => e.paths.includes(p[0])).map((e) => ({ nCaseid: e.c })) };
     if (sql.includes('"OutputDataExport"')) {
         const [u, id] = p;
         return row(dataExportsTable.some((e) => e.id === id && e.creator === u && (admins.has(u) || member(u, e.c))));
     }
     return { success: false, error: 'unexpected SQL' };
 };
+const gate = { check: jest.fn(async (..._args: unknown[]): Promise<any> => ({ kind: 'pass' })) };
 const rowQuery = jest.fn(lookups);
 const db = { rowQuery, executeRef: jest.fn(async () => ({ success: true, data: [] })) };
 const boundBrowser = async (key: string) => JSON.stringify(BROWSERS[key.replace('user/', '')] ?? null);
@@ -119,6 +124,7 @@ const dataExportService = {
         { provide: ExportFileService, useValue: exportFileService },
         { provide: DataExportService, useValue: dataExportService },
         { provide: DbService, useValue: db },
+        { provide: CaseAccessGateService, useValue: gate },
         { provide: RedisDbService, useValue: rds },
         { provide: ConfigService, useValue: { get: (k: string) => (k === 'JWT_SECRET' ? SECRET : undefined) } },
     ],
@@ -378,5 +384,107 @@ describe('export app: sign-in and gates', () => {
             }
             expect(dataExportService.regenerate).not.toHaveBeenCalled();
         });
+    });
+    describe('per-case access limit (switch on, the gate says the caller access has ended)', () => {
+        const saved = process.env.CASE_ACCESS_ENFORCE;
+        beforeEach(() => { process.env.CASE_ACCESS_ENFORCE = 'true'; gate.check.mockImplementation(async () => ({ kind: 'ended', nCaseid: CASE_A })); });
+        afterEach(() => {
+            gate.check.mockImplementation(async () => ({ kind: 'pass' }));
+            if (saved === undefined) delete process.env.CASE_ACCESS_ENFORCE; else process.env.CASE_ACCESS_ENFORCE = saved;
+        });
+
+        it('GET /download: an ended member gets the 403 body and the file is never opened', async () => {
+            const res = await http().get(fileUrl(A_SINGLE)).set(bearer(MEMBER));
+            expect(res.status).toBe(403);
+            // The app's HttpErrorFilter wraps the exception body: it travels as JSON text in detailedError.
+            expect(res.body).toMatchObject({ statusCode: 403, message: 'Your access to this case has ended.' });
+            expect(JSON.parse(res.body.detailedError)).toEqual({ message: 'Your access to this case has ended.', cCode: 'case_access_ended', nCaseid: CASE_A });
+            expect(exportService.downloadFile).not.toHaveBeenCalled();
+        });
+
+        it('an admin is not asked and is served; with the switch off an ended member is served', async () => {
+            const res = await http().get(fileUrl(A_SINGLE)).set(bearer(ADMIN));
+            expect(res.status).toBe(200);
+            expect(gate.check).not.toHaveBeenCalled();
+            delete process.env.CASE_ACCESS_ENFORCE;
+            expect((await http().get(fileUrl(A_SINGLE)).set(bearer(MEMBER))).status).toBe(200);
+            expect(gate.check).not.toHaveBeenCalled();
+        });
+    });
+});
+
+@Module({
+    controllers: Reflect.getMetadata('controllers', ExportModule),
+    providers: [...Reflect.getMetadata('providers', HarnessModule), { provide: APP_INTERCEPTOR, useClass: CaseAccessInterceptor }],
+})
+class InterceptedHarnessModule implements NestModule {
+    configure(consumer: MiddlewareConsumer) {
+        (ExportModule.prototype as any).configure?.call(this, consumer);
+    }
+}
+
+describe('export app: a person whose access has not ended (switch on, the gate answers pass)', () => {
+    let app: INestApplication;
+    const saved = process.env.CASE_ACCESS_ENFORCE;
+    beforeAll(async () => {
+        jest.spyOn(console, 'log').mockImplementation(() => undefined);
+        jest.spyOn(console, 'error').mockImplementation(() => undefined);
+        const moduleRef = await Test.createTestingModule({ imports: [HarnessModule] }).compile();
+        app = moduleRef.createNestApplication({ logger: false });
+        app.use(cookieParser());
+        app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
+        app.useGlobalFilters(new HttpErrorFilter());
+        await app.init();
+    });
+    afterAll(async () => { await app?.close(); jest.restoreAllMocks(); });
+    beforeEach(() => { jest.clearAllMocks(); process.env.CASE_ACCESS_ENFORCE = 'true'; gate.check.mockImplementation(async () => ({ kind: 'pass' })); });
+    afterEach(() => { if (saved === undefined) delete process.env.CASE_ACCESS_ENFORCE; else process.env.CASE_ACCESS_ENFORCE = saved; });
+
+    it('GET /download: a non-admin member is served, and the gate was asked', async () => {
+        const res = await request(app.getHttpServer()).get(fileUrl(A_SINGLE)).set(bearer(MEMBER));
+        expect(res.status).toBe(200);
+        expect(gate.check).toHaveBeenCalled();
+        expect(exportService.downloadFile).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('export app: CaseAccessInterceptor registered as in the app module (switch on)', () => {
+    let app: INestApplication;
+    const saved = process.env.CASE_ACCESS_ENFORCE;
+    beforeAll(async () => {
+        jest.spyOn(console, 'log').mockImplementation(() => undefined);
+        jest.spyOn(console, 'error').mockImplementation(() => undefined);
+        jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const moduleRef = await Test.createTestingModule({ imports: [InterceptedHarnessModule] }).compile();
+        app = moduleRef.createNestApplication({ logger: false });
+        app.use(cookieParser());
+        app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
+        app.useGlobalFilters(new HttpErrorFilter());
+        await app.init();
+    });
+    afterAll(async () => { await app?.close(); jest.restoreAllMocks(); });
+    beforeEach(() => { jest.clearAllMocks(); process.env.CASE_ACCESS_ENFORCE = 'true'; });
+    afterEach(() => {
+        gate.check.mockImplementation(async () => ({ kind: 'pass' }));
+        if (saved === undefined) delete process.env.CASE_ACCESS_ENFORCE; else process.env.CASE_ACCESS_ENFORCE = saved;
+    });
+    const send = () => request(app.getHttpServer()).post('/export-file/exportwithannot').set(bearer(MEMBER)).send(annotBody(CASE_A, [DOC_A]));
+
+    it('ended: the interceptor answers the 403 wire body before the handler or any helper query runs', async () => {
+        gate.check.mockImplementation(async () => ({ kind: 'ended', nCaseid: CASE_A }));
+        const res = await send();
+        expect(res.status).toBe(403);
+        expect(res.body).toMatchObject({ statusCode: 403, message: 'Your access to this case has ended.' });
+        expect(JSON.parse(res.body.detailedError)).toEqual({ message: 'Your access to this case has ended.', cCode: 'case_access_ended', nCaseid: CASE_A });
+        expect(exportFileService.exportWithannot).not.toHaveBeenCalled();
+        expect(rowQuery).not.toHaveBeenCalled();
+    });
+
+    it('pass: the handler runs', async () => {
+        gate.check.mockImplementation(async () => ({ kind: 'pass' }));
+        const res = await send();
+        expect(res.status).toBe(201);
+        expect(gate.check).toHaveBeenCalled();
+        expect(exportFileService.exportWithannot).toHaveBeenCalledTimes(1);
     });
 });

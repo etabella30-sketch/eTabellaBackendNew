@@ -1,10 +1,12 @@
 import { INestApplication, MiddlewareConsumer, Module, NestModule, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { APP_INTERCEPTOR } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
 import * as cookieParser from 'cookie-parser';
 import * as jwt from 'jsonwebtoken';
 import * as request from 'supertest';
 import { DbService } from '@app/global/db/pg/db.service';
+import { CaseAccessGateService, CaseAccessInterceptor } from '@app/global/case-access';
 import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
 import { HttpErrorFilter } from '@app/global/middleware/exception';
 import { EventLogService } from '@app/global/utility/event-log/event-log.service';
@@ -70,8 +72,11 @@ const rowQuery = jest.fn(async (sql: string, p: any[]) => {
         const [c, ids] = p;
         return row(!ids.some((id: string) => id in docCase && docCase[id] !== c));
     }
+    // the access limit's look-up of the key's own case (only asked while CASE_ACCESS_ENFORCE is on)
+    if (/bMember/.test(sql)) return { success: true, data: [{ nCaseid: CASE_A, bMember: true }] };
     return { success: false, error: 'unexpected SQL' };
 });
+const gate = { check: jest.fn(async (..._args: unknown[]): Promise<any> => ({ kind: 'pass' })) };
 const db = { rowQuery, executeRef: jest.fn(async () => ({ success: true, data: [] })) };
 const rds = {
     getValue: jest.fn(async (key: string) => JSON.stringify(BROWSERS[key.replace('user/', '')] ?? null)),
@@ -94,6 +99,7 @@ const eventLog = { insertLog: jest.fn(async () => undefined) };
         { provide: PresentReportService, useValue: reports },
         { provide: EventLogService, useValue: eventLog },
         { provide: DbService, useValue: db },
+        { provide: CaseAccessGateService, useValue: gate },
         { provide: RedisDbService, useValue: rds },
         { provide: ConfigService, useValue: { get: (k: string) => (k === 'JWT_SECRET' ? SECRET : undefined) } },
     ],
@@ -405,5 +411,113 @@ describe('download app: sign-in, tickets and read gates', () => {
             }
             expect(files.downloadfilesWithHyperLink).toHaveBeenCalledTimes(4);
         });
+    });
+    describe('per-case access limit (switch on, the gate says the caller access has ended)', () => {
+        const saved = process.env.CASE_ACCESS_ENFORCE;
+        beforeEach(() => { process.env.CASE_ACCESS_ENFORCE = 'true'; gate.check.mockImplementation(async () => ({ kind: 'ended', nCaseid: CASE_A })); });
+        afterEach(() => {
+            gate.check.mockImplementation(async () => ({ kind: 'pass' }));
+            if (saved === undefined) delete process.env.CASE_ACCESS_ENFORCE; else process.env.CASE_ACCESS_ENFORCE = saved;
+        });
+
+        it.each([
+            ['GET /download', docUrl(`doc/case${CASE_A}/dc_1.pdf`)],
+            ['GET /download/downloadfile', `/download/downloadfile?${selection(CASE_A, SEC_A)}`],
+        ])('%s: an ended member gets the 403 body and nothing is streamed', async (_name, url) => {
+            const res = await http().get(url).set(bearer(MEMBER));
+            expect(res.status).toBe(403);
+            // The app's HttpErrorFilter wraps the exception body: it travels as JSON text in detailedError.
+            expect(res.body).toMatchObject({ statusCode: 403, message: 'Your access to this case has ended.' });
+            expect(JSON.parse(res.body.detailedError)).toEqual({ message: 'Your access to this case has ended.', cCode: 'case_access_ended', nCaseid: CASE_A });
+            expect(served()).toBe(0);
+        });
+
+        it('an admin is not asked (no gate call) and the file is served', async () => {
+            const res = await http().get(docUrl(`doc/case${CASE_A}/dc_1.pdf`)).set(bearer(ADMIN));
+            expect(res.status).toBe(200);
+            expect(gate.check).not.toHaveBeenCalled();
+        });
+
+        it('with the switch off the same ended member is served', async () => {
+            delete process.env.CASE_ACCESS_ENFORCE;
+            const res = await http().get(docUrl(`doc/case${CASE_A}/dc_1.pdf`)).set(bearer(MEMBER));
+            expect(res.status).toBe(200);
+            expect(gate.check).not.toHaveBeenCalled();
+        });
+    });
+});
+
+@Module({
+    controllers: Reflect.getMetadata('controllers', DownloadModule),
+    providers: [...Reflect.getMetadata('providers', HarnessModule), { provide: APP_INTERCEPTOR, useClass: CaseAccessInterceptor }],
+})
+class InterceptedHarnessModule implements NestModule {
+    configure(consumer: MiddlewareConsumer) {
+        (DownloadModule.prototype as any).configure?.call(this, consumer);
+    }
+}
+
+describe('download app: a person whose access has not ended (switch on, the gate answers pass)', () => {
+    let app: INestApplication;
+    const saved = process.env.CASE_ACCESS_ENFORCE;
+    beforeAll(async () => {
+        jest.spyOn(console, 'log').mockImplementation(() => undefined);
+        jest.spyOn(console, 'error').mockImplementation(() => undefined);
+        const moduleRef = await Test.createTestingModule({ imports: [HarnessModule] }).compile();
+        app = moduleRef.createNestApplication({ logger: false });
+        app.use(cookieParser());
+        app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
+        app.useGlobalFilters(new HttpErrorFilter());
+        await app.init();
+    });
+    afterAll(async () => { await app?.close(); jest.restoreAllMocks(); });
+    beforeEach(() => { jest.clearAllMocks(); process.env.CASE_ACCESS_ENFORCE = 'true'; gate.check.mockImplementation(async () => ({ kind: 'pass' })); });
+    afterEach(() => { if (saved === undefined) delete process.env.CASE_ACCESS_ENFORCE; else process.env.CASE_ACCESS_ENFORCE = saved; });
+
+    it('a non-admin member is served, and the gate was asked', async () => {
+        const res = await request(app.getHttpServer()).get(docUrl(`doc/case${CASE_A}/dc_1.pdf`)).set(bearer(MEMBER));
+        expect(res.status).toBe(200);
+        expect(gate.check).toHaveBeenCalled();
+        expect(served()).toBeGreaterThan(0);
+    });
+});
+
+describe('download app: CaseAccessInterceptor registered as in the app module (switch on)', () => {
+    let app: INestApplication;
+    const saved = process.env.CASE_ACCESS_ENFORCE;
+    beforeAll(async () => {
+        jest.spyOn(console, 'log').mockImplementation(() => undefined);
+        jest.spyOn(console, 'error').mockImplementation(() => undefined);
+        jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const moduleRef = await Test.createTestingModule({ imports: [InterceptedHarnessModule] }).compile();
+        app = moduleRef.createNestApplication({ logger: false });
+        app.use(cookieParser());
+        app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
+        app.useGlobalFilters(new HttpErrorFilter());
+        await app.init();
+    });
+    afterAll(async () => { await app?.close(); jest.restoreAllMocks(); });
+    beforeEach(() => { jest.clearAllMocks(); process.env.CASE_ACCESS_ENFORCE = 'true'; });
+    afterEach(() => {
+        gate.check.mockImplementation(async () => ({ kind: 'pass' }));
+        if (saved === undefined) delete process.env.CASE_ACCESS_ENFORCE; else process.env.CASE_ACCESS_ENFORCE = saved;
+    });
+
+    it('ended: the interceptor answers the 403 wire body before the handler or any helper query runs', async () => {
+        gate.check.mockImplementation(async () => ({ kind: 'ended', nCaseid: CASE_A }));
+        const res = await request(app.getHttpServer()).get(`/download/downloadfile?${selection(CASE_A, SEC_A)}`).set(bearer(MEMBER));
+        expect(res.status).toBe(403);
+        expect(res.body).toMatchObject({ statusCode: 403, message: 'Your access to this case has ended.' });
+        expect(JSON.parse(res.body.detailedError)).toEqual({ message: 'Your access to this case has ended.', cCode: 'case_access_ended', nCaseid: CASE_A });
+        expect(served()).toBe(0);
+        expect(rowQuery).not.toHaveBeenCalled();
+    });
+
+    it('pass: the handler runs', async () => {
+        gate.check.mockImplementation(async () => ({ kind: 'pass' }));
+        const res = await request(app.getHttpServer()).get(`/download/downloadfile?${selection(CASE_A, SEC_A)}`).set(bearer(MEMBER));
+        expect(res.status).toBe(200);
+        expect(gate.check).toHaveBeenCalled();
+        expect(served()).toBeGreaterThan(0);
     });
 });

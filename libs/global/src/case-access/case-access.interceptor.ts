@@ -1,0 +1,135 @@
+import {
+  CallHandler,
+  ExecutionContext,
+  ForbiddenException,
+  Global,
+  HttpException,
+  Inject,
+  Injectable,
+  Logger,
+  Module,
+  Optional,
+  NestInterceptor,
+  ServiceUnavailableException,
+} from '@nestjs/common';
+import { catchError, defer, mergeMap, Observable, of } from 'rxjs';
+import {
+  CASE_ACCESS_CHECK_UNAVAILABLE_CODE,
+  CASE_ACCESS_ENDED_CODE,
+  CASE_ACCESS_ENDED_MESSAGE,
+} from '@app/permissions';
+import { CaseAccessGateService, CaseAccessVerdict } from './case-access-gate';
+
+/** Environment switch: the interceptor enforces only when this is exactly 'true' (ships dark until the migration is in). */
+export const CASE_ACCESS_ENFORCE_ENV = 'CASE_ACCESS_ENFORCE';
+
+/** The release switch: true only for the exact text 'true'. The interceptor and the download / export / upload helpers share it. */
+export function isCaseAccessEnforced(): boolean {
+  return process.env[CASE_ACCESS_ENFORCE_ENV] === 'true';
+}
+
+/** The refusal a verdict stands for (403 ended, 503 unavailable), or null for a pass. Shared by the interceptor and the helpers. */
+export function caseAccessException(verdict: CaseAccessVerdict): HttpException | null {
+  if (verdict.kind === 'ended') {
+    return new ForbiddenException({
+      message: CASE_ACCESS_ENDED_MESSAGE,
+      cCode: CASE_ACCESS_ENDED_CODE,
+      nCaseid: verdict.nCaseid,
+    });
+  }
+  if (verdict.kind === 'unavailable') {
+    return new ServiceUnavailableException({
+      message: 'Access check unavailable.',
+      cCode: CASE_ACCESS_CHECK_UNAVAILABLE_CODE,
+    });
+  }
+  return null;
+}
+
+/**
+ * Route patterns the interceptor never checks, matched by anchored prefix on static segments. Sign-in is not here: it
+ * lives in an app that does not get this interceptor, and a request without a caller is never checked anyway.
+ */
+export const CASE_ACCESS_EXEMPT_PATHS: readonly string[] = [
+  '/permission/enforcement',
+  '/admin-dashboard',
+  '/user-dashboard/endedcases',
+];
+
+export interface CaseAccessInterceptorOptions {
+  /** Leading global-prefix segments to skip before matching an exemption. None of today's apps set one. */
+  routePrefix?: readonly string[];
+  /** The release switch, read once per request. */
+  enforced?: () => boolean;
+}
+export const CASE_ACCESS_OPTIONS = 'CASE_ACCESS_OPTIONS';
+
+const segments = (path: string): string[] => path.toLowerCase().split('/').filter(Boolean);
+const EXEMPT_SEGMENTS = CASE_ACCESS_EXEMPT_PATHS.map(segments);
+const isStatic = (segment: string): boolean => !segment.startsWith(':') && !/[*(]/.test(segment);
+
+/**
+ * True when the ROUTE PATTERN (never the client's URL) starts with an exempt sequence of static segments. A pattern
+ * segment that is a parameter or wildcard never matches, so a client cannot choose its way into an exemption.
+ */
+export function isCaseAccessExempt(pattern: unknown, routePrefix: readonly string[] = []): boolean {
+  if (typeof pattern !== 'string' || !pattern) return false;
+  let have = segments(pattern);
+  const prefix = routePrefix.map(p => p.toLowerCase());
+  if (prefix.length && prefix.every((p, i) => have[i] === p)) have = have.slice(prefix.length);
+  return EXEMPT_SEGMENTS.some(want =>
+    want.length > 0 && have.length >= want.length && want.every((seg, i) => have[i] === seg && isStatic(have[i])));
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+@Injectable()
+export class CaseAccessInterceptor implements NestInterceptor {
+  private readonly logger = new Logger('CaseAccessInterceptor');
+  private readonly enforced: () => boolean;
+  private readonly routePrefix: readonly string[];
+
+  constructor(
+    private readonly gate: CaseAccessGateService,
+    @Optional() @Inject(CASE_ACCESS_OPTIONS) options?: CaseAccessInterceptorOptions,
+  ) {
+    this.enforced = options?.enforced ?? isCaseAccessEnforced;
+    this.routePrefix = options?.routePrefix ?? [];
+  }
+
+  intercept(context: ExecutionContext, next: CallHandler): Observable<any> {
+    if (context.getType() !== 'http') return next.handle();
+    if (!this.enforced()) return next.handle();
+    const req = context.switchToHttp().getRequest();
+    if (!req) return next.handle();
+    const pattern = req.route?.path;
+    if (isCaseAccessExempt(pattern, this.routePrefix)) return next.handle();
+
+    // Every family that carries a person's id is checked (cloud-jwt and edge-online both do).
+    const caller = req.etCaller;
+    if (!caller || typeof caller.userId !== 'string' || !UUID_RE.test(caller.userId)) return next.handle();
+    const userId: string = caller.userId;
+    const isAdmin = req.isAdmin === true || caller.isPlatformAdmin === true;
+
+    const verdict$ = defer(() => this.gate.check({ userId, isAdmin }, [req.query, req.body])).pipe(
+      catchError(error => {
+        this.logger.warn(`case access check failed: ${(error as Error)?.message ?? 'error'}`);
+        return of({ kind: 'unavailable' } as CaseAccessVerdict);
+      }),
+    );
+    return verdict$.pipe(
+      mergeMap(verdict => {
+        if (verdict.kind === 'ended') {
+          this.logger.warn(`case access ended: user=${userId} case=${verdict.nCaseid} route=${typeof pattern === 'string' ? pattern : '-'}`);
+        }
+        const refusal = caseAccessException(verdict);
+        if (refusal) throw refusal;
+        return next.handle();
+      }),
+    );
+  }
+}
+
+@Global()
+@Module({ providers: [CaseAccessGateService], exports: [CaseAccessGateService] })
+export class CaseAccessModule {}

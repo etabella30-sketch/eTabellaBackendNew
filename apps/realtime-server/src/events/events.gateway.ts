@@ -15,7 +15,8 @@ import { FeedDataService } from '../services/feed-data/feed-data.service';
 import { AnnotTransferService } from '../services/annot-transfer/annot-transfer.service';
 import { MARK_EVENTS_SINK, MarkEventsServerSink } from '../services/marks/mark-events.port';
 import { isUuid } from '../services/utility/safe-path';
-import { RealtimeSessionAccess, parseRealtimeRoom, roomNameOf, sameId } from './realtime-socket-access';
+import { RealtimeSessionAccess, REALTIME_ACCESS_RECHECK_MS, canonicalRoomName, parseRealtimeRoom, roomNameOf, sameId } from './realtime-socket-access';
+import { RealtimeAccessSweep } from './realtime-access-sweep';
 import { cloudEdgeStatus, EDGE_VIEWER_PORT, EdgeVenueState, EdgeViewerAlert, EdgeViewerPort, EdgeViewerStatus, lastContactMs, venueOf } from './edge-viewer.port';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -113,6 +114,9 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
   /** Per venue session: the venue value viewers were last told and since when (`since` of edge-status). */
   private readonly venueSince = new Map<string, { venue: EdgeVenueState; since: number }>();
   private edgeStatusTimer: NodeJS.Timeout | null = null;
+  /** Per-case access limit: leaves session rooms whose case access ended (one pass every REALTIME_ACCESS_RECHECK_MS). */
+  private accessSweep: RealtimeAccessSweep;
+  private accessSweepTimer: NodeJS.Timeout | null = null;
   // Both services reach this gateway through the edge apply port. Resolve their
   // tokens after module loading rather than capturing Object in the import cycle.
   constructor(private readonly streamDataService: StreamDataService, public savedataService: SavedataService, @Inject(forwardRef(() => SessionService)) public sessionService: SessionService,
@@ -126,6 +130,7 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
     // else differs.
     @Optional() @Inject(MARK_EVENTS_SINK) private readonly markEvents?: MarkEventsServerSink) {
     this.access = new RealtimeSessionAccess(this.db);
+    this.accessSweep = new RealtimeAccessSweep(this.db, undefined, this.logger);
     // setInterval(() => {
     //   try {
 
@@ -141,6 +146,8 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
   onModuleDestroy(): void {
     if (this.edgeStatusTimer) clearInterval(this.edgeStatusTimer);
     this.edgeStatusTimer = null;
+    if (this.accessSweepTimer) clearInterval(this.accessSweepTimer);
+    this.accessSweepTimer = null;
     this.edgeWatch.clear();
     this.venueSince.clear();
   }
@@ -153,6 +160,14 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
     this.annotTransferService.server = this.server;
     // And for MarkEventsService: `marks-changed` to the U<user> rooms of the people who can see a changed mark.
     if (this.markEvents) this.markEvents.server = this.server;
+    // This server's own sockets only (not fetchSockets(), which crosses the Redis adapter). Enforcement is read on every pass.
+    if (!this.accessSweepTimer) {
+      this.accessSweepTimer = setInterval(() => {
+        const local: Map<string, any> | undefined = this.server?.sockets?.sockets;
+        this.accessSweep.sweepOnce(local ? Array.from(local.values()) : []).catch(() => undefined);
+      }, REALTIME_ACCESS_RECHECK_MS);
+      this.accessSweepTimer.unref?.();
+    }
     console.log('WebSocket server initialized');
   }
 
@@ -335,7 +350,8 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
     // this.savedataService.saveLiveFeedData(msg, this.sessions, 'data');
 
     // console.log('Sending data to room:', `S${msg.date}`);
-    this.server.to(`S${msg.date}`).emit('message', msg);
+    // The sender's spelling of the id: sockets join the canonical (lower-case) room, so emit there.
+    this.server.to(canonicalRoomName(`S${msg.date}`)).emit('message', msg);
   }
 
   /** `msg` with each line's codes scrubbed, without touching `msg` or its lines; `msg` itself when the scrub fails. */
@@ -357,7 +373,7 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
   /** In-process entry point (Eclipse TCP ingest) and the body of the annot-refresh-transfer handler. */
   async ingestAnnotRefresh(msg: any) {
     this.logger.log(`TCP Data for session ${msg.date} : ${msg.p}`);
-    this.server.to(`S${msg.nSesid}`).emit('annot-refresh-transfer', msg);
+    this.server.to(canonicalRoomName(`S${msg.nSesid}`)).emit('annot-refresh-transfer', msg);
   }
 
   /** In-process entry point (Eclipse TCP ingest) and the body of the feed-refresh-data handler. */
@@ -368,7 +384,7 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
     this.feedData.refreshReceive(msg);
 
     // console.log('Sending data to room:', `S${msg.nSesid}`);
-    this.server.to(`S${msg.nSesid}`).emit('feed-refresh-data', msg);
+    this.server.to(canonicalRoomName(`S${msg.nSesid}`)).emit('feed-refresh-data', msg);
   }
 
   /** Body of the lost-data handler (venue app replaying pages it could not deliver). */
@@ -379,7 +395,7 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
       let newData = { ...msg };
       newData.data = JSON.stringify(newData.data);
       console.log('Sending lost data to room:', `S${msg.nSesid}`);
-      this.server.to(`S${msg.nSesid}`).emit('previous-data', newData);
+      this.server.to(canonicalRoomName(`S${msg.nSesid}`)).emit('previous-data', newData);
 
 
     } catch (error) {
@@ -515,11 +531,13 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
       }
     } catch (error) {
     }
-    if (!rooms.includes(data?.room)) {
-      client.join(data?.room);
-      this.logger.warn(`ROOM Join ${data?.room}`);
+    // A session room is joined under its canonical name (as leave-room leaves it); any other name as sent.
+    const target = canonicalRoomName(data?.room);
+    if (!rooms.includes(target)) {
+      client.join(target);
+      this.logger.warn(`ROOM Join ${target}`);
     } else {
-      this.logger.warn(`User already in the room ${data?.room}`);
+      this.logger.warn(`User already in the room ${target}`);
     }
   }
 
@@ -568,11 +586,13 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
       } catch (error) {
       }
     }
-    if (!client.rooms.has(name)) {
-      client.join(name);
-      this.logger.warn(`ROOM Join ${name}`);
+    // One room per session whatever spelling was sent, so the access sweep can never miss a second spelling.
+    const canonical = `S${room.nSesid.toLowerCase()}`;
+    if (!client.rooms.has(canonical)) {
+      client.join(canonical);
+      this.logger.warn(`ROOM Join ${canonical}`);
     } else {
-      this.logger.warn(`User already in the room ${name}`);
+      this.logger.warn(`User already in the room ${canonical}`);
     }
   }
 
@@ -590,8 +610,8 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
     }
 
     try {
-      // A user socket only logs leaving a session room it is actually in.
-      const logIt = kind === 'user' ? isUuid(nSesid) && client.rooms.has(`S${nSesid}`) : !!nSesid;
+      // A user socket only logs leaving a session room it is actually in (joined under the canonical name).
+      const logIt = kind === 'user' ? isUuid(nSesid) && client.rooms.has(`S${nSesid.toLowerCase()}`) : !!nSesid;
       if (logIt && nUserid) {
         this.sessionService.joiningLog({ nSesid: nSesid, nUserid, cStatus: 'L', cSource: 'L' });
       }
@@ -599,8 +619,9 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
     }
 
     if (!name) return;
-    client.leave(name);
-    this.logger.fatal(`ROOM Leave ${name}`);
+    const target = canonicalRoomName(name);
+    client.leave(target);
+    this.logger.fatal(`ROOM Leave ${target}`);
   }
 
   @SubscribeMessage('issue-annot-added')

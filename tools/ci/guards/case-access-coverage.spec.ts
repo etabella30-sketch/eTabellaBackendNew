@@ -1,0 +1,284 @@
+import 'reflect-metadata';
+import * as fs from 'fs';
+import * as path from 'path';
+import { ROUTE_ARGS_METADATA } from '@nestjs/common/constants';
+import { RouteParamtypes } from '@nestjs/common/enums/route-paramtypes.enum';
+import { getMetadataStorage } from 'class-validator';
+import { collectRouteHandlers } from '@app/global/utility/http-surface/route-inventory';
+import { isCaseAccessExempt } from '@app/global/case-access';
+import { CASE_REF_KEYS } from '@app/permissions';
+import { CoreapiModule } from 'apps/coreapi/src/coreapi.module';
+import { RealtimeServerModule } from 'apps/realtime-server/src/realtime-server.module';
+import { IndexModule } from 'apps/indexapi/src/indexapi.module';
+import { PresentationModule } from 'apps/presentation/src/presentation.module';
+import { DownloadapiModule } from 'apps/downloadapi/src/downloadapi.module';
+import { PaginationModule } from 'apps/pagination/src/pagination.module';
+import { HyperlinkModule } from 'apps/hyperlink/src/hyperlink.module';
+import { BatchfileModule } from 'apps/batchfile/src/batchfile.module';
+import { SfuModule } from 'apps/sfu/src/sfu.module';
+import { DownloadModule } from 'apps/download/src/download.module';
+import { ExportModule } from 'apps/export/src/export.module';
+import { UploadModule } from 'apps/upload/src/upload.module';
+
+/*
+ * Per-case access limit: which routes of which app the limit reaches, and how. The classification is committed in
+ * case-access-coverage.json ({ app: { "METHOD /path": class } }); a new route (or a changed DTO) that moves a route
+ * between classes fails here until the JSON is rewritten (CASE_ACCESS_COVERAGE_WRITE=1) and reviewed in git.
+ *
+ *   direct    the route reads a request key naming a case (nCaseid / jCaseids) in its body or query, and the app
+ *             runs CaseAccessInterceptor (JWT apps), which refuses an ended caller
+ *   resolved  the same, for another CASE_REF_KEYS key (nBundledetailid, nSesid, nExportid ...): the interceptor's gate
+ *             looks the case up; or, in the helper apps (HELPER_APPS), the handler runs one of the case-limit helpers;
+ *             or, in any app, a service the handler calls runs one (EXPLICIT_CHECKS: its file must contain the call)
+ *   none      listed in NO_CASE below, or exempt by the interceptor itself (CASE_ACCESS_EXEMPT_PATHS): no case
+ *   uncovered everything else. An uncovered route is NOT checked by the limit. Each is a known gap the owner decides on.
+ *
+ * Blind spots, on purpose not hidden: only a DTO property that carries a class-validator or @ApiProperty decorator
+ * is visible at run time (a DTO with bare properties, an interface, `any`, Record<..> reads as "no key", so the
+ * route is uncovered); a case id that arrives only as a URL path parameter, a header, or a multipart field is never
+ * read by the interceptor, so such a route is uncovered unless a helper covers it; `direct` says the DTO NAMES the
+ * key, not that every request carries a valid one (a request without it passes the interceptor, as designed).
+ */
+
+const JSON_PATH = path.join(__dirname, 'case-access-coverage.json');
+const REPO = path.resolve(__dirname, '..', '..', '..');
+
+type Coverage = 'direct' | 'resolved' | 'none' | 'uncovered';
+type CoverageFile = Record<string, Record<string, Coverage>>;
+
+/** Apps whose root module provides CaseAccessInterceptor (the apps' module specs pin that). */
+const INTERCEPTED = new Set(['coreapi', 'realtime-server', 'indexapi', 'presentation', 'downloadapi', 'pagination', 'hyperlink', 'batchfile', 'sfu', 'download', 'export']);
+/** Apps whose handlers also run explicit case-limit helpers (download and export also run the interceptor, for the shared /common and /email routes; upload runs none). */
+const HELPER_APPS = new Set(['download', 'export', 'upload', 'downloadapi']);
+
+const APPS: Record<string, unknown> = {
+  coreapi: CoreapiModule,
+  'realtime-server': RealtimeServerModule,
+  indexapi: IndexModule,
+  presentation: PresentationModule,
+  downloadapi: DownloadapiModule,
+  pagination: PaginationModule,
+  hyperlink: HyperlinkModule,
+  batchfile: BatchfileModule,
+  sfu: SfuModule,
+  download: DownloadModule,
+  export: ExportModule,
+  upload: UploadModule,
+};
+
+/** The helpers that refuse an ended caller (the auth access files of download, export and upload). */
+const LIMIT_HELPERS = [
+  'assertJobAccess\\)?\\([^)]*this\\.gate', // downloadapi job routes: assertJobAccess(db, user, id, { gate, isAdmin }) applies the limit
+  'assertCaseWithinLimit', 'assertKeyWithinLimit',
+  'assertExportKeyWithinLimit', 'assertExportRerunWithinLimit', 'assertDataExportWithinLimit',
+  'assertUploadWithinLimit',
+];
+
+/**
+ * Routes whose handler hands the check to a service (the handler body never names a helper): the service file must
+ * still contain the call, so a removed check fails here. { app: { route: [file, text] } }.
+ */
+const CHUNKS_SERVICE = 'apps/upload/src/services/chunks-upload/chunks-upload.service.ts';
+const CASEACTIVITY_SERVICE = 'apps/coreapi/src/services/caseactivity/caseactivity.service.ts';
+const EXPLICIT_CHECKS: Record<string, Record<string, [string, string]>> = {
+  upload: {
+    'GET /upload/status': [CHUNKS_SERVICE, 'assertUploadWithinLimit(this.gate'],
+    'POST /upload/complete-upload': [CHUNKS_SERVICE, 'assertUploadWithinLimit(this.gate'],
+    'GET /realtime-upload/status': [CHUNKS_SERVICE, 'assertUploadWithinLimit(this.gate'],
+    'POST /realtime-upload/complete-upload': [CHUNKS_SERVICE, 'assertUploadWithinLimit(this.gate'],
+  },
+  // The interceptor cannot read this route's case (it is inside cPath, a file path): downloadFile works it out and
+  // runs the helper itself.
+  coreapi: {
+    'GET /caseactivity/download': [CASEACTIVITY_SERVICE, 'assertCaseAccessLimit(this.gate'],
+  },
+};
+
+/**
+ * Hand-kept: routes that carry no case (sign-in, the caller's own profile, code tables, admin-only ...). Anything not
+ * listed and not read as direct / resolved is uncovered. Each entry is an exact "METHOD /path" or a path prefix
+ * ending in "*". Every entry must match at least one route of its app (a stale entry fails below).
+ */
+const NO_CASE: Record<string, string[]> = {
+  coreapi: [
+    'GET /', 'GET /team-data/timezone', 'GET /common/getcode', // hello, time zones, code table
+    // help-centre content, not case data
+    'GET /helpcenter/getcommontopics', 'GET /helpcenter/getfaqlist', 'GET /helpcenter/getkeywords', 'GET /helpcenter/getmodulelist', 'GET /helpcenter/getsubmodulelist', 'GET /helpcenter/module_detail', 'GET /helpcenter/sub_module_detail', 'POST /helpcenter/insertfeedback', 'POST /helpcenter/module_iu', 'POST /helpcenter/search_key', 'POST /helpcenter/sub_module_iu',
+    'GET /user-dashboard/activity', 'GET /notifications/inbox', // lists across the caller's cases; their SQL drops ended cases itself
+    // global role pages (Roles work): platform-wide role templates, no case named in the request
+    'GET /permission/globalroles', 'POST /permission/globalrole', 'POST /permission/globalrole/template', 'GET /permission/globalrole/apply-preview', 'POST /permission/globalrole/apply',
+  ],
+  'realtime-server': [
+    'GET /', // venue-box enrolment and box admin: no case
+    'GET /edge/admin/assignments', 'GET /edge/admin/events', 'GET /edge/admin/get', 'GET /edge/admin/list', 'GET /edge/admin/orphans', 'GET /edge/admin/shrink', 'GET /edge/admin/status', 'GET /edge/v1/challenge', 'POST /edge/admin/cases', 'POST /edge/admin/confirm-key', 'POST /edge/admin/create', 'POST /edge/admin/enroll-code', 'POST /edge/admin/quarantine', 'POST /edge/admin/resolve', 'POST /edge/admin/revoke', 'POST /edge/admin/shrink', 'POST /edge/v1/archive-url', 'POST /edge/v1/cert', 'POST /edge/v1/enroll',
+    'GET /issue/dynamiccombo', 'GET /session/servers', 'GET /session/todayservers', // code table, server list
+  ],
+  presentation: ['GET /', 'GET /present/turn/config', 'GET /present/test'],
+  downloadapi: ['GET /report'],
+  sfu: ['GET /', 'GET /stats'], // hello and media-worker load numbers
+  download: ['GET /download/ticket'], // a ticket only lets the caller call GET /download, which is checked
+  export: ['GET /download/ticket'],
+  upload: ['GET /', 'POST /profile/upload-image', 'POST /helpcenter/upload-image', 'POST /helpcenter/upload-image-ticket'], // the caller's own image
+};
+
+const BODY_QUERY = [RouteParamtypes.BODY, RouteParamtypes.QUERY];
+
+/** Property names a DTO class declares with a class-validator or @nestjs/swagger decorator (inherited ones included). */
+export function declaredKeys(cls: unknown): string[] {
+  if (typeof cls !== 'function' || cls === Object || cls === String || cls === Number || cls === Boolean || cls === Array) return [];
+  const keys = new Set<string>();
+  const storage = getMetadataStorage();
+  for (const meta of storage.getTargetValidationMetadatas(cls as any, undefined as any, false, false)) keys.add(meta.propertyName);
+  const swagger = Reflect.getMetadata('swagger/apiModelPropertiesArray', (cls as any).prototype) as string[] | undefined;
+  for (const entry of swagger ?? []) keys.add(String(entry).replace(/^:/, ''));
+  return [...keys];
+}
+
+/** Request keys a handler's @Body() / @Query() reads: the named key, or the DTO class's declared properties. */
+export function requestKeysOf(controller: Function, handler: string): string[] {
+  const args = (Reflect.getMetadata(ROUTE_ARGS_METADATA, controller, handler) ?? {}) as Record<string, { index: number; data?: unknown }>;
+  const types = (Reflect.getMetadata('design:paramtypes', controller.prototype, handler) ?? []) as unknown[];
+  const keys = new Set<string>();
+  for (const [slot, arg] of Object.entries(args)) {
+    if (!BODY_QUERY.includes(Number(slot.split(':')[0]))) continue;
+    if (typeof arg.data === 'string' && arg.data) keys.add(arg.data);
+    else for (const key of declaredKeys(types[arg.index])) keys.add(key);
+  }
+  return [...keys];
+}
+
+/** direct / resolved by what the request keys name; null when no key names a case. */
+export function classifyKeys(keys: readonly string[]): 'direct' | 'resolved' | null {
+  const known = keys.filter(k => Object.prototype.hasOwnProperty.call(CASE_REF_KEYS, k));
+  if (known.some(k => CASE_REF_KEYS[k] === 'case')) return 'direct';
+  return known.length ? 'resolved' : null;
+}
+
+function noCase(app: string, route: string): boolean {
+  return (NO_CASE[app] ?? []).some(entry => (entry.endsWith('*') ? route.startsWith(entry.slice(0, -1)) : route === entry));
+}
+
+function classifyRoute(app: string, route: string, controller: Function, handler: string): Coverage {
+  const [, routePath] = route.split(' ');
+  // 1. an explicit helper in the handler, or in the service it hands to (EXPLICIT_CHECKS, in any app)
+  if (HELPER_APPS.has(app)) {
+    const source = String((controller.prototype as any)[handler]);
+    if (LIMIT_HELPERS.some(name => new RegExp(name.startsWith('assert') && !name.includes('(') ? `\\b${name}\\b` : name).test(source))) return 'resolved';
+  }
+  if (EXPLICIT_CHECKS[app]?.[route]) return 'resolved';
+  // 2. the interceptor (JWT callers: sign-in middleware stamps etCaller)
+  if (INTERCEPTED.has(app)) {
+    if (isCaseAccessExempt(routePath)) return 'none';
+    const kind = classifyKeys(requestKeysOf(controller, handler));
+    if (kind) return kind;
+  }
+  return noCase(app, route) ? 'none' : 'uncovered';
+}
+
+export function buildCoverage(): CoverageFile {
+  const out: CoverageFile = {};
+  for (const [app, module] of Object.entries(APPS)) {
+    const rows: Record<string, Coverage> = {};
+    for (const { route, controller, handler } of collectRouteHandlers(module)) {
+      const next = classifyRoute(app, route, controller, handler);
+      const prior = rows[route];
+      // The same route served twice (two handlers): it is only as covered as the weakest.
+      rows[route] = prior === 'uncovered' || next === 'uncovered' ? 'uncovered' : prior ?? next;
+    }
+    out[app] = Object.fromEntries(Object.entries(rows).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+  }
+  return out;
+}
+
+describe('case access coverage: classification rules', () => {
+  const { IsString, IsOptional } = require('class-validator');
+  class ByCase { @IsString() nCaseid!: string; }
+  class ByCases { @IsOptional() jCaseids?: string; }
+  class ByDoc { @IsString() nBundledetailid!: string; }
+  class ByNothing { @IsString() cName!: string; }
+  class Bare { nCaseid!: string; }
+  class Inherit extends ByDoc { @IsString() cOther!: string; }
+
+  const { Body, Controller, Get, Post, Query } = require('@nestjs/common');
+  @Controller('x')
+  class Fixture {
+    @Get('a') a(@Query() _q: ByCase) { return 1; }
+    @Post('b') b(@Body() _b: ByCases) { return 1; }
+    @Post('c') c(@Body() _b: ByDoc) { return 1; }
+    @Post('d') d(@Body() _b: ByNothing) { return 1; }
+    @Post('e') e(@Body() _b: Bare) { return 1; }
+    @Post('f') f(@Body('nCaseid') _id: string) { return 1; }
+    @Post('g') g(@Body() _b: any) { return 1; }
+    @Post('h') h(@Body() _b: Inherit) { return 1; }
+  }
+  const kind = (handler: string) => classifyKeys(requestKeysOf(Fixture, handler));
+
+  it('reads direct, resolved and no key from the DTO a route takes', () => {
+    expect(kind('a')).toBe('direct');
+    expect(kind('b')).toBe('direct');
+    expect(kind('c')).toBe('resolved');
+    expect(kind('d')).toBeNull();
+    expect(kind('f')).toBe('direct');
+    expect(kind('h')).toBe('resolved');
+  });
+
+  it('a DTO with bare properties, or any, is not seen (the blind spot is uncovered, never direct)', () => {
+    expect(kind('e')).toBeNull();
+    expect(kind('g')).toBeNull();
+  });
+});
+
+describe('case access coverage: committed classification', () => {
+  const computed = buildCoverage();
+
+  it('matches case-access-coverage.json', () => {
+    if (process.env['CASE_ACCESS_COVERAGE_WRITE'] === '1') {
+      fs.writeFileSync(JSON_PATH, JSON.stringify(computed, null, 2) + '\n');
+    }
+    if (!fs.existsSync(JSON_PATH)) throw new Error(`no ${JSON_PATH}; run once with CASE_ACCESS_COVERAGE_WRITE=1 and commit it`);
+    const committed = JSON.parse(fs.readFileSync(JSON_PATH, 'utf8')) as CoverageFile;
+    expect(computed).toEqual(committed);
+  });
+
+  it('a route that is uncovered is in the committed known-uncovered list (a new route cannot slip in unclassified)', () => {
+    const committed = JSON.parse(fs.readFileSync(JSON_PATH, 'utf8')) as CoverageFile;
+    const fresh: string[] = [];
+    for (const [app, rows] of Object.entries(computed)) {
+      for (const [route, kind] of Object.entries(rows)) {
+        if (kind === 'uncovered' && committed[app]?.[route] !== 'uncovered') fresh.push(`${app}: ${route}`);
+      }
+    }
+    expect(fresh).toEqual([]);
+  });
+
+  it('every hand-kept no-case entry matches a route of its app', () => {
+    for (const [app, entries] of Object.entries(NO_CASE)) {
+      const routes = Object.keys(computed[app] ?? {});
+      for (const entry of entries) {
+        const hit = routes.some(route => (entry.endsWith('*') ? route.startsWith(entry.slice(0, -1)) : route === entry));
+        expect({ app, entry, hit }).toEqual({ app, entry, hit: true });
+      }
+    }
+  });
+
+  it('every explicit check still contains its call', () => {
+    for (const [app, rows] of Object.entries(EXPLICIT_CHECKS)) {
+      for (const [route, [file, text]] of Object.entries(rows)) {
+        expect(computed[app]?.[route]).toBeDefined();
+        expect(fs.readFileSync(path.join(REPO, file), 'utf8')).toContain(text);
+      }
+    }
+  });
+
+  it('every explicit check is credited: its route is classed resolved, in whichever app it is', () => {
+    for (const [app, rows] of Object.entries(EXPLICIT_CHECKS)) {
+      for (const route of Object.keys(rows)) {
+        expect({ app, route, kind: computed[app]?.[route] }).toEqual({ app, route, kind: 'resolved' });
+      }
+    }
+  });
+
+  it('classifies every app of the access-limit wiring', () => {
+    expect(Object.keys(computed).sort()).toEqual([...new Set([...INTERCEPTED, ...HELPER_APPS])].sort());
+  });
+});

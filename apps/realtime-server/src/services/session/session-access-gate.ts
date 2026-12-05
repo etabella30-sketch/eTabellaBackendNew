@@ -105,8 +105,10 @@ export async function assertCallerCanSeeSessions(
  */
 export const SESSIONS_ACCESS_BATCH_SQL = `SELECT r."nSesid" FROM "RSessionMaster" r
  WHERE r."nSesid" = ANY($1::uuid[]) AND r."dDelDt" IS NULL
-   AND (EXISTS (SELECT 1 FROM "RSessionDetail" d WHERE d."nSesid" = r."nSesid" AND d."nUserid" = $2)
-     OR EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = r."nCaseid" AND t."nUserid" = $2))`;
+   AND (EXISTS (SELECT 1 FROM "RSessionDetail" d WHERE d."nSesid" = r."nSesid" AND d."nUserid" = $2
+                  AND NOT public.et_case_access_ended($2, r."nCaseid"))
+     OR EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = r."nCaseid" AND t."nUserid" = $2
+                  AND NOT public.et_case_access_ended($2, r."nCaseid")))`;
 
 /**
  * The ids in `ids` (lower-cased) that the token user may see under the socket membership rule, in one
@@ -126,7 +128,8 @@ export async function visibleSessionIds(db: RowQueryDb, user: RealtimeUser | und
 }
 
 /** On the case's team: the TeamRelation rule et_is_case_member encodes. */
-export const CASE_MEMBER_SQL = `SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = $1 AND t."nUserid" = $2 LIMIT 1`;
+export const CASE_MEMBER_SQL = `SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = $1 AND t."nUserid" = $2
+ AND NOT public.et_case_access_ended($2, $1) LIMIT 1`;
 
 /**
  * Who may list a case's sessions: its team (TeamRelation), or anyone assigned (RSessionDetail) to one
@@ -134,9 +137,11 @@ export const CASE_MEMBER_SQL = `SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid"
  * assigned to a session without a team row, who can already open that session (SESSION_ACCESS_SQL).
  */
 export const CASE_SESSIONS_AUDIENCE_SQL = `SELECT 1
- WHERE EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = $1 AND t."nUserid" = $2)
+ WHERE EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = $1 AND t."nUserid" = $2
+                 AND NOT public.et_case_access_ended($2, $1))
     OR EXISTS (SELECT 1 FROM "RSessionMaster" r JOIN "RSessionDetail" d ON d."nSesid" = r."nSesid"
-                WHERE r."nCaseid" = $1 AND r."dDelDt" IS NULL AND d."nUserid" = $2)`;
+                WHERE r."nCaseid" = $1 AND r."dDelDt" IS NULL AND d."nUserid" = $2
+                  AND NOT public.et_case_access_ended($2, $1))`;
 
 /**
  * The case-list form of CASE_SESSIONS_AUDIENCE_SQL: which of the case ids in $1 (uuid[]) user $2 may list. Its
@@ -144,9 +149,11 @@ export const CASE_SESSIONS_AUDIENCE_SQL = `SELECT 1
  * that), so a batch and a single read cannot disagree. Global admins never reach it.
  */
 export const CASES_SESSIONS_AUDIENCE_BATCH_SQL = `SELECT c.id AS "nCaseid" FROM unnest($1::uuid[]) AS c(id)
- WHERE EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = c.id AND t."nUserid" = $2)
+ WHERE EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = c.id AND t."nUserid" = $2
+                 AND NOT public.et_case_access_ended($2, c.id))
     OR EXISTS (SELECT 1 FROM "RSessionMaster" r JOIN "RSessionDetail" d ON d."nSesid" = r."nSesid"
-                WHERE r."nCaseid" = c.id AND r."dDelDt" IS NULL AND d."nUserid" = $2)`;
+                WHERE r."nCaseid" = c.id AND r."dDelDt" IS NULL AND d."nUserid" = $2
+                  AND NOT public.et_case_access_ended($2, c.id))`;
 
 /**
  * session/getSessionsByCaseIds: the case ids in `ids` (lower-cased) whose sessions the token user may list, in one

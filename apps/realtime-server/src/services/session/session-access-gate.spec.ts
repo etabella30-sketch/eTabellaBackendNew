@@ -1,6 +1,17 @@
 import { ForbiddenException } from '@nestjs/common';
 import { SESSION_ACCESS_SQL } from '../../events/realtime-socket-access';
-import { LIVE_SESSION_MAX_AGE_HOURS, LIVE_SESSIONS_SQL, assertCallerCanSeeSessions, callerCanSeeSession, caseOfSession, sessionIsLive } from './session-access-gate';
+import {
+  CASE_MEMBER_SQL,
+  CASE_SESSIONS_AUDIENCE_SQL,
+  CASES_SESSIONS_AUDIENCE_BATCH_SQL,
+  LIVE_SESSION_MAX_AGE_HOURS,
+  LIVE_SESSIONS_SQL,
+  SESSIONS_ACCESS_BATCH_SQL,
+  assertCallerCanSeeSessions,
+  callerCanSeeSession,
+  caseOfSession,
+  sessionIsLive,
+} from './session-access-gate';
 
 const ME = '11111111-1111-4111-8111-111111111111';
 const SES = '33333333-3333-4333-8333-333333333333';
@@ -131,5 +142,55 @@ describe('sessionIsLive (R3-001: the shared live rule behind the realtimedatabys
     expect(LIVE_SESSIONS_SQL).toContain(`r."dDelDt" IS NULL`);
     expect(LIVE_SESSIONS_SQL).toContain('make_interval(hours => $2::int)');
     expect(LIVE_SESSIONS_SQL).toContain('r."cTimezone"');
+  });
+});
+
+/**
+ * Per-case access limit: a person whose access to the case has ended (public.et_case_access_ended) is not let in
+ * by a team row NOR by a session assignment. The texts are pinned whole so a clause cannot move out of its branch.
+ */
+describe('the access-limit clause in the session access SQL', () => {
+  const norm = (sql: string) => sql.replace(/\s+/g, ' ').trim();
+
+  it('SESSION_ACCESS_SQL', () => {
+    expect(norm(SESSION_ACCESS_SQL)).toBe(norm(`SELECT 1 FROM "RSessionMaster" r
+ WHERE r."nSesid" = $1 AND r."dDelDt" IS NULL
+   AND (EXISTS (SELECT 1 FROM "RSessionDetail" d WHERE d."nSesid" = r."nSesid" AND d."nUserid" = $2
+                   AND NOT public.et_case_access_ended($2, r."nCaseid"))
+     OR EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = r."nCaseid" AND t."nUserid" = $2
+                   AND NOT public.et_case_access_ended($2, r."nCaseid")))
+ LIMIT 1`));
+  });
+
+  it('SESSIONS_ACCESS_BATCH_SQL', () => {
+    expect(norm(SESSIONS_ACCESS_BATCH_SQL)).toBe(norm(`SELECT r."nSesid" FROM "RSessionMaster" r
+ WHERE r."nSesid" = ANY($1::uuid[]) AND r."dDelDt" IS NULL
+   AND (EXISTS (SELECT 1 FROM "RSessionDetail" d WHERE d."nSesid" = r."nSesid" AND d."nUserid" = $2
+                   AND NOT public.et_case_access_ended($2, r."nCaseid"))
+     OR EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = r."nCaseid" AND t."nUserid" = $2
+                   AND NOT public.et_case_access_ended($2, r."nCaseid")))`));
+  });
+
+  it('CASE_SESSIONS_AUDIENCE_SQL', () => {
+    expect(norm(CASE_SESSIONS_AUDIENCE_SQL)).toBe(norm(`SELECT 1
+ WHERE EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = $1 AND t."nUserid" = $2
+                  AND NOT public.et_case_access_ended($2, $1))
+    OR EXISTS (SELECT 1 FROM "RSessionMaster" r JOIN "RSessionDetail" d ON d."nSesid" = r."nSesid"
+                WHERE r."nCaseid" = $1 AND r."dDelDt" IS NULL AND d."nUserid" = $2
+                  AND NOT public.et_case_access_ended($2, $1))`));
+  });
+
+  it('CASES_SESSIONS_AUDIENCE_BATCH_SQL', () => {
+    expect(norm(CASES_SESSIONS_AUDIENCE_BATCH_SQL)).toBe(norm(`SELECT c.id AS "nCaseid" FROM unnest($1::uuid[]) AS c(id)
+ WHERE EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = c.id AND t."nUserid" = $2
+                  AND NOT public.et_case_access_ended($2, c.id))
+    OR EXISTS (SELECT 1 FROM "RSessionMaster" r JOIN "RSessionDetail" d ON d."nSesid" = r."nSesid"
+                WHERE r."nCaseid" = c.id AND r."dDelDt" IS NULL AND d."nUserid" = $2
+                  AND NOT public.et_case_access_ended($2, c.id))`));
+  });
+
+  it('CASE_MEMBER_SQL', () => {
+    expect(norm(CASE_MEMBER_SQL)).toBe(norm(`SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = $1 AND t."nUserid" = $2
+ AND NOT public.et_case_access_ended($2, $1) LIMIT 1`));
   });
 });
