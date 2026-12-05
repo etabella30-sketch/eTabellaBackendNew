@@ -16,9 +16,8 @@ import { TranscriptModule } from '../../modules/transcript/transcript.module';
  * is dropped as the view rule drops one: none left is the route's empty answer ([[], [], []] / []), no SP; a failed
  * look-up the route's failure row.
  * rt-edge is untouched: the class is bound only in realtime-server's TranscriptModule (the box binds its relay). A
- * docdetail the venue box relays with a person's edge token (Caller family 'edge-online') keeps the view rule alone
- * (fix brief B2 item 2: no edge-token caller changes here); those requests pass the edge-token authenticator's
- * per-request standing check instead (F2). docshared is cloud only (not a relay row): the rule applies to every caller.
+ * docdetail the venue box relays with a person's edge token (Caller family 'edge-online') runs the same rule as the
+ * browser route (fix round 3b, I1). docshared is cloud only (not a relay row): the rule applies to every caller.
  * The class under test is the one the module really binds (read from TranscriptModule's metadata).
  */
 
@@ -189,11 +188,59 @@ describe('realtime-server doclink/docdetail and doclink/docshared: the DocLink v
       expect(c.executeRef).not.toHaveBeenCalled();
     });
 
-    it('a docdetail the venue box relays with a person\'s edge token keeps the view rule alone (B2 item 2: no edge-token caller changes; F2 checks those at the door)', async () => {
-      const b = build();
-      await expect(b.ops.detail(caller(STRANGER, 'edge-online'), ask(DL_A))).resolves.toEqual(DETAIL);
-      expect(b.rowQuery).not.toHaveBeenCalledWith(CASE_OBJECTS_ACCESS_SQL.docLink, expect.anything());
-      expect(b.world.gate.check).not.toHaveBeenCalled();
+    // Task 20 fix round 3b (I1): a docdetail the venue box relays with a person's edge token (Caller family
+    // 'edge-online') runs the same team rule and own-work exception as the browser route. Before, it kept the view rule
+    // alone, so a session-assigned recipient who is not the owner and has no active team row read the DocLink through
+    // the box while the browser refused them (F2's standing check counts any session assignment as standing).
+    describe('relayed by the venue box (edge-online caller): the same rule as the browser route', () => {
+      it('an assigned recipient who is NOT the owner and has no active team row in the case is refused: the empty cursors, no SP', async () => {
+        const b = build();
+        await expect(b.ops.detail(caller(CASE_ADMIN_B, 'edge-online'), ask(DL_A))).resolves.toEqual(NONE);
+        expect(b.rowQuery).toHaveBeenCalledWith(CASE_OBJECTS_ACCESS_SQL.docLink, [CASE_ADMIN_B, [DL_A]]);
+        expect(b.rowQuery).toHaveBeenCalledWith(DOCLINK_OWNER_SESSION_ASSIGNED_SQL, [CASE_ADMIN_B, [DL_A]]);
+        expect(b.executeRef).not.toHaveBeenCalled();
+      });
+
+      it('the same person, browser and box, gets the same answer', async () => {
+        const browser = build();
+        const box = build();
+        const viaBrowser = await browser.ops.detail(caller(CASE_ADMIN_B), ask(DL_A, DL_OWN));
+        const viaBox = await box.ops.detail(caller(CASE_ADMIN_B, 'edge-online'), ask(DL_A, DL_OWN));
+        expect(viaBox).toEqual(viaBrowser);
+        expect(box.detailIds()).toEqual(browser.detailIds());
+        expect(box.detailIds()).toEqual([[DL_OWN]]);
+      });
+
+      it('an assigned OWNER (no team row) is served, after the access limit of the DocLink\'s case', async () => {
+        const b = build();
+        await expect(b.ops.detail(caller(CASE_ADMIN_B, 'edge-online'), ask(DL_OWN))).resolves.toEqual(DETAIL);
+        expect(b.detailIds()).toEqual([[DL_OWN]]);
+        expect(b.world.gate.check).toHaveBeenCalledWith({ userId: CASE_ADMIN_B, isAdmin: false }, [{ nCaseid: CASE_A }]);
+      });
+
+      it('an active member is served the same rows as before, after the access limit', async () => {
+        const b = build();
+        await expect(b.ops.detail(caller(MEMBER, 'edge-online'), ask(DL_A))).resolves.toEqual(DETAIL);
+        expect(b.detailIds()).toEqual([[DL_A]]);
+        expect(b.world.gate.check).toHaveBeenCalledWith({ userId: MEMBER, isAdmin: false }, [{ nCaseid: CASE_A }]);
+      });
+
+      it.each([
+        ['removed from (or never on) the case team', STRANGER],
+        ['whose team row is inactive', INACTIVE],
+      ])('a recipient %s is refused through the box as in the browser', async (_why, user) => {
+        const b = build();
+        await expect(b.ops.detail(caller(user, 'edge-online'), ask(DL_A))).resolves.toEqual(NONE);
+        expect(b.executeRef).not.toHaveBeenCalled();
+      });
+
+      it('an ended member gets the access-limit 403 through the box; a failed look-up the failure row; neither runs the SP', async () => {
+        const b = build();
+        await expect(b.ops.detail(caller(ENDED, 'edge-online'), ask(DL_A))).rejects.toMatchObject({ status: 403, response: { cCode: 'case_access_ended' } });
+        b.world.failNext();
+        await expect(b.ops.detail(caller(MEMBER, 'edge-online'), ask(DL_A))).resolves.toEqual(FETCH_FAILED);
+        expect(b.executeRef).not.toHaveBeenCalled();
+      });
     });
 
     it('keeps the answers that need no look-up: a bad jDocids is the failure row; no matching id is the empty cursors', async () => {

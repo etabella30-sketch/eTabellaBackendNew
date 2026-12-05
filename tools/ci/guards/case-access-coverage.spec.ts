@@ -194,9 +194,8 @@ const EXPLICIT_CHECKS: Record<string, Record<string, [string, string, ...string[
     // Task 20 fix round 3 (B2): TranscriptModule binds CaseTeamDocLinkService to the shared DocLink routes; both reads
     // keep only the DocLinks the caller may read as a platform admin, an active member of the DocLink's case or its
     // session-assigned owner, and run the limit of those cases (teamReadableDocLinkIds). Before: uncovered (jDocids /
-    // nDocid name no case for the interceptor). Honest limit of `resolved` here: a docdetail the venue box relays with a
-    // person's edge token skips this helper (fix brief B2 item 2); the edge-token authenticator's per-request standing
-    // check covers that caller's case instead (F2, realtime-edge-token.ts).
+    // nDocid name no case for the interceptor). A docdetail the venue box relays with a person's edge token runs the
+    // same helper (fix round 3b, I1: the earlier edge-online early return is gone).
     'GET /doclink/docdetail': [REALTIME_CASE_TEAM_DOCLINK, 'const readable = await this.readable(caller, asked);', REALTIME_DOCLINK_TEAM_READ],
     'GET /doclink/docshared': [REALTIME_CASE_TEAM_DOCLINK, 'const readable = await this.readable(caller, [query.nDocid]);', REALTIME_DOCLINK_TEAM_READ],
     // Task 20 fix round 3 (F3): one session by nSesid (et_realtime_sessiondata): the by-id session rule for the token user

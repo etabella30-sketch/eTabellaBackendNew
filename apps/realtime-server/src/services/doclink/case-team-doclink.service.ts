@@ -16,9 +16,9 @@ import { DOCLINK_WRITES, DocLinkDetailFields, DocLinkIdFields, DocLinkService, D
  * CASE_ACCESS_ENFORCE is on). What fails is dropped as the view rule drops it: none left is the route's empty answer
  * (three empty cursors / []), a failed look-up its failure row; the SP never runs for either.
  *  - docdetail is also a venue-box relay row (`doclink.detail`). A request the box relays with a person's edge token
- *    (Caller family 'edge-online') goes straight to the shared service, unchanged (fix brief B2 item 2: no edge-token
- *    caller changes in this fix); the edge-token authenticator checks that person's current standing in the case on
- *    every request (F2, realtime-edge-token.ts).
+ *    (Caller family 'edge-online') runs the same rule (fix round 3b, I1): the edge-token authenticator's standing check
+ *    (F2) counts any session assignment in the case, which does not by itself let a recipient who is not the owner read
+ *    a DocLink, so the box and the browser give one person the same answer.
  *  - docshared is cloud only (DocLinkLiveController, not a relay row): the rule applies to every caller.
  * The shared service itself is unchanged (rt-edge binds its relay, never this class). The host DbService is found
  * through ModuleRef at call time: this class is built in DocLinkHttpModule's injector, which sees only global
@@ -40,7 +40,6 @@ export class CaseTeamDocLinkService extends DocLinkService {
   }
 
   async detail(caller: Caller, query: DocLinkDetailFields): Promise<unknown> {
-    if (caller?.family === 'edge-online') return super.detail(caller, query);
     const asked = parseDocIds(query?.jDocids);
     // A jDocids et_doc_detail could not read: the shared service answers the failure row, as before.
     if (!asked) return super.detail(caller, query);
