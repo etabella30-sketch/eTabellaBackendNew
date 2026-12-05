@@ -2,7 +2,7 @@ import { ForbiddenException } from '@nestjs/common';
 import { IssueService } from './issue.service';
 import { FactService } from '../fact/fact.service';
 import { assertCanAddQuickMark } from '../session/quick-mark-gate';
-import { ISSUE_DETAIL_SCOPE_SQL } from '../session/session-access-gate';
+import { ISSUE_DETAIL_SCOPE_SQL, MARK_INSERT_TARGET_SQL } from '../session/session-access-gate';
 import { CASE_OBJECTS_ACCESS_SQL } from '@app/permissions';
 
 // The quick mark insert gate has its own specs (quick-mark-gate.spec.ts, quick-mark.insert.authz.spec.ts);
@@ -21,6 +21,7 @@ const HID = '55555555-5555-4555-8555-555555555555';
 const ICID = '66666666-6666-4666-8666-666666666666';
 
 const CASE = '77777777-7777-4777-8777-777777777777';
+const SES = '88888888-8888-4888-8888-888888888888';
 
 /**
  * Task 19's change gates (their refusals: controllers/issue/issue.delete.access.spec.ts and issue.update.access.spec.ts):
@@ -30,9 +31,14 @@ function gateRows(sql: string, params: any[]): any[] {
   if (sql === CASE_OBJECTS_ACCESS_SQL.claim || sql === CASE_OBJECTS_ACCESS_SQL.issue || sql === CASE_OBJECTS_ACCESS_SQL.case) {
     return params[1].map((id: string) => ({ nRefid: id, nCaseid: CASE, bAdmin: false, bMember: params[0] === ME, bEnded: false }));
   }
-  if (sql === ISSUE_DETAIL_SCOPE_SQL) return [{ nSesid: null, nCaseid: CASE, nOwner: ME, bOwnerOpen: true }];
+  if (sql === ISSUE_DETAIL_SCOPE_SQL) return [{ nSesid: SES, nCaseid: CASE, nOwner: ME, bOwnerOpen: true }];
+  // Task 20 Addendum 12 (refusals: controllers/issue/issue.mark-write.access.spec.ts): SES is a live session of CASE, ME on its team.
+  if (sql === MARK_INSERT_TARGET_SQL) return [{ bAdmin: false, bPath: params[0] === ME, bEnded: false }];
   return [];
 }
+
+/** Task 20 Addendum 12 / 14: a mark write names its case and session (both required), here the mark's own. */
+const placed = (body: any) => ({ ...body, nCaseid: CASE, nSessionid: SES });
 
 function build() {
   const db = {
@@ -63,8 +69,8 @@ type Case = {
 const CASES: Case[] = [
   { name: 'handleIssueCategory U', sp: 'realtime_handle_issue_category', keys: ['nUserid', 'nMasterid'], extra: { cICtype: 'U' }, run: (s, b, c) => s.handleIssueCategory(b, 'U', c) },
   { name: 'deleteIssueCategory', sp: 'realtime_handle_issue_category', keys: ['nUserid', 'nMasterid'], extra: { cICtype: 'D' }, run: (s, b, c) => s.deleteIssueCategory(b, c) },
-  { name: 'executeIssueDetailOperation I', sp: 'realtime_handle_issue_detail', keys: ['nUserid'], extra: { cPermission: 'I' }, run: (s, b, c) => s.executeIssueDetailOperation(b, 'I', c) },
-  { name: 'executeIssueDetailOperation U', sp: 'realtime_handle_issue_detail', keys: ['nUserid'], extra: { cPermission: 'U' }, run: (s, b, c) => s.executeIssueDetailOperation(b, 'U', c) },
+  { name: 'executeIssueDetailOperation I', sp: 'realtime_handle_issue_detail', keys: ['nUserid'], extra: { cPermission: 'I' }, run: (s, b, c) => s.executeIssueDetailOperation(placed(b), 'I', c) },
+  { name: 'executeIssueDetailOperation U', sp: 'realtime_handle_issue_detail', keys: ['nUserid'], extra: { cPermission: 'U' }, run: (s, b, c) => s.executeIssueDetailOperation(placed(b), 'U', c) },
   { name: 'executeIssueDetailOperation D', sp: 'realtime_handle_issue_detail', keys: ['nUserid'], extra: { cPermission: 'D' }, run: (s, b, c) => s.executeIssueDetailOperation(b, 'D', c) },
   // The highlight routes take the whole token user (the quick mark gates need the admin flag) and, since 7b / D8, write
   // through FactService: realtime.et_qmark_handler for insert and delete (one path with fact/insertHighlights).

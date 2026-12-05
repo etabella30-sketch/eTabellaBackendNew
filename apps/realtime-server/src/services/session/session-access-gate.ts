@@ -1,6 +1,7 @@
 import { BadRequestException, ForbiddenException, InternalServerErrorException, Logger } from '@nestjs/common';
 import { absentId } from '@app/api-kernel';
 import { CASE_ACCESS_ADMIN_SQL } from '@app/global/case-access';
+import { isObjectId } from '@app/permissions';
 import { RealtimeSessionAccess, RowQueryDb } from '../../events/realtime-socket-access';
 import type { RealtimeUser } from '../../middleware/realtime-auth.middleware';
 import { isUuid } from '../utility/safe-path';
@@ -320,6 +321,65 @@ export function assertIssueDetailStaysPut(scope: IssueDetailScope | undefined, b
   const same = (sent: unknown, own: unknown) =>
     absentId(sent) || (isUuid(sent) && typeof own === 'string' && sent.toLowerCase() === own.toLowerCase());
   if (!same(body?.nCaseid, scope?.nCaseid) || !same(body?.nSessionid, scope?.nSesid)) throw new ForbiddenException(MARK_MOVE_REFUSED);
+}
+
+const MARK_ADD_REFUSED = 'You are not permitted to add a mark to this session';
+const MARK_PLACE_REQUIRED = 'A case and a session are required';
+const MARK_TARGET_CHECK_FAILED = 'Could not check access to this case';
+
+/**
+ * Task 20 Addendum 12, issue/insertIssueDetail ($1 = the caller, $2 = the body's nCaseid, $3 = its nSessionid): one row
+ * when $3 is a session of case $2 that is not deleted, no row otherwise (an unknown session, another case's, a deleted
+ * one). bPath: the caller is an active member of the case (TeamRelation cStatus 'A', the membership test of
+ * CASE_OBJECTS_ACCESS_SQL, @app/permissions case-object-change.ts:36-37) or assigned to the session (RSessionDetail,
+ * SESSION_ACCESS_SQL's first path, events/realtime-socket-access.ts:68). bEnded: the access limit's ended test on
+ * (caller, case), which answers false for a caller with no TeamRelation row, so it is read only next to bPath. bAdmin:
+ * UserMaster.isAdmin, as CASE_ACCESS_ADMIN_SQL (the admin answer of the mark change gate above).
+ */
+export const MARK_INSERT_TARGET_SQL = `SELECT
+  EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true) AS "bAdmin",
+  (EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = r."nCaseid" AND t."nUserid" = $1::uuid AND t."cStatus" = 'A')
+   OR EXISTS (SELECT 1 FROM "RSessionDetail" d WHERE d."nSesid" = r."nSesid" AND d."nUserid" = $1::uuid)) AS "bPath",
+  public.et_case_access_ended($1::uuid, r."nCaseid") AS "bEnded"
+ FROM "RSessionMaster" r
+ WHERE r."nSesid" = $3::uuid AND r."nCaseid" = $2::uuid AND r."dDelDt" IS NULL
+ LIMIT 1`;
+
+/** Where a mark write puts the mark: the body's nCaseid and nSessionid (lower case). */
+export interface MarkPlace { nCaseid: string; nSesid: string }
+
+/**
+ * Task 20 Addendum 12 / 14: et_realtime_handle_issue_detail 'I' and 'U' write the body's nCaseid and nSessionid as they
+ * are, NULL when absent ('U' so detaches the mark from its case and session). Both are required: 400 unless each is a
+ * UUID other than the nil one (the DTO already reads 'null', '0' and '' as absent). No look-up runs before this.
+ */
+export function markPlaceOf(body: { nCaseid?: unknown; nSessionid?: unknown } | undefined): MarkPlace {
+  const nCaseid = body?.nCaseid;
+  const nSesid = body?.nSessionid;
+  if (!isObjectId(nCaseid) || !isObjectId(nSesid)) throw new BadRequestException(MARK_PLACE_REQUIRED);
+  return { nCaseid: nCaseid.toLowerCase(), nSesid: nSesid.toLowerCase() };
+}
+
+/**
+ * Task 20 Addendum 12, issue/insertIssueDetail, before the SP: the new mark's session must be a live (not deleted)
+ * session of its case, admins included (a data rule); then a platform admin, or a caller with a path to it
+ * (MARK_INSERT_TARGET_SQL bPath) whose access to the case has not ended. 403 MARK_ADD_REFUSED otherwise, the
+ * caller's id not a UUID included; 500 with fixed text when the look-up fails (the error is logged only).
+ */
+export async function assertCallerCanAddIssueDetail(db: RowQueryDb, userId: unknown, place: MarkPlace): Promise<void> {
+  if (!isUuid(userId)) throw new ForbiddenException(MARK_ADD_REFUSED);
+  let row: { bAdmin?: unknown; bPath?: unknown; bEnded?: unknown } | undefined;
+  try {
+    const res: any = await db.rowQuery(MARK_INSERT_TARGET_SQL, [userId, place.nCaseid, place.nSesid]);
+    if (!res?.success || !Array.isArray(res.data)) throw new Error(String(res?.error?.message ?? res?.error ?? 'no result'));
+    row = res.data[0];
+  } catch (error) {
+    logger.error(`mark target lookup failed: ${(error as Error)?.message ?? error}`);
+    throw new InternalServerErrorException(MARK_TARGET_CHECK_FAILED);
+  }
+  if (row?.bAdmin === true) return;
+  if (row?.bPath === true && row?.bEnded === false) return;
+  throw new ForbiddenException(MARK_ADD_REFUSED);
 }
 
 /** The case a section / bundle / bundle file belongs to; null for a non-UUID id, no row or a failed lookup. */

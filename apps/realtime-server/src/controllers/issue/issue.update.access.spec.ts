@@ -15,7 +15,7 @@ import { RealtimeAuthMiddleware } from '../../middleware/realtime-auth.middlewar
 import { ExportService } from '../../services/export/export.service';
 import { FactService } from '../../services/fact/fact.service';
 import { IssueService } from '../../services/issue/issue.service';
-import { ISSUE_DETAIL_SCOPE_SQL } from '../../services/session/session-access-gate';
+import { ISSUE_DETAIL_SCOPE_SQL, MARK_INSERT_TARGET_SQL } from '../../services/session/session-access-gate';
 import { UtilityService } from '../../services/utility/utility.service';
 import { IssueController } from './issue.controller';
 
@@ -71,6 +71,10 @@ const rowQuery = jest.fn(async (sql: string, params: any[]): Promise<any> => {
     return { success: true, data: mark ? [{ nSesid: SES, ...mark }] : [] };
   }
   if (sql === CASE_ACCESS_ADMIN_SQL) return { success: true, data: [{ bAdmin: params[0] === ADMIN }] };
+  // Task 20 Addendum 12 (refusals: issue.mark-write.access.spec.ts): SES is a live session of CASE_A, MEMBER on its team.
+  if (sql === MARK_INSERT_TARGET_SQL) {
+    return { success: true, data: params[1] === CASE_A && params[2] === SES ? [{ bAdmin: params[0] === ADMIN, bPath: params[0] === MEMBER, bEnded: false }] : [] };
+  }
   return world.rowQuery(sql, params);
 });
 const db = { rowQuery, executeRef: jest.fn(async (..._args: any[]) => ({ success: true, data: [[{ msg: 1, message: 'Done' }]] })) };
@@ -331,8 +335,10 @@ describe('realtime issue updates and ordering: only a member of the object\'s ca
   });
 
   describe('PUT issue/updateIssueDetail (fix round 1, I1b: a mark is its author\'s or a platform admin\'s)', () => {
+    // Task 20 Addendum 14: nCaseid and nSessionid are required on a mark write (absent, the SP writes NULL), so the
+    // default body carries the mark's own (M_MINE's).
     const detail = (more: Record<string, unknown> = {}) =>
-      ({ cONote: 'o', cNote: 'n', cIidStr: [], nLID: I_A, cPageno: '1', jCordinates: [], cTranscript: 'Y', ...more });
+      ({ cONote: 'o', cNote: 'n', cIidStr: [], nLID: I_A, cPageno: '1', jCordinates: [], cTranscript: 'Y', nCaseid: CASE_A, nSessionid: SES, ...more });
     const update = (user: string, body: Record<string, unknown>) => call('put', 'updateIssueDetail', user, detail(body));
     const args = (user: string, more: Record<string, unknown>) => ({ ...detail(more), cPermission: 'U', nUserid: user });
     const MOVE = 'You are not permitted to move this mark to another case or session';
@@ -365,11 +371,12 @@ describe('realtime issue updates and ordering: only a member of the object\'s ca
       const res = await update(MEMBER, { nIDid: M_MINE, nCaseid: CASE_A, nSessionid: SES });
       expect([res.status, res.body]).toEqual([200, [{ msg: 1, message: 'Done' }]]);
       expect((await update(MEMBER, { nIDid: M_MINE, nCaseid: CASE_A.toUpperCase() })).status).toBe(200);
-      expect((await update(ADMIN, { nIDid: M_B, nCaseid: CASE_B, nSessionid: SES_B })).status).toBe(200);
+      // Task 20 Addendum 13: the linked issues must be the mark's case's, so M_B (CASE_B) is updated with a CASE_B issue.
+      expect((await update(ADMIN, { nIDid: M_B, nCaseid: CASE_B, nSessionid: SES_B, nLID: I_B })).status).toBe(200);
       expect(writes()).toEqual([
         ['realtime_handle_issue_detail', args(MEMBER, { nIDid: M_MINE, nCaseid: CASE_A, nSessionid: SES })],
         ['realtime_handle_issue_detail', args(MEMBER, { nIDid: M_MINE, nCaseid: CASE_A.toUpperCase() })],
-        ['realtime_handle_issue_detail', args(ADMIN, { nIDid: M_B, nCaseid: CASE_B, nSessionid: SES_B })],
+        ['realtime_handle_issue_detail', args(ADMIN, { nIDid: M_B, nCaseid: CASE_B, nSessionid: SES_B, nLID: I_B })],
       ]);
     });
 
@@ -390,7 +397,7 @@ describe('realtime issue updates and ordering: only a member of the object\'s ca
       expect(writes()).toEqual([['realtime_handle_issue_detail', args(MEMBER, { nIDid: M_MINE, nUserid: MEMBER })]]);
     });
 
-    it('the insert branch (POST issue/insertIssueDetail) is unchanged: no mark id to gate, the SP gets the token user as nUserid', async () => {
+    it('the insert branch (POST issue/insertIssueDetail) has no mark id to gate (its target gate: issue.mark-write.access.spec.ts); the SP gets the token user as nUserid', async () => {
       const res = await call('post', 'insertIssueDetail', MEMBER, detail({ nCaseid: CASE_A, nSessionid: SES }));
       expect(res.status).toBe(201);
       expect(markLookups).toEqual([]);

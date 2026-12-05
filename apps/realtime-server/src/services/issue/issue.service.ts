@@ -44,9 +44,10 @@ import {
 import { ExportService } from '../export/export.service';
 import { schemaType } from '@app/global/interfaces/db.interface';
 import {
-  assertCallerCanChangeIssueDetail, assertCallerCanReadIssueDetail, assertCallerCanSeeSessions, assertIssueDetailStaysPut,
+  assertCallerCanAddIssueDetail, assertCallerCanChangeIssueDetail, assertCallerCanReadIssueDetail, assertCallerCanSeeSessions,
+  assertIssueDetailStaysPut, markPlaceOf,
 } from '../session/session-access-gate';
-import { assertCallerCanChangeCaseObjects, objectIdOf, objectIdsOf } from './issue-change-gate';
+import { assertCallerCanChangeCaseObjects, assertIssuesOfCase, markIssueIdsOf, objectIdOf, objectIdsOf } from './issue-change-gate';
 import { assertCanAddQuickMark } from '../session/quick-mark-gate';
 import type { RealtimeUser } from '../../middleware/realtime-auth.middleware';
 // import { IssueFgaService } from '../issue-fga/issue-fga.service';
@@ -205,11 +206,26 @@ export class IssueService {
     if (!caller) return missingCaller();
     // Task 19: 'D' deletes whatever RIssueDetail row nIDid names: its author (with a path to its case) or an admin only.
     if (permission === 'D') await assertCallerCanChangeIssueDetail(this.db, caller, (body as DeleteIssueDetailParam)?.nIDid);
+    // Task 20 Addendum 12 / 13: 'I' inserts a mark with the body's nCaseid / nSessionid and links nLID / cIidStr. Both
+    // places are required, the session must be a live one of that case and the caller on its team or assigned to it (or a
+    // platform admin), and every linked issue an issue of that case. The 400s run before any look-up.
+    if (permission === 'I') {
+      const insert = body as InsertIssueDetailRequestBody;
+      const place = markPlaceOf(insert);
+      const issues = markIssueIdsOf(insert);
+      await assertCallerCanAddIssueDetail(this.db, caller, place);
+      await assertIssuesOfCase(this.db, caller, place.nCaseid, issues);
+    }
     // Fix round 1: 'U' rewrites that row too, makes the caller its nUserid and sets its nCaseid / nSessionid from the
-    // body: the same gate, and the mark stays in its own case and session. 'I' (a new mark, no id) is unchanged.
+    // body: the same gate, and the mark stays in its own case and session. Task 20 Addendum 14: an absent nCaseid /
+    // nSessionid would be written as NULL (the mark detached), so both are required (400 before any look-up); Addendum
+    // 13: every linked issue is an issue of the mark's case.
     if (permission === 'U') {
       const update = body as UpdateIssueDetailRequestBody;
+      const place = markPlaceOf(update);
+      const issues = markIssueIdsOf(update);
       assertIssueDetailStaysPut(await assertCallerCanChangeIssueDetail(this.db, caller, update?.nIDid), update);
+      await assertIssuesOfCase(this.db, caller, place.nCaseid, issues);
     }
     const parameter =
       permission === 'D'

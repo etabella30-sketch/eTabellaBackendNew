@@ -12,7 +12,7 @@ import { FactService } from '../../services/fact/fact.service';
 import { UtilityService } from '../../services/utility/utility.service';
 import { RealtimeAuthMiddleware } from '../../middleware/realtime-auth.middleware';
 import { CASE_OBJECTS_ACCESS_SQL, QUICK_MARK_OWNER_SQL } from '@app/permissions';
-import { ISSUE_DETAIL_SCOPE_SQL } from '../../services/session/session-access-gate';
+import { ISSUE_DETAIL_SCOPE_SQL, MARK_INSERT_TARGET_SQL } from '../../services/session/session-access-gate';
 
 // Issue routes whose SP checks ownership, run through the real HTTP stack: RealtimeAuthMiddleware, the
 // global ValidationPipe with realtime-server's options (whitelist + forbidNonWhitelisted), the real DTOs,
@@ -114,6 +114,8 @@ describe('issue routes pass the JWT user to ownership-checking SPs', () => {
         return { success: true, data: params[1].map((id: string) => ({ nRefid: id, nCaseid: CASE, bAdmin: false, bMember: params[0] === ME, bEnded: false })) };
       }
       if (sql === ISSUE_DETAIL_SCOPE_SQL) return { success: true, data: [{ nSesid: SES, nCaseid: CASE, nOwner: ME, bOwnerOpen: true }] };
+      // Task 20 Addendum 12 (refusals: issue.mark-write.access.spec.ts): SES is a live session of CASE, ME on its team.
+      if (sql === MARK_INSERT_TARGET_SQL) return { success: true, data: [{ bAdmin: false, bPath: params[0] === ME, bEnded: false }] };
       return { success: true, data: [{ '?column?': 1 }] };
     });
   });
