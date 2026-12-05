@@ -303,7 +303,7 @@
     "POST /upload/clear-completed": "direct",
     "POST /upload/replacefile": "resolved",
     "POST /upload/uploadlog": "direct",
-    "POST /weblink/deleteweb": "uncovered",
+    "POST /weblink/deleteweb": "resolved",
     "POST /weblink/insertweb": "resolved",
     "POST /workspace/private-groups": "direct",
     "POST /workspace/tasks/factlink": "resolved",

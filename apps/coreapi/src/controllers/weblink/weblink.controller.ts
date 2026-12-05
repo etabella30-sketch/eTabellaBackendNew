@@ -6,9 +6,12 @@ import { query } from 'express';
 import { LogInterceptor } from '@app/global/interceptor/log.interceptor';
 import { ApiId } from '@app/global/decorator/apiid';
 import { DbService } from '@app/global/db/pg/db.service';
-import { assertCanReadCaseObjects, CallerIsAdmin, CaseAccessGateService } from '@app/global/case-access';
-import { jsonIdList } from '@app/permissions';
+import { assertCanChangeCaseObjectsAsTeam, assertCanReadCaseObjects, CallerIsAdmin, CaseAccessGateService } from '@app/global/case-access';
+import { jsonIdList, WEBLINK_OWNER_SESSION_ASSIGNED_SQL } from '@app/permissions';
 import { assertCanAddWebLink } from '../../services/weblink/weblink-create-gate';
+
+/** et_web_delete's own refusal words for a caller who is not the link's owner (Task 26 reuses them for the team rule). */
+const WEB_DELETE_REFUSED = 'You do not have a permission for delete';
 
 @ApiBearerAuth('JWT')
 @ApiTags('weblink')
@@ -81,6 +84,11 @@ export class WeblinkController {
     @Post('deleteweb')
     @UsePipes(new ValidationPipe({ transform: true }))
     async deleteWeb(@Body() body: webDelete): Promise<resDeleteWeb> {
+        // Task 26 (C1 writes, audit §3.2): et_web_delete deletes for the link's owner in any case. Before it, the token
+        // user (nMasterid, stamped by JwtMiddleware) must be a platform admin, an ACTIVE member of the link's case, or
+        // its owner assigned to a session of that case; then the access limit of that case. A refusal is a 403 in the
+        // SP's own owner words; the SP's owner rule still runs after.
+        await assertCanChangeCaseObjectsAsTeam(this.gate, this.db, 'webLink', body?.nMasterid, [body?.nWebid], WEBLINK_OWNER_SESSION_ASSIGNED_SQL, WEB_DELETE_REFUSED);
         let res = await this.weblinkserivce.deleteWeb(body);
         return res[0];
     }
