@@ -5,18 +5,26 @@ import { getWebdata, InsertWeb, resDeleteWeb, webDelete, webListbyids } from '..
 import { query } from 'express';
 import { LogInterceptor } from '@app/global/interceptor/log.interceptor';
 import { ApiId } from '@app/global/decorator/apiid';
+import { DbService } from '@app/global/db/pg/db.service';
+import { CallerIsAdmin, CaseAccessGateService } from '@app/global/case-access';
+import { assertCanAddWebLink } from '../../services/weblink/weblink-create-gate';
 
 @ApiBearerAuth('JWT')
 @ApiTags('weblink')
 @Controller('weblink')
 export class WeblinkController {
-    constructor(private weblinkserivce: WeblinkService) {
+    constructor(private weblinkserivce: WeblinkService,
+        private readonly db: DbService,
+        private readonly gate: CaseAccessGateService) {
 
     }
 
     @Post('insertweb')
     @UsePipes(new ValidationPipe({ transform: true }))
-    async insertWeb(@Body() body: InsertWeb): Promise<any> {
+    async insertWeb(@Body() body: InsertWeb, @CallerIsAdmin() isAdmin?: boolean): Promise<any> {
+        // et_web_insert stores the link under the document's case and shares it: the token user (nMasterid, stamped
+        // by JwtMiddleware) must be able to add to that case first. Task 19.
+        await assertCanAddWebLink(this.db, this.gate, body?.nMasterid, body?.nBDid, isAdmin);
         let res = await this.weblinkserivce.insertWeb(body);
         if (res && res.nWebid) {
             return {
