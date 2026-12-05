@@ -1,3 +1,4 @@
+import { setImmediate as realSetImmediate } from 'timers';
 import { EventsGateway } from './events.gateway';
 import { UsersService } from '../services/users/users.service';
 import { SESSION_ACCESS_SQL } from './realtime-socket-access';
@@ -6,6 +7,9 @@ const ME = '11111111-1111-4111-8111-111111111111';
 const OTHER = '22222222-2222-4222-8222-222222222222';
 const SES = '33333333-3333-4333-8333-333333333333';
 const CASE = '44444444-4444-4444-8444-444444444444';
+/** A session id with letters, so its spellings differ by case. */
+const SES_X = 'abcdef12-3456-4abc-8def-abcdef123456';
+const SES_X_MIXED = 'AbCdEf12-3456-4aBc-8DeF-aBcDeF123456';
 
 type Kind = 'user' | 'service' | 'anonymous' | 'none';
 
@@ -220,6 +224,30 @@ describe('EventsGateway — ingest events', () => {
     expect(feed.refreshReceive).toHaveBeenCalledTimes(1);
     expect(emitted.map(e => e.event)).toEqual(['message', 'feed-refresh-data', 'annot-refresh-transfer']);
   });
+
+  describe('a sender-supplied session id reaches the one canonical room (task 14 H2)', () => {
+    const UPPER = SES_X.toUpperCase();
+    type Send = (g: EventsGateway, s: any) => Promise<unknown>;
+    it.each<[string, Send, string]>([
+      ['TCP-DATA', (g, s) => g.handleTcpData({ date: UPPER, p: 1, l: 25, d: [[0, [65], 0]] }, s), 'message'],
+      ['annot-refresh-transfer', (g, s) => g.handleAnnotTransferData({ nSesid: UPPER }, s), 'annot-refresh-transfer'],
+      ['feed-refresh-data', (g, s) => g.feedRefreshData({ nSesid: SES_X_MIXED }, s), 'feed-refresh-data'],
+      ['lost-data', (g, s) => g.fetchLostData({ nSesid: UPPER, page: 2, data: [1] }, s), 'previous-data'],
+    ])('%s with an upper- or mixed-case id emits to S + the lower-case id', async (_name, send, event) => {
+      const { gateway, emitted } = makeGateway();
+      await send(gateway, fakeSocket('service'));
+      expect(emitted.map(e => [e.room, e.event])).toEqual([[`S${SES_X}`, event]]);
+    });
+
+    it('an in-process ingest with an id that is not a UUID keeps today\'s room and does not throw', async () => {
+      const { gateway, emitted } = makeGateway();
+      await gateway.ingestTcpData({ date: 'x1', d: [] });
+      await gateway.ingestAnnotRefresh({ nSesid: 'x2' });
+      await gateway.ingestFeedRefresh({ nSesid: 'X3' });
+      await gateway.ingestLostData({ nSesid: 'x4', page: 1, data: [] });
+      expect(emitted.map(e => e.room)).toEqual(['Sx1', 'Sx2', 'SX3', 'Sx4']);
+    });
+  });
 });
 
 describe('EventsGateway — join-room', () => {
@@ -321,6 +349,37 @@ describe('EventsGateway — join-room', () => {
       expect(client.join).not.toHaveBeenCalled();
     }
   });
+
+  describe('one canonical session room name (security review S2)', () => {
+    const sessionRooms = (client: any) => [...client.rooms].filter((r: string) => r.startsWith('S'));
+
+    it('an upper-case or mixed-case S<uuid> joins the lower-case room name only', async () => {
+      for (const spelling of [SES_X.toUpperCase(), SES_X_MIXED]) {
+        const { gateway } = makeGateway();
+        const client = fakeSocket('user');
+        await gateway.handleJoinRoom({ room: `S${spelling}`, nSesid: spelling }, client);
+        expect(client.join.mock.calls.map((c: any[]) => c[0])).toEqual([`S${SES_X}`]);
+        expect(sessionRooms(client)).toEqual([`S${SES_X}`]);
+      }
+    });
+
+    it('two different spellings of one session result in one room', async () => {
+      const { gateway } = makeGateway();
+      const client = fakeSocket('user');
+      await gateway.handleJoinRoom({ room: `S${SES_X}`, nSesid: SES_X }, client);
+      await gateway.handleJoinRoom({ room: `S${SES_X.toUpperCase()}` }, client);
+      await gateway.handleJoinRoom(`S${SES_X_MIXED}`, client);
+      expect(sessionRooms(client)).toEqual([`S${SES_X}`]);
+      expect(client.join.mock.calls.every((c: any[]) => c[0] === `S${SES_X}`)).toBe(true);
+    });
+
+    it('an anonymous (transition) socket joins the canonical name too', async () => {
+      const { gateway } = makeGateway();
+      const client = fakeSocket('anonymous');
+      await gateway.handleJoinRoom({ room: `S${SES_X_MIXED}`, nSesid: SES_X_MIXED, nUserid: OTHER }, client);
+      expect(sessionRooms(client)).toEqual([`S${SES_X}`]);
+    });
+  });
 });
 
 describe('EventsGateway — leave-room', () => {
@@ -356,6 +415,20 @@ describe('EventsGateway — leave-room', () => {
     const client = fakeSocket('anonymous');
     await gateway.handleLeaveRoom(`S${SES}`, client);
     expect(client.leave).toHaveBeenCalledWith(`S${SES}`);
+  });
+
+  it('leave-room with any spelling leaves the canonical session room and logs the leave (security review S2)', async () => {
+    for (const spelling of [SES_X, SES_X.toUpperCase(), SES_X_MIXED]) {
+      const { gateway, session } = makeGateway();
+      const client = fakeSocket('user');
+      await gateway.handleJoinRoom({ room: `S${SES_X}`, nSesid: SES_X }, client);
+      session.joiningLog.mockClear();
+
+      await gateway.handleLeaveRoom({ room: `S${spelling}`, nSesid: spelling }, client);
+      expect(client.leave.mock.calls.map((c: any[]) => c[0])).toEqual([`S${SES_X}`]);
+      expect(client.rooms.has(`S${SES_X}`)).toBe(false);
+      expect(session.joiningLog).toHaveBeenCalledWith({ nSesid: spelling, nUserid: ME, cStatus: 'L', cSource: 'L' });
+    }
   });
 });
 
@@ -479,5 +552,51 @@ describe('EventsGateway — afterInit', () => {
     const { gateway, server, sync } = makeGateway();
     expect(() => gateway.afterInit(server as any)).not.toThrow();
     expect(sync.server).toBe(server);
+  });
+});
+
+describe('EventsGateway - access sweep timer', () => {
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  it('starts one unref-ed 60 s interval on init, passes it the local sockets, and clears it on shutdown', () => {
+    const { gateway, server } = makeGateway();
+    const local = new Map<string, any>([['a', { id: 'a' }]]);
+    (server as any).sockets = { sockets: local };
+    gateway.server = server as any;
+    const setSpy = jest.spyOn(global, 'setInterval');
+    const sweepOnce = jest.fn().mockResolvedValue(0);
+    (gateway as any).accessSweep = { sweepOnce };
+    gateway.afterInit(server as any);
+    gateway.afterInit(server as any); // twice: still one timer
+    const sweepCalls = setSpy.mock.calls.filter(c => c[1] === 60_000);
+    expect(sweepCalls).toHaveLength(1);
+    const timer = setSpy.mock.results[setSpy.mock.calls.indexOf(sweepCalls[0])].value as any;
+    expect(typeof timer.hasRef === 'function' ? timer.hasRef() : false).toBe(false);
+    jest.advanceTimersByTime(60_000);
+    expect(sweepOnce).toHaveBeenCalledTimes(1);
+    expect(Array.from(sweepOnce.mock.calls[0][0])).toEqual(Array.from(local.values()));
+    (gateway as any).onModuleDestroy();
+    jest.advanceTimersByTime(180_000);
+    expect(sweepOnce).toHaveBeenCalledTimes(1);
+    setSpy.mockRestore();
+  });
+
+  it('a sweep that rejects does not escape the timer: the rejection is handled and the next tick sweeps again', async () => {
+    const { gateway, server } = makeGateway();
+    gateway.server = server as any;
+    const sweepOnce = jest.fn().mockImplementation(() => Promise.reject(new Error('x')));
+    (gateway as any).accessSweep = { sweepOnce };
+    gateway.afterInit(server as any);
+    // A real turn of the event loop after each tick: an unhandled rejection is reported by Node there, and jest fails
+    // this test with it (checked by removing the timer's catch: the test then fails with "x").
+    const realTurn = () => new Promise<void>(resolve => realSetImmediate(resolve));
+    jest.advanceTimersByTime(60_000);
+    await realTurn();
+    expect(sweepOnce).toHaveBeenCalledTimes(1);
+    jest.advanceTimersByTime(60_000);
+    await realTurn();
+    expect(sweepOnce).toHaveBeenCalledTimes(2);
+    (gateway as any).onModuleDestroy();
   });
 });

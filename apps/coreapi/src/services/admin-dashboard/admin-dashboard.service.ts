@@ -1,6 +1,6 @@
 import { DbService } from '@app/global/db/pg/db.service';
 import { ForbiddenException, Injectable, HttpException, HttpStatus } from '@nestjs/common';
-import { CaseCountReq, CaseCountResponce, CaseListReq, CaseListResponce, RtSimSourceReq, RtSimSourceRes, RtSimSourceSetReq, archiveCaseReq, archiveCaseRes } from '../../interfaces/admin-dashboard.interface';
+import { AdminUserListReq, CaseCountReq, CaseCountResponce, CaseListReq, CaseListResponce, RtSimSourceReq, RtSimSourceRes, RtSimSourceSetReq, archiveCaseReq, archiveCaseRes } from '../../interfaces/admin-dashboard.interface';
 
 @Injectable()
 export class AdminDashboardService {
@@ -71,6 +71,12 @@ export class AdminDashboardService {
         });
         if (!res.success) return { msg: -1, value: 'Failed to save', error: res.error };
         return this.refuseNonAdmin(res.data?.[0]?.[0]) ?? { msg: -1, value: 'Failed to save' };
+    }
+
+    /** Everyone with their cases and access ends (the SP re-checks that the caller is a super admin). */
+    async getUsers(query: AdminUserListReq): Promise<any> {
+        const res = await this.db.executeRef('admin_userlist', query);
+        return res.success && res.data?.[0]?.[0] ? res.data[0][0] : { msg: -1, value: 'Could not read the people list' };
     }
 
     private refuseNonAdmin(row: RtSimSourceRes | undefined): RtSimSourceRes | undefined {

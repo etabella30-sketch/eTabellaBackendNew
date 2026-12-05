@@ -1,6 +1,6 @@
 /* eslint-disable prettier/prettier */
 import { Body, Controller, Get, Query, Post, Req, UseInterceptors } from '@nestjs/common';
-import { HighlightPrefsQuery, HighlightPrefsReq, HighlightPrefsRes, UiModeQuery } from '../../interfaces/team-setup.interface';
+import { AccessLimitListReq, AccessLimitSetReq, HighlightPrefsQuery, HighlightPrefsReq, HighlightPrefsRes, UiModeQuery } from '../../interfaces/team-setup.interface';
 import { Request } from 'express';
 import { TeamSetupService } from '../../services/team/team-setup/team-setup.service';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
@@ -56,6 +56,17 @@ export class TeamSetupController {
     @Post('highlight-prefs')
     async setHighlightPrefs(@Body() body: HighlightPrefsReq): Promise<HighlightPrefsRes> {
         return this.teamService.setHighlightPrefs(body);
+    }
+
+    /** Who in the case has an access end (CaseAdminMiddleware gates it; a case admin whose own access ended is refused by the SP). */
+    @Get('accesslimits')
+    async getAccessLimits(@Query() query: AccessLimitListReq): Promise<any> {
+        return this.teamService.getAccessLimits(query);
+    }
+
+    @Post('accesslimit')
+    async setAccessLimit(@Body() body: AccessLimitSetReq): Promise<any> {
+        return this.teamService.setAccessLimit(body);
     }
 
     @Post('assignteam')

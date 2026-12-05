@@ -2,6 +2,7 @@ import { LogService } from '@app/global/utility/log/log.service';
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { spawn } from 'child_process';
+import { canonicalRoomName } from '../../events/realtime-socket-access';
 
 @Injectable()
 export class AnnotTransferService {
@@ -60,8 +61,10 @@ export class AnnotTransferService {
                 console.warn('[annot-transfer] Socket server not wired yet; skipping push. Transferred coords will still be picked up on next fetch.');
                 return;
             }
-            this.server.to(`S${nSesid}`).emit('realtime-events', { type: 'SD', nSesid });
-            this.logService.info(`Emitted SD to room S${nSesid} after successful transfer`, `${this.logApplication}/${nSesid}`);
+            // The request's spelling of the id: viewers join the canonical (lower-case) room, so emit there.
+            const room = canonicalRoomName(`S${nSesid}`);
+            this.server.to(room).emit('realtime-events', { type: 'SD', nSesid });
+            this.logService.info(`Emitted SD to room ${room} after successful transfer`, `${this.logApplication}/${nSesid}`);
         } catch (err) {
             // Never let a notification failure block the transfer's success.
             console.log('[annot-transfer] notifyTransferComplete error:', err);

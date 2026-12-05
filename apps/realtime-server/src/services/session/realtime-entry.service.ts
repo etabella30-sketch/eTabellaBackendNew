@@ -11,7 +11,8 @@ export const ENTRY_CASE_SQL = `SELECT c."nCaseid"::text AS "caseId", c."cHearing
  FROM "CaseMaster" c JOIN "UserMaster" u ON u."nUserid"=$2
  LEFT JOIN pg_timezone_names z ON z.name=c."cHearingTimezone"
  WHERE c."nCaseid"=$1 AND (u."isAdmin" IS TRUE
- OR EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid"=c."nCaseid" AND t."nUserid"=$2 AND t."cStatus"='A')
+ OR EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid"=c."nCaseid" AND t."nUserid"=$2 AND t."cStatus"='A'
+   AND NOT public.et_case_access_ended($2,c."nCaseid"))
  OR EXISTS (SELECT 1 FROM "RSessionMaster" r WHERE r."nCaseid"=c."nCaseid" AND public.rt_entry_eligible(r."nSesid",$2)))`;
 
 export const ENTRY_SESSIONS_SQL = `SELECT r."nSesid"::text AS "sessionId", r."nEntryEventid"::text AS "eventId",
@@ -33,6 +34,8 @@ export const ENTRY_NOTIFICATIONS_SQL = `SELECT n."nNotificationid"::text AS "not
 // During a rolling schema upgrade, existing sessions remain available through
 // the same database-backed case/team/session authorization rules. These reads
 // cannot establish a hearing-day or availability-event identity.
+// They run only when the entry schema is missing, which cannot happen once migration 2026-12-05_case_access_limit
+// is applied (it requires that schema), so they carry no access-limit clause.
 export const LEGACY_ENTRY_CASE_SQL = `SELECT c."nCaseid"::text AS "caseId"
  FROM "CaseMaster" c JOIN "UserMaster" u ON u."nUserid"=$2
  WHERE c."nCaseid"=$1 AND (u."isAdmin" IS TRUE

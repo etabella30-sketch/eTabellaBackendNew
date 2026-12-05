@@ -1,5 +1,7 @@
 import { GlobalModule } from '@app/global';
 import { Module } from '@nestjs/common';
+import { APP_INTERCEPTOR } from '@nestjs/core';
+import { CaseAccessInterceptor, CaseAccessModule } from '@app/global/case-access';
 import { IndexapiController } from './indexapi.controller';
 import { IndexapiService } from './indexapi.service';
 import { GenerateindexModule } from './modules/generateindex.module';
@@ -11,6 +13,8 @@ import { KafkaModule } from '@app/global/modules/kafka.module';
 
 @Module({
   imports: [GlobalModule, IndexModule,
+    // Per-case access limit: the cached gate CaseAccessInterceptor asks (inert unless CASE_ACCESS_ENFORCE is 'true').
+    CaseAccessModule,
     //  KafkaSharedModule,
     KafkaModule.register('etabella-indexapi', 'indexapi-group'),
     /* ClientsModule.registerAsync([
@@ -73,6 +77,6 @@ import { KafkaModule } from '@app/global/modules/kafka.module';
     WinstonConfigModule.forRoot('indexing')
   ],
   controllers: [IndexapiController],
-  providers: [IndexapiService],
+  providers: [IndexapiService, { provide: APP_INTERCEPTOR, useClass: CaseAccessInterceptor }],
 })
 export class IndexModule { }

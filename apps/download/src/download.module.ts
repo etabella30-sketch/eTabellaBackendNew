@@ -1,4 +1,6 @@
 import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
+import { APP_INTERCEPTOR } from '@nestjs/core';
+import { CaseAccessInterceptor, CaseAccessModule } from '@app/global/case-access';
 import { JwtMiddleware } from '@app/global/middleware/jwt.middleware';
 import { DownloadAuthMiddleware } from './auth/download-auth.middleware';
 import { DownloadTicketController } from './controllers/downloadticket/downloadticket.controller';
@@ -30,13 +32,15 @@ import { UtilityService } from './utility/utility.service';
 
 @Module({
   imports: [SharedModule, QueueModule, TaskProcessorModule,
+    // Per-case access limit: the cached gate the case-limit helpers (auth/*-access.ts) ask (inert unless CASE_ACCESS_ENFORCE is 'true').
+    CaseAccessModule,
     KafkaModule.register('etabella-download', 'download-group'),
     // CommonModule mounts the shared team-users route; its kernel ports come from here (shared-libraries plan Phase 5).
     CloudPlatformModule.forRoot({ envelope: new LegacyEnvelope({ legacyShape: { ...TEAM_USERS_LEGACY_SHAPES, ...CODE_TABLE_LEGACY_SHAPES } }) }),
     CommonModule, GlobalModule,
     WinstonConfigModule.forRoot('download')],
   controllers: [DownloadController, DownloadfileController, DownloadTicketController],
-  providers: [KafkaGlobalService, DownloadService, DownloadfileService, LogService, EventLogService, QueueService, QueueRegistrationService,
+  providers: [KafkaGlobalService, { provide: APP_INTERCEPTOR, useClass: CaseAccessInterceptor }, DownloadService, DownloadfileService, LogService, EventLogService, QueueService, QueueRegistrationService,
     PresentReportService, PresentIndexService, UtilityService
     // ,DownloadProcessor
     // , S3ClientService

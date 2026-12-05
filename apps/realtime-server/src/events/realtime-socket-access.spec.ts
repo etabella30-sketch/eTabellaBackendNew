@@ -1,4 +1,4 @@
-import { RealtimeSessionAccess, SESSION_ACCESS_SQL, parseRealtimeRoom, roomNameOf, sameId } from './realtime-socket-access';
+import { REALTIME_ACCESS_RECHECK_MS, RealtimeSessionAccess, SESSION_ACCESS_SQL, canonicalRoomName, parseRealtimeRoom, roomNameOf, sameId } from './realtime-socket-access';
 
 const ME = '11111111-1111-4111-8111-111111111111';
 const SES = '33333333-3333-4333-8333-333333333333';
@@ -21,6 +21,20 @@ describe('parseRealtimeRoom', () => {
       `S${SES}/../x`, `U${ME}x`, 'D1234567890', 'D-1', ['S' + SES],
     ]) {
       expect(parseRealtimeRoom(bad)).toBeNull();
+    }
+  });
+});
+
+describe('canonicalRoomName (security review S2)', () => {
+  const X = 'abcdef12-3456-4abc-8def-abcdef123456';
+  it('names a session room S + its lower-case id, whatever spelling was sent', () => {
+    expect(canonicalRoomName(`S${X}`)).toBe(`S${X}`);
+    expect(canonicalRoomName(`S${X.toUpperCase()}`)).toBe(`S${X}`);
+    expect(canonicalRoomName(` S${X.toUpperCase()} `)).toBe(`S${X}`);
+  });
+  it('returns any other name as given', () => {
+    for (const other of [`U${ME.toUpperCase()}`, '1', 'D1', 'Kx3m9Qp2Lw8Zr5Tn0YbAAAB', `P${X}`, 'S123', '', undefined, null, 7]) {
+      expect(canonicalRoomName(other)).toBe(other);
     }
   });
 });
@@ -105,5 +119,109 @@ describe('RealtimeSessionAccess', () => {
     await expect(access.canSeeSession({ data: { kind: 'user', userId: 'not-a-uuid' } }, SES)).resolves.toBe(false);
     await expect(access.canSeeSession({}, SES)).resolves.toBe(false);
     expect(db.rowQuery).not.toHaveBeenCalled();
+  });
+
+  describe('per-connection positive cache (60 000 ms), clock injected', () => {
+    const yes = { success: true, data: [{ ok: 1 }] };
+    const no = { success: true, data: [] };
+
+    it('rechecks after 60 000 ms', () => {
+      expect(REALTIME_ACCESS_RECHECK_MS).toBe(60_000);
+    });
+
+    it('reuses a yes up to 59 999 ms and re-queries at exactly 60 000 ms', async () => {
+      const db = { rowQuery: jest.fn().mockResolvedValue(yes) };
+      let t = 1_000_000;
+      const access = new RealtimeSessionAccess(db, () => t);
+      const client = userSocket();
+
+      await expect(access.canSeeSession(client, SES)).resolves.toBe(true);
+      t += 59_999;
+      await expect(access.canSeeSession(client, SES)).resolves.toBe(true);
+      expect(db.rowQuery).toHaveBeenCalledTimes(1);
+      t += 1;
+      await expect(access.canSeeSession(client, SES)).resolves.toBe(true);
+      expect(db.rowQuery).toHaveBeenCalledTimes(2);
+      // the fresh yes restarts the window
+      t += 59_999;
+      await access.canSeeSession(client, SES);
+      expect(db.rowQuery).toHaveBeenCalledTimes(2);
+    });
+
+    it('a re-query that now says no refuses and removes the entry; the next ask queries again', async () => {
+      const db = { rowQuery: jest.fn().mockResolvedValueOnce(yes).mockResolvedValue(no) };
+      let t = 5_000;
+      const access = new RealtimeSessionAccess(db, () => t);
+      const client: any = userSocket();
+
+      await expect(access.canSeeSession(client, SES)).resolves.toBe(true);
+      t += 60_000;
+      await expect(access.canSeeSession(client, SES)).resolves.toBe(false);
+      expect(client.data.rtSessions.has(SES)).toBe(false);
+      t += 1;
+      await expect(access.canSeeSession(client, SES)).resolves.toBe(false);
+      expect(db.rowQuery).toHaveBeenCalledTimes(3);
+    });
+
+    it('a re-query that fails (error) refuses too', async () => {
+      const db = { rowQuery: jest.fn().mockResolvedValueOnce(yes).mockRejectedValue(new Error('down')) };
+      let t = 0;
+      const access = new RealtimeSessionAccess(db, () => t);
+      const client: any = userSocket();
+      await access.canSeeSession(client, SES);
+      t = 60_000;
+      await expect(access.canSeeSession(client, SES)).resolves.toBe(false);
+      expect(client.data.rtSessions.has(SES)).toBe(false);
+      db.rowQuery.mockResolvedValue(yes);
+      await expect(access.canSeeSession(client, SES)).resolves.toBe(true);
+      expect(db.rowQuery).toHaveBeenCalledTimes(3);
+    });
+
+    it('a clock that moved back counts as expired', async () => {
+      const db = { rowQuery: jest.fn().mockResolvedValue(yes) };
+      let t = 10_000_000;
+      const access = new RealtimeSessionAccess(db, () => t);
+      const client = userSocket();
+      await access.canSeeSession(client, SES);
+      t = 9_000_000;
+      await access.canSeeSession(client, SES);
+      expect(db.rowQuery).toHaveBeenCalledTimes(2);
+    });
+
+    it('never caches a no, and sets no timers', async () => {
+      const spies = [jest.spyOn(global, 'setTimeout'), jest.spyOn(global, 'setInterval'), jest.spyOn(global, 'setImmediate')];
+      const db = { rowQuery: jest.fn().mockResolvedValue(no) };
+      const access = new RealtimeSessionAccess(db, () => 1);
+      const client: any = userSocket();
+      await access.canSeeSession(client, SES);
+      await access.canSeeSession(client, SES);
+      expect(db.rowQuery).toHaveBeenCalledTimes(2);
+      expect(client.data.rtSessions.size).toBe(0);
+      for (const spy of spies) expect(spy).not.toHaveBeenCalled();
+      spies.forEach(spy => spy.mockRestore());
+    });
+
+    it('defaults the clock to Date.now', async () => {
+      const db = { rowQuery: jest.fn().mockResolvedValue(yes) };
+      const now = jest.spyOn(Date, 'now').mockReturnValue(100);
+      const access = new RealtimeSessionAccess(db);
+      const client = userSocket();
+      await access.canSeeSession(client, SES);
+      now.mockReturnValue(100 + 60_000);
+      await access.canSeeSession(client, SES);
+      expect(db.rowQuery).toHaveBeenCalledTimes(2);
+      now.mockRestore();
+    });
+
+    it('a global admin is still let in without a query, at any age', async () => {
+      const db = { rowQuery: jest.fn() };
+      let t = 0;
+      const access = new RealtimeSessionAccess(db, () => t);
+      const client = userSocket({ isAdmin: true });
+      await expect(access.canSeeSession(client, SES)).resolves.toBe(true);
+      t = 10 * 60_000;
+      await expect(access.canSeeSession(client, SES)).resolves.toBe(true);
+      expect(db.rowQuery).not.toHaveBeenCalled();
+    });
   });
 });

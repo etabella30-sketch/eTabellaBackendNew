@@ -68,3 +68,11 @@ export class dashInfoReq {
 }
 
 
+
+/** GET user-dashboard/endedcases - the cases where the caller's access has ended. */
+export class endedCasesReq {
+
+  /** Overwritten with the token's user by JwtMiddleware. */
+  @IsItUUID()
+  nMasterid?: string;
+}

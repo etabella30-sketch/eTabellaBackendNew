@@ -1,0 +1,274 @@
+import { Injectable, Logger } from '@nestjs/common';
+import {
+  CASE_ACCESS_STATE_BATCH_SQL,
+  CASE_OF_REFS_SQL,
+  scanCaseRefs,
+  CaseRef,
+} from '@app/permissions';
+import { ModuleRef } from '@nestjs/core';
+import { DbService } from '../db/pg/db.service';
+
+export type CaseAccessVerdict =
+  | { kind: 'pass' }
+  | { kind: 'ended'; nCaseid: string }
+  | { kind: 'unavailable' };
+
+export interface CaseAccessGateDeps {
+  /** Rows on success, null when the query failed. */
+  query(sql: string, params: readonly unknown[]): Promise<readonly Record<string, unknown>[] | null>;
+  now(): number;
+}
+
+/** How long one person+case answer is trusted. */
+export const CASE_ACCESS_STATE_CACHE_MS = 60_000;
+/**
+ * How long an "ended" answer is trusted. Short on purpose: only the process that saves a limit change forgets its own
+ * cached answer, so every other process (realtime-server, download ...) sees a cleared limit within this time.
+ */
+export const CASE_ACCESS_ENDED_TTL_MS = 5_000;
+/** How long a child id -> case answer is trusted. */
+export const CASE_ACCESS_CHILD_CACHE_MS = 600_000;
+export const CASE_ACCESS_CACHE_MAX = 10_000;
+/** Distinct case references one request may carry; more is refused as unavailable, with no query. */
+export const CASE_ACCESS_MAX_REFS = 200;
+
+/** One cached answer: stored at atMs, trusted for its own ttlMs. */
+interface Entry<T> { value: T; atMs: number; ttlMs: number }
+interface CaseState { bMember: boolean; bEnded: boolean }
+type ChildKind = Exclude<CaseRef['kind'], 'case'>;
+type Row = Readonly<Record<string, unknown>>;
+
+function hasOwn(row: Row, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(row, key);
+}
+
+/** The id a row echoes back is the id asked for at that position (ids are lower case; the database answers lower case). */
+function sameId(echo: unknown, id: string): boolean {
+  return typeof echo === 'string' && echo.toLowerCase() === id;
+}
+
+/**
+ * Row i answers ids[i]: its case in lower case, or null when it has no row. The whole batch is null (every ref in it
+ * unavailable) when the query failed or any row is odd: a row count other than the id count, a row that is not an
+ * object, an echoed nRefid for another id, or an nCaseid that is neither null nor non-empty text.
+ */
+function readChildRows(rows: readonly Row[] | null, ids: readonly string[]): (string | null)[] | null {
+  if (!Array.isArray(rows) || rows.length !== ids.length) return null;
+  const out: (string | null)[] = [];
+  for (let i = 0; i < ids.length; i++) {
+    const row = rows[i];
+    if (row === null || typeof row !== 'object' || !hasOwn(row, 'nCaseid')) return null;
+    if (hasOwn(row, 'nRefid') && !sameId(row.nRefid, ids[i])) return null;
+    const nCaseid = row.nCaseid;
+    if (nCaseid === null) out.push(null);
+    else if (typeof nCaseid === 'string' && nCaseid) out.push(nCaseid.toLowerCase());
+    else return null;
+  }
+  return out;
+}
+
+/**
+ * Row i answers ids[i]. The whole batch is null (every case in it unavailable, nothing cached) when the query failed or
+ * any row is odd: a row count other than the id count, a row that is not an object, an echoed nCaseid for another case,
+ * or a bMember / bEnded that is not a boolean.
+ */
+function readStateRows(rows: readonly Row[] | null, ids: readonly string[]): CaseState[] | null {
+  if (!Array.isArray(rows) || rows.length !== ids.length) return null;
+  const out: CaseState[] = [];
+  for (let i = 0; i < ids.length; i++) {
+    const row = rows[i];
+    if (row === null || typeof row !== 'object') return null;
+    if (hasOwn(row, 'nCaseid') && !sameId(row.nCaseid, ids[i])) return null;
+    const { bMember, bEnded } = row;
+    if (typeof bMember !== 'boolean' || typeof bEnded !== 'boolean') return null;
+    out.push({ bMember, bEnded });
+  }
+  return out;
+}
+
+/** Younger than ttl; a negative age (clock stepped backwards) is not fresh. */
+function fresh(now: number, atMs: number, ttl: number): boolean {
+  const age = now - atMs;
+  return age >= 0 && age < ttl;
+}
+
+/** The entry, when it is still within its own TTL; undefined otherwise. Every read goes through here. */
+function freshEntry<T>(map: Map<string, Entry<T>>, key: string, now: number): Entry<T> | undefined {
+  const hit = map.get(key);
+  return hit && fresh(now, hit.atMs, hit.ttlMs) ? hit : undefined;
+}
+
+/**
+ * Stores one answer, trusted for `ttl`. Map order is insertion order, oldest first. At the cap, expired entries (each
+ * by its own TTL) are dropped from the front up to the first fresh one, then the oldest entry goes if the map is still
+ * full: each entry is dropped at most once, so an insert never walks the fresh entries (no full scan). An expired
+ * entry left behind a fresh one (a clock stepped back, or a short "ended" answer behind a longer pass) is never
+ * served: every read checks freshness by the entry's own TTL.
+ */
+function remember<T>(map: Map<string, Entry<T>>, key: string, value: T, now: number, ttl: number): void {
+  map.delete(key); // re-insert so insertion order follows age
+  if (map.size >= CASE_ACCESS_CACHE_MAX) {
+    for (const [k, v] of map) {
+      if (fresh(now, v.atMs, v.ttlMs)) break;
+      map.delete(k);
+    }
+    if (map.size >= CASE_ACCESS_CACHE_MAX) {
+      const oldest = map.keys().next();
+      if (!oldest.done) map.delete(oldest.value);
+    }
+  }
+  map.set(key, { value, atMs: now, ttlMs: ttl });
+}
+
+export class CaseAccessGate {
+  private readonly stateCache = new Map<string, Entry<CaseState>>();
+  private readonly childCache = new Map<string, Entry<string>>();
+
+  constructor(private readonly deps: CaseAccessGateDeps) {}
+
+  async check(
+    caller: { userId: string | null; isAdmin: boolean },
+    sources: readonly unknown[],
+  ): Promise<CaseAccessVerdict> {
+    if (!caller || caller.isAdmin || !caller.userId) return { kind: 'pass' };
+    const userId = String(caller.userId).toLowerCase();
+
+    const refs: CaseRef[] = [];
+    const seenRef = new Set<string>();
+    for (const source of sources) {
+      const scan = scanCaseRefs(source);
+      if (scan.overflow) return { kind: 'unavailable' }; // an array too long to read in full is never cut
+      for (const ref of scan.refs) {
+        const key = `${ref.kind}:${ref.id}`;
+        if (seenRef.has(key)) continue;
+        seenRef.add(key);
+        refs.push(ref);
+      }
+    }
+    if (refs.length === 0) return { kind: 'pass' };
+    if (refs.length > CASE_ACCESS_MAX_REFS) return { kind: 'unavailable' };
+
+    // Each ref's case: its own id, a child's case (null: no row), or undefined when the look-up failed.
+    const children = await this.casesOf(refs);
+    const caseOfRef = refs.map(ref => (ref.kind === 'case' ? ref.id : children.get(`${ref.kind}:${ref.id}`)));
+
+    // The distinct cases the walk below can reach (in ref order, up to the first failed look-up), asked in one query.
+    const reachable = new Set<string>(); // insertion order = ref order
+    for (const nCaseid of caseOfRef) {
+      if (nCaseid === undefined) break;
+      if (nCaseid !== null) reachable.add(nCaseid);
+    }
+    const states = await this.statesOf(userId, [...reachable]);
+
+    // The refs in their original order: the first failed look-up or ended case decides.
+    const checkedCases = new Set<string>();
+    for (const nCaseid of caseOfRef) {
+      if (nCaseid === undefined) return { kind: 'unavailable' };
+      if (nCaseid === null || checkedCases.has(nCaseid)) continue;
+      checkedCases.add(nCaseid);
+
+      const state = states.get(nCaseid);
+      if (state === undefined) return { kind: 'unavailable' };
+      if (state.bMember && state.bEnded) return { kind: 'ended', nCaseid };
+    }
+    return { kind: 'pass' };
+  }
+
+  /** Entries held per cache (read-only, for tests and diagnostics). */
+  get size(): { state: number; child: number } {
+    return { state: this.stateCache.size, child: this.childCache.size };
+  }
+
+  /** Forget the cached answer for one person and case. */
+  forget(nUserid: string, nCaseid: string): void {
+    this.stateCache.delete(`${String(nUserid).toLowerCase()}:${String(nCaseid).toLowerCase()}`);
+  }
+
+  /**
+   * The case of each child ref, keyed `${kind}:${id}`: its case, or null when it has no row. One query per kind, with
+   * that kind's uncached ids as one bound array. A ref whose batch failed or answered oddly has no entry (unavailable),
+   * and nothing from that batch is cached.
+   */
+  private async casesOf(refs: readonly CaseRef[]): Promise<Map<string, string | null>> {
+    const out = new Map<string, string | null>();
+    const now = this.deps.now();
+    const missing = new Map<ChildKind, string[]>(); // kinds in ref order; refs are already distinct per kind
+    for (const ref of refs) {
+      if (ref.kind === 'case') continue;
+      const key = `${ref.kind}:${ref.id}`;
+      const hit = freshEntry(this.childCache, key, now);
+      if (hit) {
+        out.set(key, hit.value);
+        continue;
+      }
+      const ids = missing.get(ref.kind) ?? [];
+      ids.push(ref.id);
+      missing.set(ref.kind, ids);
+    }
+    for (const [kind, ids] of missing) {
+      const found = readChildRows(await this.deps.query(CASE_OF_REFS_SQL[kind], [ids]), ids);
+      if (found === null) continue;
+      ids.forEach((id, i) => {
+        const key = `${kind}:${id}`;
+        const nCaseid = found[i];
+        out.set(key, nCaseid);
+        if (nCaseid !== null) remember(this.childCache, key, nCaseid, now, CASE_ACCESS_CHILD_CACHE_MS);
+      });
+    }
+    return out;
+  }
+
+  /**
+   * The person's state in each case, keyed by case id. The uncached cases are asked in one query, as one bound array.
+   * A case whose batch failed or answered oddly has no entry (unavailable), and nothing from that batch is cached.
+   * Only a member's answer is cached, a pass for CASE_ACCESS_STATE_CACHE_MS and an ended one for
+   * CASE_ACCESS_ENDED_TTL_MS: a not-a-member answer is asked again next time, so case ids anyone can make up never
+   * push real answers out of the cache.
+   */
+  private async statesOf(userId: string, cases: readonly string[]): Promise<Map<string, CaseState>> {
+    const out = new Map<string, CaseState>();
+    const now = this.deps.now();
+    const missing: string[] = [];
+    for (const nCaseid of cases) {
+      const hit = freshEntry(this.stateCache, `${userId}:${nCaseid}`, now);
+      if (hit) out.set(nCaseid, hit.value);
+      else missing.push(nCaseid);
+    }
+    if (missing.length === 0) return out;
+    const found = readStateRows(await this.deps.query(CASE_ACCESS_STATE_BATCH_SQL, [userId, missing]), missing);
+    if (found === null) return out;
+    missing.forEach((nCaseid, i) => {
+      const state = found[i];
+      out.set(nCaseid, state);
+      if (!state.bMember) return;
+      remember(this.stateCache, `${userId}:${nCaseid}`, state, now, state.bEnded ? CASE_ACCESS_ENDED_TTL_MS : CASE_ACCESS_STATE_CACHE_MS);
+    });
+    return out;
+  }
+}
+
+@Injectable()
+export class CaseAccessGateService extends CaseAccessGate {
+  private static readonly logger = new Logger('CaseAccessGate');
+
+  /**
+   * DbService is found at first use, anywhere in the host's container (no live host exports it app-wide; see
+   * libs/platform-cloud/src/host-services.ts), so the module boots in every host.
+   */
+  constructor(ref: ModuleRef) {
+    let found: DbService | undefined;
+    const db = (): DbService => (found ??= ref.get(DbService, { strict: false }));
+    super({
+      now: () => Date.now(),
+      query: async (sql, params) => {
+        try {
+          const res: any = await db().rowQuery(sql, [...params]);
+          return res?.success && Array.isArray(res.data) ? res.data : null;
+        } catch (error) {
+          CaseAccessGateService.logger.warn(`case access look-up failed: ${(error as Error)?.message ?? 'error'}`);
+          return null;
+        }
+      },
+    });
+  }
+}

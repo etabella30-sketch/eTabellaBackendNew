@@ -37,8 +37,10 @@ export const DOCLINK_SESSION_ACCESS_SQL = `SELECT
   (EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $3::uuid AND u."isAdmin" = true)
     OR EXISTS (SELECT 1 FROM "RSessionMaster" r
      WHERE r."nSesid" = $1::uuid AND r."dDelDt" IS NULL
-   AND (EXISTS (SELECT 1 FROM "RSessionDetail" d WHERE d."nSesid" = r."nSesid" AND d."nUserid" = $3)
-     OR EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = r."nCaseid" AND t."nUserid" = $3)))) AS "bSessionVisible"`;
+   AND (EXISTS (SELECT 1 FROM "RSessionDetail" d WHERE d."nSesid" = r."nSesid" AND d."nUserid" = $3
+                  AND NOT public.et_case_access_ended($3, r."nCaseid"))
+     OR EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = r."nCaseid" AND t."nUserid" = $3
+                  AND NOT public.et_case_access_ended($3, r."nCaseid"))))) AS "bSessionVisible"`;
 
 /** The fields of an InsertDoc body the gate reads (nMasterid is the token user: JwtMiddleware writes it). */
 export interface DocLinkCreateTarget {

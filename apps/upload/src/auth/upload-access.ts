@@ -2,6 +2,7 @@ import {
   ExecutionContext, ForbiddenException, InternalServerErrorException, Logger, UnauthorizedException, createParamDecorator,
 } from '@nestjs/common';
 import type { DbService } from '@app/global/db/pg/db.service';
+import { assertCaseAccessLimit, CaseAccessGateService } from '@app/global/case-access';
 
 /**
  * Case rules for the upload app. A caller may upload to, convert, OCR, export or presign inside a case
@@ -214,4 +215,19 @@ export function uploadRowIdsOf(jFiles: unknown): unknown[] | null {
   if (typeof value === 'string') return [value];
   if (!Array.isArray(value)) return null;
   return value.filter((v) => typeof v === 'string');
+}
+
+/**
+ * Per-case access limit for an upload route, after the membership rule above: an ended caller is refused (403, same
+ * body as the interceptor; 503 when the check fails). Name the case (`nCaseid`), or a document alone
+ * (`nBundledetailid`, the gate finds its case). Inert unless CASE_ACCESS_ENFORCE.
+ */
+export async function assertUploadWithinLimit(
+  gate: Pick<CaseAccessGateService, 'check'>,
+  db: RowDb,
+  userId: unknown,
+  target: { nCaseid: unknown } | { nBundledetailid: unknown },
+  isAdmin?: boolean,
+): Promise<void> {
+  await assertCaseAccessLimit(gate, db, userId, [target], undefined, isAdmin);
 }

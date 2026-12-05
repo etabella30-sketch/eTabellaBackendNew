@@ -6,6 +6,7 @@ import { S3FileService } from './services/s3-file.service';
 import { DbService } from '@app/global/db/pg/db.service';
 import { assertCaseAccess } from 'apps/download/src/auth/download-access';
 import { assertJobAccess } from './auth/job-access';
+import { CallerIsAdmin, CaseAccessGateService } from '@app/global/case-access';
 
 // JwtMiddleware (downloadapi.module.ts) puts the caller's id in nMasterid. A package is built from
 // the case and section the caller names, and get/url mints a URL for any nDPid, so those routes also
@@ -16,7 +17,7 @@ import { assertJobAccess } from './auth/job-access';
 @Controller()
 export class DownloadapiController {
   constructor(private readonly downloadapiService: DownloadapiService, private readonly s3FileService: S3FileService,
-    private readonly db: DbService) { }
+    private readonly db: DbService, private readonly gate: CaseAccessGateService) { }
 
   @Get('report')
   getHello(): any[] {
@@ -45,26 +46,26 @@ export class DownloadapiController {
   // case rule as get/url first. Where et_process_retry / et_delete refuse a caller themselves (the
   // 2026-07-02 and 2026-07-09 SPs), the queue and Spaces steps after them did not look at that answer.
   @Post('startjob')
-  async startDownloadJob(@Body() body: downloadJobReq): Promise<{ msg: number, value: string, error?: any }> {
-    await assertJobAccess(this.db, body.nMasterid, body.jobId);
+  async startDownloadJob(@Body() body: downloadJobReq, @CallerIsAdmin() isAdmin?: boolean): Promise<{ msg: number, value: string, error?: any }> {
+    await assertJobAccess(this.db, body.nMasterid, body.jobId, { gate: this.gate, isAdmin });
     return await this.downloadapiService.startDownloadJob(body);
   }
 
   @Post('deletejob')
-  async deleteDownloadJob(@Body() body: StopJobReq): Promise<{ msg: number, error?: any }> {
-    await assertJobAccess(this.db, body.nMasterid, body.nDPid);
+  async deleteDownloadJob(@Body() body: StopJobReq, @CallerIsAdmin() isAdmin?: boolean): Promise<{ msg: number, error?: any }> {
+    await assertJobAccess(this.db, body.nMasterid, body.nDPid, { gate: this.gate, isAdmin });
     return await this.downloadapiService.stopAndRemoveJob(body);
   }
 
   @Post('retryjob')
-  async retryJob(@Body() body: retryJobReq): Promise<{ msg: number, value?: string, error?: any }> {
-    await assertJobAccess(this.db, body.nMasterid, body.nDPid);
+  async retryJob(@Body() body: retryJobReq, @CallerIsAdmin() isAdmin?: boolean): Promise<{ msg: number, value?: string, error?: any }> {
+    await assertJobAccess(this.db, body.nMasterid, body.nDPid, { gate: this.gate, isAdmin });
     return await this.downloadapiService.retryFailedJob(body);
   }
 
   @Post('delete')
-  async deleteJob(@Body() body: deleteJobReq): Promise<{ msg: number, value?: string, error?: any }> {
-    await assertJobAccess(this.db, body.nMasterid, body.nDPid);
+  async deleteJob(@Body() body: deleteJobReq, @CallerIsAdmin() isAdmin?: boolean): Promise<{ msg: number, value?: string, error?: any }> {
+    await assertJobAccess(this.db, body.nMasterid, body.nDPid, { gate: this.gate, isAdmin });
     return await this.downloadapiService.deleteJob(body);
   }
 
@@ -74,8 +75,8 @@ export class DownloadapiController {
   }
 
   @Get('get/url')
-  async getUrl(@Query() query: getUrlReq): Promise<{ cUrl: string }> {
-    await assertJobAccess(this.db, query.nMasterid, query.nDPid);
+  async getUrl(@Query() query: getUrlReq, @CallerIsAdmin() isAdmin?: boolean): Promise<{ cUrl: string }> {
+    await assertJobAccess(this.db, query.nMasterid, query.nDPid, { gate: this.gate, isAdmin });
     return await this.downloadapiService.getDownloadUrl(query);
   }
 

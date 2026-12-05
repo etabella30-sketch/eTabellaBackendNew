@@ -5,6 +5,7 @@ import * as cookieParser from 'cookie-parser';
 import * as jwt from 'jsonwebtoken';
 import * as request from 'supertest';
 import { DbService } from '@app/global/db/pg/db.service';
+import { CaseAccessGateService } from '@app/global/case-access';
 import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
 import { CASE_ACCESS_SQL } from 'apps/download/src/auth/download-access';
 import { JOB_ACCESS_SQL } from './auth/job-access';
@@ -88,6 +89,7 @@ const s3Files = {
         { provide: DownloadapiService, useValue: jobsService },
         { provide: S3FileService, useValue: s3Files },
         { provide: DbService, useValue: db },
+        { provide: CaseAccessGateService, useValue: { check: jest.fn(async () => ({ kind: 'pass' })) } },
         { provide: RedisDbService, useValue: rds },
         { provide: ConfigService, useValue: { get: (k: string) => (k === 'JWT_SECRET' ? SECRET : undefined) } },
     ],
