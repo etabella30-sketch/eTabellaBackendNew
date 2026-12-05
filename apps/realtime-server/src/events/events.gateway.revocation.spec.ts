@@ -183,6 +183,43 @@ describe('realtime-server: revocation of open session rooms (Task 24)', () => {
     expect(CASE_ACCESS_CHANGED_TOPIC).toBe('CASE-ACCESS-CHANGED');
   });
 
+  it('fix round 1 (M4): /edge device sockets never enter the pass, even in an S room with a revoked-looking user', async () => {
+    // A real socket.io Server: the root namespace and /edge are separate namespaces with their own socket maps.
+    const { Server } = await import('socket.io');
+    const io = new Server();
+    try {
+      const h = await hearing();
+      const root = io.sockets.sockets as Map<string, any>;
+      for (const [id, s] of h.sockets) root.set(id, s);
+      const edgeRooms = new Set<string>(['edge-1', `S${SES}`]);
+      const device: any = {
+        id: 'edge-1', rooms: edgeRooms, data: { kind: 'user', userId: A, isAdmin: false },
+        leave: jest.fn((r: string) => edgeRooms.delete(r)), emit: jest.fn(), disconnect: jest.fn(),
+      };
+      (io.of('/edge').sockets as Map<string, any>).set(device.id, device);
+      h.gateway.server = Object.assign(io, { to: h.server.to }) as any;
+
+      const swept: any[][] = [];
+      const sweep = (h.gateway as any).accessSweep;
+      const real = sweep.sweepOnce.bind(sweep);
+      jest.spyOn(sweep, 'sweepOnce').mockImplementation((list: any, users: any) => { swept.push([...list]); return real(list, users); });
+
+      expect((h.gateway as any).localSockets()).not.toContain(device);
+      h.allowed.delete(A);
+      await h.gateway.recheckAccess([]);
+      expect(swept).toHaveLength(1);
+      expect(swept[0]).not.toContain(device);
+      expect(swept[0]).toContain(h.a);
+      expect(h.a.rooms.has(`S${SES}`)).toBe(false); // the root-namespace socket of A is evicted
+      expect(device.leave).not.toHaveBeenCalled();
+      expect(device.emit).not.toHaveBeenCalled();
+      expect(edgeRooms.has(`S${SES}`)).toBe(true);
+    } finally {
+      // fakes in the maps; the Server was never attached to an HTTP server, so there is nothing else to close
+      for (const nsp of [io.sockets, io.of('/edge')]) (nsp.sockets as Map<string, any>).clear();
+    }
+  });
+
   it('fix round 1 (I3): the Kafka handler queues the pass and returns before it ends (the consumer never waits on a re-check)', async () => {
     let release!: () => void;
     const gate = new Promise<number>((r) => { release = () => r(0); });
