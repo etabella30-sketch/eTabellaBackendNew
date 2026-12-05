@@ -29,8 +29,9 @@ export class IssueController {
   }
 
   @Get('getissuedetails')
-  async getIssueDetails(@Query() query: GetIssueDetailsParam): Promise<any> {
-    return this.issu.getIssueDetails(query);
+  async getIssueDetails(@Query() query: GetIssueDetailsParam, @Req() req: RealtimeRequest): Promise<any> {
+    // The whole token user (id and admin flag): the mark read gate checks case / session membership.
+    return this.issu.getIssueDetails(query, req?.user);
   }
 
   @Post('getIssueAnnot')
@@ -112,8 +113,8 @@ export class IssueController {
 
   @Get('getIssueDetailById')
   @UsePipes(new ValidationPipe({ transform: true }))
-  async getIssueDetailById(@Query() query: isseDetailByIdBody): Promise<any> {
-    return this.issu.getIssueDetailById(query);
+  async getIssueDetailById(@Query() query: isseDetailByIdBody, @Req() req: RealtimeRequest): Promise<any> {
+    return this.issu.getIssueDetailById(query, req?.user);
   }
 
   // GET dynamiccombo (the code tables) is the shared code-tables feature since Phase 10 of the shared-libraries plan

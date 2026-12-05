@@ -43,7 +43,7 @@ import {
 } from '../../interfaces/issue.interface';
 import { ExportService } from '../export/export.service';
 import { schemaType } from '@app/global/interfaces/db.interface';
-import { assertCallerCanSeeSessions } from '../session/session-access-gate';
+import { assertCallerCanReadIssueDetail, assertCallerCanSeeSessions } from '../session/session-access-gate';
 import { assertCanAddQuickMark } from '../session/quick-mark-gate';
 import type { RealtimeUser } from '../../middleware/realtime-auth.middleware';
 // import { IssueFgaService } from '../issue-fga/issue-fga.service';
@@ -276,7 +276,9 @@ export class IssueService {
     }
   }
 
-  async getIssueDetails(param: GetIssueDetailsParam): Promise<any> {
+  /** One mark by id, for its readers only (assertCallerCanReadIssueDetail): never the SP's "every mark" answer to no id. */
+  async getIssueDetails(param: GetIssueDetailsParam, user: RealtimeUser | undefined): Promise<any> {
+    await assertCallerCanReadIssueDetail(this.db, user, param?.nIDid);
     const res = await this.db.executeRef('realtime_get_issue_details', param);
 
     if (res.success) {
@@ -373,7 +375,9 @@ export class IssueService {
     }
   }
 
-  async getIssueDetailById(body: isseDetailByIdBody): Promise<any> {
+  /** One mark by id, for its readers only (assertCallerCanReadIssueDetail). */
+  async getIssueDetailById(body: isseDetailByIdBody, user: RealtimeUser | undefined): Promise<any> {
+    await assertCallerCanReadIssueDetail(this.db, user, body?.nIDid);
     const res = await this.db.executeRef(
       'realtime_get_issuedetail_by_id',
       body,

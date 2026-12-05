@@ -1,7 +1,9 @@
-import { ForbiddenException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, InternalServerErrorException, Logger } from '@nestjs/common';
 import { RealtimeSessionAccess, RowQueryDb } from '../../events/realtime-socket-access';
 import type { RealtimeUser } from '../../middleware/realtime-auth.middleware';
 import { isUuid } from '../utility/safe-path';
+
+const logger = new Logger('SessionAccessGate');
 
 /**
  * HTTP side of the socket session-membership rule. It reuses RealtimeSessionAccess.canSeeSession
@@ -209,6 +211,44 @@ export async function callerCanListCaseSessions(db: RowQueryDb, user: RealtimeUs
   if (!user?.userId || !isUuid(user.userId) || !isUuid(nCaseid)) return false;
   if (user.isAdmin === true) return true;
   return hasRow(db, CASE_SESSIONS_AUDIENCE_SQL, [nCaseid, user.userId]);
+}
+
+/**
+ * One transcript mark's place ($1 = RIssueDetail.nIDid): its session, and its case (the row's own nCaseid, else its
+ * session's: legacy rows carry none of their own). No row when there is no such mark.
+ */
+export const ISSUE_DETAIL_SCOPE_SQL = `SELECT d."nSessionid"::text AS "nSesid", COALESCE(d."nCaseid", r."nCaseid")::text AS "nCaseid"
+  FROM "RIssueDetail" d LEFT JOIN "RSessionMaster" r ON r."nSesid" = d."nSessionid"
+ WHERE d."nIDid" = $1 LIMIT 1`;
+
+const NIL_UUID = '00000000-0000-0000-0000-000000000000';
+const MARK_REFUSED = 'You are not permitted to read this mark';
+
+/**
+ * Read gate for one transcript mark by id (issue/getissuedetails, issue/getIssueDetailById). 400 unless nIDid is a
+ * UUID other than the nil one: et_realtime_get_issue_details reads a NULL or nil id as "every mark of every case".
+ * Then a global admin, or a reader of the mark under this app's own membership rules: on its case's team
+ * (callerIsOnCase, CASE_MEMBER_SQL) or able to see its session (callerCanSeeSession, SESSION_ACCESS_SQL, which also
+ * admits users assigned to the session). Both carry the access limit's ended test. 403 otherwise, an unknown mark
+ * included; 500 when the mark itself cannot be looked up. The membership reads fail closed (403), as everywhere here.
+ */
+export async function assertCallerCanReadIssueDetail(db: RowQueryDb, user: RealtimeUser | undefined, nIDid: unknown): Promise<void> {
+  if (!isUuid(nIDid) || nIDid === NIL_UUID) throw new BadRequestException('A mark id is required');
+  if (!user?.userId || !isUuid(user.userId)) throw new ForbiddenException(MARK_REFUSED);
+  if (user.isAdmin === true) return;
+  let scope: { nSesid?: unknown; nCaseid?: unknown } | undefined;
+  try {
+    const res: any = await db.rowQuery(ISSUE_DETAIL_SCOPE_SQL, [nIDid]);
+    if (!res?.success || !Array.isArray(res.data)) throw new Error(String(res?.error?.message ?? res?.error ?? 'no result'));
+    scope = res.data[0];
+  } catch (error) {
+    logger.error(`mark access lookup failed: ${(error as Error)?.message ?? error}`);
+    throw new InternalServerErrorException('Could not check access to this mark');
+  }
+  if (!scope) throw new ForbiddenException(MARK_REFUSED);
+  if (await callerIsOnCase(db, user, scope.nCaseid)) return;
+  if (isUuid(scope.nSesid) && await callerCanSeeSession(db, user, scope.nSesid)) return;
+  throw new ForbiddenException(MARK_REFUSED);
 }
 
 /** The case a section / bundle / bundle file belongs to; null for a non-UUID id, no row or a failed lookup. */
