@@ -13,7 +13,7 @@ import { HttpErrorFilter } from '@app/global/middleware/exception';
 import { ED_REFUSED_TEXT } from '@app/global/utility/module-permission/module-permission';
 import { SESSION_ACCESS_SQL } from '../../events/realtime-socket-access';
 import { RealtimeServerModule } from '../../realtime-server.module';
-import { EXPORT_FALLBACK_TRANSCRIPT_ID, EXPORT_FILE_SCOPE_SQL } from '../../services/export/export-file-access';
+import { EXPORT_CALLER_ACCOUNT_SQL, EXPORT_FALLBACK_TRANSCRIPT_ID, EXPORT_FILE_SCOPE_SQL } from '../../services/export/export-file-access';
 import { TranscriptExportFileController } from './transcript-exportfile.controller';
 
 /*
@@ -21,7 +21,9 @@ import { TranscriptExportFileController } from './transcript-exportfile.controll
  * <ASSETS>/realtime-transcripts/exports (TranscriptpublishService.generateTranscriptDetail, file t_<cTransid>_<user>.pdf,
  * returned to the client as `path`). The folder used to be published without a token. Rule under test:
  *  - the token user only (never an id from the query);
- *  - a platform admin is served;
+ *  - fix round 1 (review I1): the token user's UserMaster row is read on every request: an inactive or missing account
+ *    is refused, and the admin answer is that row's isAdmin, not the Redis flag set at sign-in;
+ *  - a platform admin (by the database) is served;
  *  - anyone else: the file must be their own (owner part of the name), its transcript must be a real one (not the
  *    export placeholder), they must pass realtime-server's session rule for the transcript's session (SESSION_ACCESS_SQL:
  *    assignment or team, not ended, session not deleted), the access limit of the session's case, and Export / Download
@@ -39,6 +41,14 @@ const STRANGER = '44444444-4444-4444-8444-444444444444'; // on no case
 const OTHER = '55555555-5555-4555-8555-555555555555'; // on case A and case B
 const ADMIN = '66666666-6666-4666-8666-666666666666'; // platform admin, on no case
 const EDFAIL = '77777777-7777-4777-8777-777777777777'; // on case A; the permission read fails
+// Fix round 1: the account row (UserMaster) decides, not the sign-in session.
+const DEACT = '88888888-8888-4888-8888-888888888888'; // on case A, ED allowed, account set inactive after sign-in
+const DEMOTED = '99999999-9999-4999-8999-999999999999'; // signed in as admin (Redis a:true); the database no longer says admin
+const DEACT_ADMIN = 'aaaaaaaa-1111-4111-8111-111111111111'; // Redis a:true; the database says admin but inactive
+const PROMOTED = 'bbbbbbbb-1111-4111-8111-111111111111'; // Redis a:false; the database says admin (made admin after sign-in)
+const ACCFAIL = 'cccccccc-1111-4111-8111-111111111111'; // on case A; the account read fails
+const ACCTHROW = 'dddddddd-1111-4111-8111-111111111111'; // on case A; the account read throws
+const GHOST = 'eeeeeeee-1111-4111-8111-111111111111'; // a valid token, no UserMaster row
 
 const CASE_A = 'aaaaaaaa-0000-4000-8000-00000000000a';
 const CASE_B = 'bbbbbbbb-0000-4000-8000-00000000000b';
@@ -56,8 +66,12 @@ const TRANS_DIR = 'f2f2f2f2-0000-4000-8000-0000000000f2'; // SES_A; the name is 
 const BROWSERS: Record<string, { id: string; a: boolean }> = {
   [MEMBER]: { id: 'b-member', a: false }, [NOED]: { id: 'b-noed', a: false }, [ENDED]: { id: 'b-ended', a: false },
   [STRANGER]: { id: 'b-stranger', a: false }, [OTHER]: { id: 'b-other', a: false }, [ADMIN]: { id: 'b-admin', a: true },
-  [EDFAIL]: { id: 'b-edfail', a: false },
+  [EDFAIL]: { id: 'b-edfail', a: false }, [DEACT]: { id: 'b-deact', a: false }, [DEMOTED]: { id: 'b-demoted', a: true },
+  [DEACT_ADMIN]: { id: 'b-deact-admin', a: true }, [PROMOTED]: { id: 'b-promoted', a: false },
+  [ACCFAIL]: { id: 'b-accfail', a: false }, [ACCTHROW]: { id: 'b-accthrow', a: false }, [GHOST]: { id: 'b-ghost', a: true },
 };
+/** UserMaster rows (cStatus 'A' -> bActive, isAdmin -> bAdmin); a user missing here has no row. */
+let accounts: Record<string, { bActive: boolean | null; bAdmin: boolean | null }>;
 
 const SCOPE: Record<string, { nSesid: string; nCaseid: string }> = {
   [TRANS_A]: { nSesid: SES_A, nCaseid: CASE_A }, [TRANS_A2]: { nSesid: SES_A, nCaseid: CASE_A },
@@ -72,6 +86,12 @@ let edDenied: Set<string>;
 const LEAK = 'relation "transcript.Transcripts" does not exist at D:/srv/secret-assets';
 const db = {
   rowQuery: jest.fn(async (sql: string, params: any[]) => {
+    if (sql === EXPORT_CALLER_ACCOUNT_SQL) {
+      if (params[0] === ACCFAIL) return { success: false, error: { message: LEAK } };
+      if (params[0] === ACCTHROW) throw new Error(LEAK);
+      const row = accounts[params[0]];
+      return { success: true, data: row ? [row] : [] };
+    }
     if (sql === EXPORT_FILE_SCOPE_SQL) {
       if (params[0] === TRANS_FAIL) return { success: false, error: { message: LEAK } };
       if (params[0] === TRANS_THROW) throw new Error(LEAK);
@@ -108,6 +128,7 @@ for (const name of [
   t(TRANS_A, MEMBER), t(TRANS_A, NOED), t(TRANS_A, ENDED), t(TRANS_A, STRANGER), t(TRANS_A, OTHER), t(TRANS_A, EDFAIL),
   t(TRANS_B, MEMBER), t(TRANS_B, OTHER), t(TRANS_NOSES, MEMBER), t(EXPORT_FALLBACK_TRANSCRIPT_ID, MEMBER),
   t(TRANS_FAIL, MEMBER), t(TRANS_THROW, MEMBER),
+  t(TRANS_A, DEACT), t(TRANS_A, DEMOTED), t(TRANS_A, DEACT_ADMIN), t(TRANS_A, ACCFAIL), t(TRANS_A, ACCTHROW), t(TRANS_A, GHOST),
   `s_${SES_A}.pdf`, `output${SES_A}.html`, `t_${TRANS_A}_${MEMBER}.html`, `t_${TRANS_A}_${MEMBER}_wi.pdf`,
 ]) {
   FILES[name] = bytesOf(name);
@@ -184,7 +205,18 @@ describe('GET transcript/exportfile: the caller\'s own transcript export, checke
 
   beforeEach(() => {
     jest.clearAllMocks();
-    members = { [CASE_A]: new Set([MEMBER, NOED, ENDED, OTHER, EDFAIL]), [CASE_B]: new Set([OTHER]) };
+    // DEACT ... GHOST are on case A with ED: only their account row can refuse them.
+    members = {
+      [CASE_A]: new Set([MEMBER, NOED, ENDED, OTHER, EDFAIL, DEACT, DEMOTED, DEACT_ADMIN, ACCFAIL, ACCTHROW, GHOST]),
+      [CASE_B]: new Set([OTHER]),
+    };
+    accounts = {};
+    for (const id of Object.keys(BROWSERS)) accounts[id] = { bActive: true, bAdmin: false };
+    accounts[ADMIN] = { bActive: true, bAdmin: true };
+    accounts[DEACT] = { bActive: false, bAdmin: false };
+    accounts[DEACT_ADMIN] = { bActive: false, bAdmin: true };
+    accounts[PROMOTED] = { bActive: true, bAdmin: true };
+    delete accounts[GHOST];
     ended = new Set([ENDED]);
     edDenied = new Set([NOED]);
     gate.check.mockImplementation(async () => ({ kind: 'pass' }));
@@ -212,7 +244,9 @@ describe('GET transcript/exportfile: the caller\'s own transcript export, checke
   it('serves a case member with Export / Download their own export: the same bytes, attachment, nosniff, no-store', async () => {
     const res = await get(t(TRANS_A, MEMBER), MEMBER);
     expectServed(res, t(TRANS_A, MEMBER));
-    // Server-side scope from the transcript row, session rule with the token user, ED on that case.
+    // The token user's account row, then the server-side scope from the transcript row, the session rule with the token
+    // user, ED on that case.
+    expect(db.rowQuery.mock.calls[0]).toEqual([EXPORT_CALLER_ACCOUNT_SQL, [MEMBER]]);
     expect(db.rowQuery).toHaveBeenCalledWith(EXPORT_FILE_SCOPE_SQL, [TRANS_A]);
     expect(db.rowQuery).toHaveBeenCalledWith(SESSION_ACCESS_SQL, [SES_A, MEMBER]);
     expect(db.executeRef).toHaveBeenCalledWith('pm_get_user_permission', { nCaseid: CASE_A, nMasterid: MEMBER });
@@ -268,12 +302,65 @@ describe('GET transcript/exportfile: the caller\'s own transcript export, checke
     expect(gate.check).not.toHaveBeenCalled();
   });
 
-  it('serves a platform admin any export of the folder (the transcript/download rule), with no case look-up', async () => {
-    for (const name of [t(TRANS_A, MEMBER), t(TRANS_B, OTHER), t(EXPORT_FALLBACK_TRANSCRIPT_ID, MEMBER), t(TRANS_NOSES, MEMBER)]) {
-      expectServed(await get(name, ADMIN), name);
-    }
-    expect(db.rowQuery).not.toHaveBeenCalled();
+  it('serves an active platform admin (by the database) any export of the folder, with only the account look-up', async () => {
+    const names = [t(TRANS_A, MEMBER), t(TRANS_B, OTHER), t(EXPORT_FALLBACK_TRANSCRIPT_ID, MEMBER), t(TRANS_NOSES, MEMBER)];
+    for (const name of names) expectServed(await get(name, ADMIN), name);
+    // One account read per request (no cache), and nothing else: no case, session or ED look-up.
+    expect(db.rowQuery.mock.calls).toEqual(names.map(() => [EXPORT_CALLER_ACCOUNT_SQL, [ADMIN]]));
     expect(db.executeRef).not.toHaveBeenCalled();
+  });
+
+  // Fix round 1 (review I1): account status and the admin answer come from UserMaster on every request.
+  it('refuses the owner of the file once their account is inactive (team row, ED and access unchanged), before any case look-up', async () => {
+    expectForbidden(await get(t(TRANS_A, DEACT), DEACT));
+    expect(db.rowQuery.mock.calls).toEqual([[EXPORT_CALLER_ACCOUNT_SQL, [DEACT]]]);
+    expect(db.executeRef).not.toHaveBeenCalled();
+    expectNothingRead();
+    // The same person with an active row is served: only the account status refused them.
+    accounts[DEACT] = { bActive: true, bAdmin: false };
+    expectServed(await get(t(TRANS_A, DEACT), DEACT), t(TRANS_A, DEACT));
+  });
+
+  it('a demoted admin (Redis still says admin, the database does not) is a member: another user\'s file is refused, their own served', async () => {
+    expectForbidden(await get(t(TRANS_A, MEMBER), DEMOTED));
+    expectForbidden(await get(t(TRANS_B, OTHER), DEMOTED));
+    expectNothingRead();
+    // Their own export goes through the member rule (session, limit, ED).
+    expectServed(await get(t(TRANS_A, DEMOTED), DEMOTED), t(TRANS_A, DEMOTED));
+    expect(db.rowQuery).toHaveBeenCalledWith(SESSION_ACCESS_SQL, [SES_A, DEMOTED]);
+    expect(db.executeRef).toHaveBeenCalledWith('pm_get_user_permission', { nCaseid: CASE_A, nMasterid: DEMOTED });
+  });
+
+  it('an inactive admin is refused, and an admin made admin after sign-in (Redis says not) is served as admin', async () => {
+    expectForbidden(await get(t(TRANS_A, MEMBER), DEACT_ADMIN));
+    expectForbidden(await get(t(TRANS_A, DEACT_ADMIN), DEACT_ADMIN)); // their own file too
+    expectNothingRead();
+    expectServed(await get(t(TRANS_B, OTHER), PROMOTED), t(TRANS_B, OTHER));
+  });
+
+  it('a token whose user has no UserMaster row is refused (403); a failed or throwing account read is 503, never served', async () => {
+    expectForbidden(await get(t(TRANS_A, GHOST), GHOST)); // Redis even says admin
+    for (const u of [ACCFAIL, ACCTHROW]) {
+      const res = await get(t(TRANS_A, u), u);
+      expect({ u, status: res.status }).toEqual({ u, status: 503 });
+      expect(JSON.parse(json(res).detailedError)).toEqual({ msg: -1, value: 'Try again' });
+      expectNoLeak(res);
+    }
+    expect(db.rowQuery.mock.calls.every(([sql]) => sql === EXPORT_CALLER_ACCOUNT_SQL)).toBe(true);
+    expect(db.executeRef).not.toHaveBeenCalled();
+    expectNothingRead();
+  });
+
+  it('no 404 before every check passed: a missing file answers the account refusal first', async () => {
+    // TRANS_A2 has no file on disk; each caller below would get 404 if the file were looked up first.
+    expectForbidden(await get(t(TRANS_A2, DEACT), DEACT));
+    expectForbidden(await get(t(TRANS_A2, MEMBER), DEMOTED));
+    expectForbidden(await get(t(TRANS_A2, GHOST), GHOST));
+    expect((await get(t(TRANS_A2, ACCFAIL), ACCFAIL)).status).toBe(503);
+    expectNothingRead();
+    // An active admin, and the active owner, do get the 404.
+    expect((await get(t(TRANS_A2, MEMBER), ADMIN)).status).toBe(404);
+    expect((await get(t(TRANS_A2, MEMBER), MEMBER)).status).toBe(404);
   });
 
   it('refuses another case\'s file, another member\'s file, an unpublished transcript and the export placeholder', async () => {
@@ -296,13 +383,21 @@ describe('GET transcript/exportfile: the caller\'s own transcript export, checke
     expectNothingRead();
   });
 
-  it('checks again on every request: a revoked Export / Download or a removed member is refused at once', async () => {
+  it('checks again on every request: a revoked Export / Download, a removed member or a deactivated account is refused at once', async () => {
     expectServed(await get(t(TRANS_A, MEMBER), MEMBER), t(TRANS_A, MEMBER));
     edDenied.add(MEMBER);
     expect((await get(t(TRANS_A, MEMBER), MEMBER)).status).toBe(403);
     edDenied.delete(MEMBER);
     members[CASE_A].delete(MEMBER);
     expectForbidden(await get(t(TRANS_A, MEMBER), MEMBER));
+    members[CASE_A].add(MEMBER);
+    expectServed(await get(t(TRANS_A, MEMBER), MEMBER), t(TRANS_A, MEMBER));
+    accounts[MEMBER] = { bActive: false, bAdmin: false }; // same signed-in browser, account switched off
+    expectForbidden(await get(t(TRANS_A, MEMBER), MEMBER));
+    // An admin demoted while signed in loses the admin path on the next request.
+    expectServed(await get(t(TRANS_B, OTHER), ADMIN), t(TRANS_B, OTHER));
+    accounts[ADMIN] = { bActive: true, bAdmin: false };
+    expectForbidden(await get(t(TRANS_B, OTHER), ADMIN));
   });
 
   it('answers 400 for anything but a plain t_<uuid>_<uuid>.pdf name, to a member and an admin, and reads nothing', async () => {

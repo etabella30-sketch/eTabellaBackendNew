@@ -3,7 +3,7 @@ import { FeedController } from '../../controllers/feed/feed.controller';
 import { SessionController } from '../../controllers/session/session.controller';
 import { TranscriptController } from '../../controllers/transcript/transcript.controller';
 import { EventsGateway } from '../../events/events.gateway';
-import { assertCallerCanDownloadExport, EXPORT_FILE_SCOPE_SQL } from '../export/export-file-access';
+import { assertCallerCanDownloadExport, EXPORT_CALLER_ACCOUNT_SQL, EXPORT_FILE_SCOPE_SQL } from '../export/export-file-access';
 import { callerCanReadTranscriptFile, TRANSCRIPT_SESSION_BY_ID_SQL, TRANSCRIPT_SESSIONS_BY_PATH_SQL } from '../transcript/transcript-access';
 import { UsersService } from '../users/users.service';
 import { assertCanAddQuickMark, QUICK_MARK_SESSION_SQL } from './quick-mark-gate';
@@ -188,6 +188,8 @@ describe('F1 by-id open: every single-session HTTP check (callerCanSeeSession)',
     if (text === TRANSCRIPT_SESSION_BY_ID_SQL) return { success: true, data: params[0] === T ? [{ nSesid: S2 }] : [] };
     if (text === QUICK_MARK_SESSION_SQL) return { success: true, data: params[0] === S2 && params[1] === CASE ? [{ '?column?': 1 }] : [] };
     if (text === EXPORT_FILE_SCOPE_SQL) return { success: true, data: params[0] === T ? [{ nSesid: S2, nCaseid: CASE }] : [] };
+    // Task 23 fix round 1: the export download reads the caller's account first; every person here is an active account.
+    if (text === EXPORT_CALLER_ACCOUNT_SQL) return { success: true, data: [{ bActive: true, bAdmin: params[0] === ADMIN }] };
     return { success: false, error: 'unknown query' };
   }
   const SECRET = { msg: 1, secret: 'testimony' };

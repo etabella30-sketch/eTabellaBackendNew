@@ -14,7 +14,6 @@ import type { DbService } from '@app/global/db/pg/db.service';
 import { assertExportAllowed } from '@app/global/utility/module-permission/module-permission';
 import type { RealtimeUser } from '../../middleware/realtime-auth.middleware';
 import { callerCanSeeSession } from '../session/session-access-gate';
-import { callerIsTranscriptAdmin } from '../transcript/transcript-access';
 import { isUuid, resolveInside } from '../utility/safe-path';
 
 /**
@@ -24,18 +23,23 @@ import { isUuid, resolveInside } from '../utility/safe-path';
  * needs from it is the transcript export PDF of POST transcript/annothighlightexport:
  * TranscriptpublishService.generateTranscriptDetail writes `t_<cTransid>_<nMasterid>.pdf` (nMasterid = the token user,
  * injected by RealtimeAuthInjectMiddleware) and returns that name as `path`. The file holds the exporter's own marks, so:
- *  - a platform admin (RealtimeAuth's isAdmin, the admin test of every realtime-server gate) is served, as
- *    GET transcript/download already serves them every file of the folder;
+ *  - first, on every request, the token user's UserMaster row as it is now (EXPORT_CALLER_ACCOUNT_SQL, fix round 1):
+ *    no row or not active (cStatus 'A') is refused, whatever the sign-in session (Redis) still says;
+ *  - a platform admin by that row (UserMaster.isAdmin, read per request; not RealtimeAuth's isAdmin, which is the
+ *    Redis flag set at sign-in) is served, as GET transcript/download already serves admins every file of the folder;
  *  - anyone else only their own file (the owner part of the name the server built), of a real transcript (not the
  *    placeholder the export uses when a session has no transcript: that name ties the file to no session), and only
  *    while they pass, for the transcript's session and its case as the server's own rows give them:
- *      1. realtime-server's session rule (callerCanSeeSession / SESSION_ACCESS_SQL: an RSessionDetail assignment or a
- *         TeamRelation row, each with NOT et_case_access_ended; session not soft-deleted);
+ *      1. realtime-server's session rule (callerCanSeeSession / SESSION_ACCESS_SQL: an RSessionDetail assignment or an
+ *         ACTIVE TeamRelation row (cStatus 'A', Task 20 fix round 2 F1), each with NOT et_case_access_ended; session
+ *         not soft-deleted; the caller is passed as a non-admin, so the Redis admin flag gives no shortcut there. An
+ *         edge-token request would keep the any-status rule, but this route never sees one: the auth middleware's
+ *         edge branch covers only the box's relay routes);
  *      2. the per-case access limit (assertCaseAccessLimit; inert unless CASE_ACCESS_ENFORCE is 'true');
  *      3. Export / Download (ED) of the Roles system (assertExportAllowed, et_pm_get_user_permission).
- * Nothing is cached here: every request runs the three checks. The reused pieces keep only their own caches: the
- * session rule's is per request; the access-limit gate trusts a pass for 60 s and an "ended" answer for 5 s
- * (CaseAccessGateService); the ED read has none.
+ * Nothing is cached here: every request reads the account and runs the three checks. The reused pieces keep only their
+ * own caches: the session rule's is per request; the access-limit gate trusts a pass for 60 s and an "ended" answer for
+ * 5 s (CaseAccessGateService); the ED read has none.
  * Other files of the folder (s_<nSesid>.pdf, output<nSesid>.html, *.html caches, <epoch>.docx, word-index temporaries)
  * are never served here: they name no owner, or are intermediates (task-23-report.md, Part A).
  */
@@ -54,6 +58,16 @@ export const EXPORT_FILE_SCOPE_SQL = `SELECT t."nSesid"::text AS "nSesid", r."nC
   FROM transcript."Transcripts" t JOIN "RSessionMaster" r ON r."nSesid" = t."nSesid"
  WHERE t."cTransid" = $1::uuid
  LIMIT 1`;
+
+/**
+ * $1 = nUserid. The token user's account as it is NOW (fix round 1, review I1): active = `cStatus = 'A'`, the rule
+ * et_signin applies (sp-audit/sp/public/et_signin.sql:20) and realtime-server's edge path re-reads per request
+ * (EDGE_USER_ACTIVE_SQL, middleware/realtime-edge-token.ts:133); admin = `isAdmin = true`, the per-request admin test of
+ * the download / export / upload gates (CASE_ACCESS_ADMIN_SQL, libs/global/src/case-access/case-access-assert.ts:10-11).
+ * No row: no account. A NULL in either column is not true.
+ */
+export const EXPORT_CALLER_ACCOUNT_SQL =
+  `SELECT (u."cStatus" = 'A') AS "bActive", (u."isAdmin" = true) AS "bAdmin" FROM "UserMaster" u WHERE u."nUserid" = $1::uuid`;
 
 /** The 400 body of GET transcript/download (Task 18), for the same mistake. */
 export const INVALID_EXPORT_PATH = Object.freeze({ message: 'Invalid file path' });
@@ -103,9 +117,29 @@ async function exportScope(db: Pick<DbService, 'rowQuery'>, cTransid: string): P
 }
 
 /**
+ * The token user's account now (EXPORT_CALLER_ACCOUNT_SQL): null when there is no row; 503 when the look-up fails or
+ * answers oddly. Only `true` counts as active / admin. The log names no error text (it could carry SQL).
+ */
+async function callerAccount(db: Pick<DbService, 'rowQuery'>, userId: string): Promise<{ bActive: boolean; bAdmin: boolean } | null> {
+  let res: any;
+  try {
+    res = await db.rowQuery(EXPORT_CALLER_ACCOUNT_SQL, [userId]);
+  } catch {
+    logger.warn('export caller account look-up failed');
+    throw unavailable();
+  }
+  if (!res?.success || !Array.isArray(res.data) || res.data.length > 1) {
+    logger.warn('export caller account look-up failed');
+    throw unavailable();
+  }
+  const row = res.data[0];
+  return row ? { bActive: row.bActive === true, bAdmin: row.bAdmin === true } : null;
+}
+
+/**
  * Throws unless the token user may download export `file` (rules above): 403 refused (one body for every reason, so
- * nothing says whether the transcript or the file exists), 403 / 503 from the access limit and the ED check with their
- * own bodies, 503 when the scope look-up fails. Never reads the file.
+ * nothing says whether the account, the transcript or the file exists), 403 / 503 from the access limit and the ED check
+ * with their own bodies, 503 when the account or scope look-up fails. Never reads the file.
  */
 export async function assertCallerCanDownloadExport(
   db: Pick<DbService, 'rowQuery' | 'executeRef'>,
@@ -115,7 +149,14 @@ export async function assertCallerCanDownloadExport(
   enforced: () => boolean = isCaseAccessEnforced,
 ): Promise<void> {
   if (!user || !isUuid(user.userId)) throw refused();
-  if (callerIsTranscriptAdmin(user)) return;
+  // Fix round 1 (review I1): account status and the admin answer from UserMaster on every request, not the sign-in
+  // session (RealtimeAuth's isAdmin is the Redis flag set at sign-in; a deactivated account keeps its session).
+  const account = await callerAccount(db, user.userId);
+  if (!account?.bActive) throw refused();
+  if (account.bAdmin) return;
+  // From here the caller is not an admin, whatever the sign-in session says: the session rule must not take the
+  // Redis flag's admin shortcut either (callerCanSeeSession passes user.isAdmin on to canSeeSession).
+  user = { ...user, isAdmin: false };
   if (file.owner !== user.userId.toLowerCase()) throw refused();
   if (file.cTransid === EXPORT_FALLBACK_TRANSCRIPT_ID) throw refused();
   const scope = await exportScope(db, file.cTransid);
