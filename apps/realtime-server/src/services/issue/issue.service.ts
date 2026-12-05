@@ -1,5 +1,5 @@
 import { DbService } from '@app/global/db/pg/db.service';
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { isRefusedUnassignedYellowChange, isReservedUnassignedColor, RESERVED_UNASSIGNED_COLOR_MESSAGE } from '@app/api-kernel';
 import { FactService } from '../fact/fact.service';
 import { assertCanDeleteQuickMark } from '../session/quick-mark-gate';
@@ -58,6 +58,14 @@ import type { RealtimeUser } from '../../middleware/realtime-auth.middleware';
  */
 function missingCaller() {
   return { msg: -1, value: 'A token is required for authentication', error: 'Missing user' };
+}
+
+const logger = new Logger('IssueService');
+/** A failed SP's error (a message string or the driver's error object) as one log line; never sent to the client. */
+function dbErrorText(error: any): string {
+  if (typeof error === 'string') return error;
+  const code = error?.code ? `${error.code} ` : '';
+  return `${code}${error?.message ?? ''}${error?.where ? ` (${error.where})` : ''}`.trim() || 'unknown error';
 }
 
 @Injectable()
@@ -284,11 +292,9 @@ export class IssueService {
     if (res.success) {
       return res.data[0];
     } else {
-      return {
-        msg: -1,
-        value: 'Failed to fetch issue details',
-        error: res.error,
-      };
+      // The SP's error (SQL / Postgres text) is logged here and never sent to the client.
+      logger.error(`realtime_get_issue_details failed: ${dbErrorText(res.error)}`);
+      return { msg: -1, value: 'Failed to fetch issue details' };
     }
   }
 
@@ -386,11 +392,9 @@ export class IssueService {
     if (res.success) {
       return res.data[0];
     } else {
-      return {
-        msg: -1,
-        value: 'Failed to fetch realtime_get_issuedetail_by_id',
-        error: res.error,
-      };
+      // The SP's error (SQL / Postgres text) is logged here and never sent to the client, nor is the SP's name.
+      logger.error(`realtime_get_issuedetail_by_id failed: ${dbErrorText(res.error)}`);
+      return { msg: -1, value: 'Failed to fetch issue details' };
     }
   }
 

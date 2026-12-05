@@ -1,4 +1,4 @@
-import { INestApplication, MiddlewareConsumer, Module, NestModule, ValidationPipe } from '@nestjs/common';
+import { INestApplication, Logger, MiddlewareConsumer, Module, NestModule, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import * as jwt from 'jsonwebtoken';
@@ -263,6 +263,23 @@ describe('one mark by id: only its author (or a platform admin) gets it', () => 
       expect(refusedMessage(res)).toBe('Could not check access to this mark');
       expect(JSON.stringify(res.body)).not.toMatch(/nSessionid|column|does not exist/);
       expect(executeRef).not.toHaveBeenCalled();
+    });
+
+    it('answers a failed SP with msg -1 and a fixed message (HTTP 200 as before), no SQL / SP / Postgres text; the detail is logged', async () => {
+      const pgError = Object.assign(new Error('column "bNote" does not exist'), {
+        code: '42703', routine: 'errorMissingColumn', where: `PL/pgSQL function et_${route.sp}(json,refcursor) line 14 at OPEN`,
+      });
+      executeRef.mockResolvedValueOnce({ success: false, error: pgError });
+      const logged = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+      try {
+        const res = await get(`?nIDid=${MARK_A}`, AUTHOR);
+        expect(res.status).toBe(200);
+        expect(res.body).toEqual({ msg: -1, value: 'Failed to fetch issue details' });
+        expect(JSON.stringify(res.body)).not.toMatch(/bNote|column|42703|errorMissingColumn|PL\/pgSQL|realtime_get|does not exist/);
+        expect(logged.mock.calls.some((args) => args.map(String).join(' ').includes('column "bNote" does not exist'))).toBe(true);
+      } finally {
+        logged.mockRestore();
+      }
     });
 
     it('decides on the token user, never a user id in the query (which the DTO refuses anyway)', async () => {
