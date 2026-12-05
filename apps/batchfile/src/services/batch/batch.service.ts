@@ -1,6 +1,7 @@
 import { DbService } from '@app/global/db/pg/db.service';
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, InternalServerErrorException } from '@nestjs/common';
 import { resolveInside } from '@app/global/utility/filesystem/safe-path';
+import { caseFileAccess, CaseFileAccess } from '@app/global/utility/filesystem/case-file-access';
 import { UtilityService } from '../../utility/utility.service';
 import { InjectQueue } from '@nestjs/bull';
 import { Queue } from 'bull';
@@ -78,9 +79,22 @@ export class BatchService {
         }
     }
 
+    /**
+     * Case gate for the batch files under ASSETS (all of them live in doc/case<uuid>/): the caller
+     * must be a member of the case the path names, or a global admin. Throws 403/500, generic text.
+     */
+    private async assertCaseFile(nMasterid: unknown, filePath: string): Promise<string> {
+        const access: CaseFileAccess = await caseFileAccess(this.db, nMasterid, this.filepath, filePath);
+        if (access.ok === true) return access.nCaseid;
+        this.logService.error(`Refused batch file outside the caller's cases (${access.status}) for user ${nMasterid}`, this.logApp);
+        if (access.status === 500) throw new InternalServerErrorException('Could not check access to this file');
+        throw new ForbiddenException('You are not permitted to use this file');
+    }
+
     async getUploadedFileCols(query: batchDwdpathReq): Promise<batchdownloadRes> {
         const filePath = resolveInside(this.filepath, query.cPath);
         if (!filePath) throw new BadRequestException('Invalid file path');
+        await this.assertCaseFile(query.nMasterid, filePath);
         let res: batchdownloadRes = await this.uploadFileCols(filePath);
         try {
             return res;
@@ -93,6 +107,12 @@ export class BatchService {
     async uploadfiledata(body: batchUploadReq): Promise<batchdownloadRes> {
         const path = resolveInside(this.filepath, body.cPath);
         if (!path) throw new BadRequestException('Invalid file path');
+        const nCaseid = await this.assertCaseFile(body.nMasterid, path);
+        // The rows are written into body.nCaseid: it must be the case the file belongs to.
+        if (typeof body.nCaseid !== 'string' || body.nCaseid.toLowerCase() !== nCaseid) {
+            this.logService.error(`Refused batch upload into another case than the file's for user ${body.nMasterid}`, this.logApp);
+            throw new ForbiddenException('You are not permitted to use this file');
+        }
         try {
 
             this.logService.info(`Fatch file upload request Request File path is ${body.cPath} for case ${body.nCaseid} by user ${body.nMasterid}`, this.logApp);
@@ -138,13 +158,20 @@ export class BatchService {
     }
 
 
-    downloadFile(query: batchDwdpathReq, res: any) {
+    async downloadFile(query: batchDwdpathReq, res: any) {
         console.log('Download batch file req', query)
         const fileuri: string = query.cPath;
         const filePath = resolveInside(this.filepath, fileuri);
         if (!filePath) {
             this.logService.error(`Refused download path outside ASSETS by user ${query.nMasterid}`, this.logApp);
             return res.status(400).json({ message: 'Invalid file path' });
+        }
+        const access: CaseFileAccess = await caseFileAccess(this.db, query.nMasterid, this.filepath, filePath);
+        if (access.ok === false) {
+            this.logService.error(`Refused batch download outside the caller's cases (${access.status}) for user ${query.nMasterid}`, this.logApp);
+            return access.status === 500
+                ? res.status(500).json({ message: 'Could not check access to this file.' })
+                : res.status(403).json({ message: 'You are not permitted to download this file.' });
         }
         this.logService.info(`Download file by user ${query.nMasterid}`, this.logApp);
         res.download(filePath, path.basename(filePath), (err) => {
