@@ -122,8 +122,8 @@ import {
     WebSocketModule,
     // No ServeStaticModule (R4-005, RT QA 2026-10-28): its loader registered app.get('*', sendFile(index.html))
     // behind every route, so an unknown path under a route root (/doclink/shared) ended in ENOENT and a 500 that
-    // named the server's file system path. The one public static folder (realtime-transcripts/exports) is mounted
-    // by main.ts through installHttpSurfaceGuards (middleware/realtime-http-surface.ts); everything else answers 404.
+    // named the server's file system path. No static folder is public (Task 23 closed realtime-transcripts/exports):
+    // main.ts installs the guards (middleware/realtime-http-surface.ts) and every static path answers 404.
     RedisModule.forRootAsync({
       inject: [ConfigService],
       useFactory: async (config: ConfigService) => ({
@@ -161,9 +161,9 @@ import {
 })
 export class RealtimeServerModule implements NestModule {
   // Transcript/Fact/Doclink/Factsheet are wired in TranscriptModule. forRoutes() names controllers
-  // and explicit routes only, so it never touches the static mount; main.ts installs the pre-routing
-  // guards that cover the static files (HEAD refused; only the static allowlist in
-  // middleware/realtime-http-surface.ts is served, every other static path answers 404).
+  // and explicit routes only; main.ts installs the pre-routing guards that cover the static paths (HEAD
+  // refused; the static allowlist in middleware/realtime-http-surface.ts is empty since Task 23, so every
+  // static path answers 404).
   configure(consumer: MiddlewareConsumer) {
     consumer
       .apply(RealtimeAuthMiddleware)

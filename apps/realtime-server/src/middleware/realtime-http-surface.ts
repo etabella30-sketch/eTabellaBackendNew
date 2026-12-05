@@ -14,8 +14,9 @@ import * as parseurl from 'parseurl';
 /**
  * Plain Express handlers that realtime-server's main.ts installs right after NestFactory.create().
  * app.use() before init registers them on the Express instance at once, so they run ahead of every
- * Nest middleware and controller route (registered in app.init()). The static files are mounted
- * here too (installHttpSurfaceGuards), right behind the guards: RealtimeServerModule no longer
+ * Nest middleware and controller route (registered in app.init()). Public static folders would be
+ * mounted here too (installHttpSurfaceGuards), right behind the guards; there is none since Task 23.
+ * RealtimeServerModule no longer
  * imports ServeStaticModule (R4-005, RT QA 2026-10-28), whose Express loader registered
  * app.get('*', sendFile(<assets>/index.html)) behind every route, so an unknown path under a route
  * root (/doclink/shared) ended in ENOENT and a 500 that named the server's file system path. With
@@ -33,26 +34,29 @@ import * as parseurl from 'parseurl';
 export { ALLOWED_METHODS, refuseHeadRequests } from '@app/global/utility/http-surface/http-surface';
 
 /**
- * The only static files this server hands out. process.cwd()/assets (ASSETS_ROOT) also holds the raw
- * transcripts (realtime-transcripts/s_<nSesid>.json/.TXT, transcript_<ms>.json/.TXT), the session
- * files upload writes (doc/case<id>/), checked-in copies of both ('com 15', 'com backup'), per-case
- * exports (export-excel/), SQL migrations, python scripts, upload chunks, temp files and more. Each
- * entry is a folder prefix: that folder alone is mounted (express.static, at the same URL prefix),
- * only files below it are served, and every other static path answers 404; there is no index.html
- * fallback.
- * The legacy frontend downloads DOCX/PDF exports from /realtime-transcripts/exports/<name> without a
- * token (rt export, export-transcript, transcript-viewer). No other client (new frontend, venue app,
- * other services, tools) loads a file from this server: they call its API routes only.
+ * The static files this server hands out without a token: none. process.cwd()/assets (ASSETS_ROOT)
+ * holds the raw transcripts (realtime-transcripts/s_<nSesid>.json/.TXT, transcript_<ms>.json/.TXT),
+ * the session files upload writes (doc/case<id>/), checked-in copies of both ('com 15', 'com backup'),
+ * per-case exports (export-excel/), SQL migrations, python scripts, upload chunks, temp files and more.
+ * Each entry would be a folder prefix: that folder alone mounted (express.static, at the same URL
+ * prefix), only files below it served, every other static path 404; there is no index.html fallback.
+ *
+ * Task 23 (owner 2026-12-05, "Close public access"): realtime-transcripts/exports was the one entry. The
+ * export writers put users' transcripts with their own marks there (s_<nSesid>.pdf, t_<cTransid>_<user>.pdf,
+ * output<nSesid>.html, ...), so the folder is no longer published. Its files reach a client only through
+ * authenticated routes (GET transcript/download: global admins). Every path under it now answers the
+ * guard's 404.
  */
-export const PUBLIC_STATIC_PREFIXES: ReadonlyArray<readonly string[]> = [['realtime-transcripts', 'exports']];
+export const PUBLIC_STATIC_PREFIXES: ReadonlyArray<readonly string[]> = [];
 
 /** The assets folder the public prefixes live under (the old ServeStatic rootPath). */
 export const ASSETS_ROOT = join(process.cwd(), 'assets');
 
 /**
  * express.static over each public prefix, mounted at that prefix: no index, no directory redirect, no
- * dotfiles, and fallthrough so a missing export reaches Nest's 404 like any unknown path. The guard
- * ahead of it has already refused every spelling that is not the prefix itself.
+ * dotfiles, and fallthrough so a missing file reaches Nest's 404 like any unknown path. The guard
+ * ahead of it has already refused every spelling that is not the prefix itself. With no prefix left
+ * (Task 23) nothing is mounted.
  */
 export function publicStaticMounts(assetsRoot: string = ASSETS_ROOT): Array<[string, express.Handler]> {
   return PUBLIC_STATIC_PREFIXES.map((prefix) => [
@@ -220,7 +224,7 @@ export function createStaticAllowlistGuard(routeRoots: ReadonlySet<string>, stat
 /**
  * Called in main.ts immediately after NestFactory.create(), before anything else is registered: the
  * HEAD refusal, the static allowlist guard, then the public static mount(s) under `assetsRoot`
- * (process.cwd()/assets in production; a test passes its own folder).
+ * (process.cwd()/assets in production; a test passes its own folder): none since Task 23.
  */
 export function installHttpSurfaceGuards(app: { use: (...handlers: any[]) => unknown; get: (token: any) => any }, assetsRoot: string = ASSETS_ROOT): void {
   app.use(refuseHeadRequests);

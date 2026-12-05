@@ -26,10 +26,10 @@ async function bootstrap() {
   // First handlers on the Express stack, ahead of Nest's middleware/routes (registered later, in
   // app.init()): refuse HEAD, which skipped the method-scoped auth middleware while the GET handler
   // still ran, and serve static files only from the allowlist in middleware/realtime-http-surface.ts
-  // (PUBLIC_STATIC_PREFIXES: /realtime-transcripts/exports/, mounted there; no ServeStaticModule and
-  // no index.html fallback since R4-005). Every other path into the assets folder (raw transcripts,
-  // uploaded session files, migrations, scripts, ...) answers 404, and so does any unknown route: a
-  // JSON 404 that names no path of the server.
+  // (PUBLIC_STATIC_PREFIXES: empty since Task 23, which closed /realtime-transcripts/exports/; no
+  // ServeStaticModule and no index.html fallback since R4-005). Every path into the assets folder (raw
+  // transcripts, exports, uploaded session files, migrations, scripts, ...) answers 404, and so does any
+  // unknown route: a JSON 404 that names no path of the server.
   installHttpSurfaceGuards(app);
 
   // Socket.io connection-time auth (libs/global ws-auth). Installed before anything can create a

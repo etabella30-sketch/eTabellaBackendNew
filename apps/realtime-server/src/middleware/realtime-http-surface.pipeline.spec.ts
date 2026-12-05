@@ -23,6 +23,7 @@ import {
   installHttpSurfaceGuards,
   isPublicStaticPath,
   mayPassStaticGuard,
+  PUBLIC_STATIC_PREFIXES,
   publicStaticMounts,
   refuseHeadRequests,
   serveStaticRoots,
@@ -59,6 +60,13 @@ fixture('com backup/assets/doc/case289/file_1.PDF', 'RAW-BACKUP-DOC');
 fixture(`export-excel/case${CASE}/logs-report.xlsx`, 'RAW-RT-LOGS');
 fixture('fonts/public.css', 'RAW-FONT-CSS');
 fixture('realtime-transcripts/exports/sub/1726000000001.pdf', 'EXPORT-PDF');
+// Task 23: every kind of file the export writers leave in exports/ (realtime-server, A1 of the task report).
+const TRANS = '55555555-5555-4555-8555-555555555555';
+const EXPORT_FILES = [
+  `s_${SES}.pdf`, `output${SES}.html`, `t_${TRANS}_${ME}.pdf`, `t_${TRANS}_${ME}.html`, `transcript_${TRANS}_FST.html`,
+  `s_${TRANS}_FST.html`, `s_${TRANS}_4UP.html`, 'index_temp.html', `wi_${TRANS}.pdf`, 'htmlTemplate.html', 'Case-Name.pdf',
+];
+for (const name of EXPORT_FILES) fixture(`realtime-transcripts/exports/${name}`, `EXPORT-${name}`);
 // A folder named like a route root ('probe'): a stray or hostile write into the shared assets folder,
 // e.g. the upload service's chunk folder with identifier '../probe'.
 fixture('probe/planted.txt', 'PLANTED-UNDER-ROUTE-ROOT');
@@ -154,16 +162,18 @@ describe('realtime-server HTTP surface guards (main.ts)', () => {
     session = { id: 'browser-1', a: false };
   });
 
-  it('sits ahead of the static mount and the Nest routes on the Express stack; no "*" handler exists (R4-005)', () => {
+  it('sits ahead of the Nest routes on the Express stack; no static mount (Task 23) and no "*" handler (R4-005)', () => {
     const stack: any[] = app.getHttpAdapter().getInstance()._router.stack;
     const head = stack.findIndex((l) => l.handle === refuseHeadRequests);
     const guard = stack.findIndex((l) => l.name === 'blockNonPublicStaticFiles');
-    const serveStatic = stack.findIndex((l) => l.name === 'serveStatic');
     const firstRoute = stack.findIndex((l) => l.route);
     expect(head).toBeGreaterThan(-1);
     expect(guard).toBeGreaterThan(head);
-    expect(serveStatic).toBeGreaterThan(guard);
-    expect(firstRoute).toBeGreaterThan(serveStatic);
+    expect(firstRoute).toBeGreaterThan(guard);
+    // Task 23: the public /realtime-transcripts/exports mount (express.static) is gone (SwaggerModule.setup still adds
+    // its own static layers for the UI assets; none of them is mounted there).
+    const statics = stack.filter((l) => l.name === 'serveStatic');
+    expect(statics.filter((l) => l.regexp.test('/realtime-transcripts/exports/x.pdf') || l.regexp.test('/realtime-transcripts'))).toEqual([]);
     // The old ServeStatic loader's index.html fallback: app.get('*', ...).
     expect(stack.filter((l) => l.route?.path === '*' || l.route?.path === '/*')).toEqual([]);
   });
@@ -185,11 +195,11 @@ describe('realtime-server HTTP surface guards (main.ts)', () => {
       expect(handled).not.toHaveBeenCalled();
     });
 
-    it('is refused for static files too; GET still serves them', async () => {
+    it('is refused for the old export paths too; GET no longer serves them (Task 23)', async () => {
       expect((await raw(port, 'HEAD', '/realtime-transcripts/exports/1726000000000.docx')).status).toBe(405);
       const get = await raw(port, 'GET', '/realtime-transcripts/exports/1726000000000.docx');
-      expect(get.status).toBe(200);
-      expect(get.body).toBe('EXPORT-DOCX');
+      expect(get.status).toBe(404);
+      expect(get.body).not.toContain('EXPORT-');
     });
 
     it('leaves the other methods alone', async () => {
@@ -222,16 +232,25 @@ describe('realtime-server HTTP surface guards (main.ts)', () => {
   });
 
   describe('static files', () => {
-    it('serves the export downloads', async () => {
-      for (const [target, body] of [
-        ['/realtime-transcripts/exports/1726000000000.docx', 'EXPORT-DOCX'],
-        ['/realtime-transcripts/exports/1726000000000.docx?id:0.123', 'EXPORT-DOCX'], // legacy rt export cache-buster
-        ['/realtime-transcripts/exports/sub/1726000000001.pdf', 'EXPORT-PDF'],
-      ]) {
-        const res = await raw(port, 'GET', target);
-        expect(res.status).toBe(200);
-        expect(res.body).toBe(body);
+    // Task 23 (owner: "Close public access"): the exports folder is no longer published. Every file the export writers
+    // leave there answers the guard's JSON 404, with no token and with a valid one alike; the bytes never leave.
+    it('serves no export file, to an anonymous request or a signed-in one (Task 23)', async () => {
+      const targets = [
+        '/realtime-transcripts/exports/1726000000000.docx',
+        '/realtime-transcripts/exports/1726000000000.docx?id:0.123', // legacy rt export cache-buster
+        '/realtime-transcripts/exports/sub/1726000000001.pdf',
+        ...EXPORT_FILES.map((name) => `/realtime-transcripts/exports/${name}`),
+      ];
+      for (const target of targets) {
+        for (const headers of [{}, { Authorization: `Bearer ${token()}` }]) {
+          const res = await raw(port, 'GET', target, headers);
+          expect({ target, status: res.status }).toEqual({ target, status: 404 });
+          expect(res.headers['content-type']).toContain('application/json');
+          expect(JSON.parse(res.body)).toEqual({ statusCode: 404, message: 'Not Found' });
+          expect(res.body).not.toContain('EXPORT-');
+        }
       }
+      expect(handled).not.toHaveBeenCalled();
     });
 
     it('404s files under a folder named like a route root; the route itself still answers', async () => {
@@ -381,14 +400,20 @@ describe('realtime-server HTTP surface guards (main.ts)', () => {
 });
 
 describe('isPublicStaticPath', () => {
+  it('has no public prefix left (Task 23)', () => {
+    expect(PUBLIC_STATIC_PREFIXES).toEqual([]);
+  });
+
   it.each([
+    // Served before Task 23 (the old public prefix): refused now.
     '/realtime-transcripts/exports/a.docx',
     '/realtime-transcripts/exports/sub/a.pdf',
     '/realtime-transcripts/exports/a%20b.docx',
-    '/realtime-transcripts/exports/sub/../a.docx', // resolves inside exports
+    '/realtime-transcripts/exports/sub/../a.docx',
     '/realtime-transcripts//exports/a.docx',
-  ])('serves %s', (p) => {
-    expect(isPublicStaticPath(p)).toBe(true);
+    '/realtime-transcripts/exports/t_55555555-5555-4555-8555-555555555555_11111111-1111-4111-8111-111111111111.pdf',
+  ])('refuses the old export path %s (Task 23)', (p) => {
+    expect(isPublicStaticPath(p)).toBe(false);
   });
 
   it.each([
@@ -430,7 +455,6 @@ describe('mayPassStaticGuard', () => {
     '/swagger',
     '/swagger/swagger-ui.css',
     '/swagger-json',
-    '/realtime-transcripts/exports/a.docx',
   ])('lets %s through', (p) => {
     expect(mayPassStaticGuard(p, roots)).toBe(true);
   });
@@ -451,6 +475,7 @@ describe('mayPassStaticGuard', () => {
     '/PROBE~1/x',
     '/SESSIO~1/x',
     '/%E0%A4%A',
+    '/realtime-transcripts/exports/a.docx', // Task 23: the old public prefix
   ])('404s %s', (p) => {
     expect(mayPassStaticGuard(p, roots)).toBe(false);
   });
@@ -549,9 +574,9 @@ describe('serveStaticRoots / staticEntryExists', () => {
       .flatMap((i: any) => i.providers ?? [])
       .filter((p: any) => p?.provide === SERVE_STATIC_MODULE_OPTIONS);
     expect(registrations).toHaveLength(0);
-    // The public prefix is served from the same assets folder ServeStatic used to publish whole.
     expect(ASSETS_ROOT).toBe(path.join(process.cwd(), 'assets'));
-    expect(publicStaticMounts().map(([mountPath]) => mountPath)).toEqual(['/realtime-transcripts/exports']);
+    // Task 23: the one public prefix (/realtime-transcripts/exports) is closed: nothing is mounted at all.
+    expect(publicStaticMounts()).toEqual([]);
   });
 
   it('reports an entry only where send would open one', async () => {
