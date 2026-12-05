@@ -86,7 +86,7 @@
     "GET /doclink/docdetail": "uncovered",
     "GET /draft-recovery/keys/:draftId": "uncovered",
     "GET /email/getattechment": "uncovered",
-    "GET /email/getemailparse": "uncovered",
+    "GET /email/getemailparse": "resolved",
     "GET /export/getexportdata": "direct",
     "GET /export/getfiledata": "uncovered",
     "GET /fact/factcontact": "resolved",
@@ -415,7 +415,7 @@
     "GET /session/transcriptfiles": "direct",
     "GET /team-setup/uimode": "direct",
     "GET /transcript/case_combo": "uncovered",
-    "GET /transcript/download": "uncovered",
+    "GET /transcript/download": "none",
     "GET /transcript/filedata": "uncovered",
     "GET /transcript/get_field_data": "uncovered",
     "GET /transcript/get_theme": "uncovered",
@@ -633,7 +633,7 @@
     "GET /download/hyperlink/downloadfile": "resolved",
     "GET /download/ticket": "none",
     "GET /email/getattechment": "uncovered",
-    "GET /email/getemailparse": "uncovered"
+    "GET /email/getemailparse": "resolved"
   },
   "export": {
     "GET /common/getannotations": "resolved",
@@ -646,7 +646,7 @@
     "GET /download": "resolved",
     "GET /download/ticket": "none",
     "GET /email/getattechment": "uncovered",
-    "GET /email/getemailparse": "uncovered",
+    "GET /email/getemailparse": "resolved",
     "GET /export-file/startexportfile": "resolved",
     "POST /data/delete": "resolved",
     "POST /data/export": "resolved",

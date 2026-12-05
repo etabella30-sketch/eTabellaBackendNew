@@ -91,6 +91,9 @@ const EXPLICIT_CHECKS: Record<string, Record<string, [string, string]>> = {
   // runs the helper itself.
   coreapi: {
     'GET /caseactivity/download': [CASEACTIVITY_SERVICE, 'assertCaseAccessLimit(this.gate'],
+    // Same: the case is inside cPath (a storage key); the handler runs the download app's helper itself. In download
+    // and export the same CommonModule handler is credited by LIMIT_HELPERS (HELPER_APPS).
+    'GET /email/getemailparse': ['apps/coreapi/src/controllers/email/email/email.controller.ts', 'assertKeyWithinLimit(this.gate'],
   },
 };
 
@@ -112,6 +115,7 @@ const NO_CASE: Record<string, string[]> = {
     'GET /', // venue-box enrolment and box admin: no case
     'GET /edge/admin/assignments', 'GET /edge/admin/events', 'GET /edge/admin/get', 'GET /edge/admin/list', 'GET /edge/admin/orphans', 'GET /edge/admin/shrink', 'GET /edge/admin/status', 'GET /edge/v1/challenge', 'POST /edge/admin/cases', 'POST /edge/admin/confirm-key', 'POST /edge/admin/create', 'POST /edge/admin/enroll-code', 'POST /edge/admin/quarantine', 'POST /edge/admin/resolve', 'POST /edge/admin/revoke', 'POST /edge/admin/shrink', 'POST /edge/v1/archive-url', 'POST /edge/v1/cert', 'POST /edge/v1/enroll',
     'GET /issue/dynamiccombo', 'GET /session/servers', 'GET /session/todayservers', // code table, server list
+    'GET /transcript/download', // global admins only: the exports/ .docx it serves (<epoch>.docx) names no case
   ],
   presentation: ['GET /', 'GET /present/turn/config', 'GET /present/test'],
   downloadapi: ['GET /report'],
