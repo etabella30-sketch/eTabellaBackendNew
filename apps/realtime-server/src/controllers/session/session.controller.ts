@@ -27,8 +27,9 @@ export class SessionController {
 
     @Get('list')
     @UsePipes(new ValidationPipe({ transform: true }))
-    async getList(@Query() query: SessionListReq): Promise<any> {
-        return await this.sessionService.getSessions(query);
+    async getList(@Query() query: SessionListReq, @Req() req: Request): Promise<any> {
+        // The SP lists an operator code's sessions in every case: only the rows the token user may see (Task 20).
+        return await this.sessionService.getSessionsAsCaller(query, (req as RealtimeRequest).user);
     }
 
     @Get('sessiondata')
@@ -118,8 +119,9 @@ export class SessionController {
     }
 
     @Get('todaysessions')
-    async toSessions(@Query() query: any): Promise<any> {
-        return await this.sessionService.getTodaySessions(query);
+    async toSessions(@Query() query: any, @Req() req: Request): Promise<any> {
+        // Same cut as session/list (Task 20).
+        return await this.sessionService.getTodaySessionsAsCaller(query, (req as RealtimeRequest).user);
     }
 
     @Get('todayservers')
@@ -184,8 +186,9 @@ export class SessionController {
 
     @Get('caselist')
     @UsePipes(new ValidationPipe({ transform: true }))
-    async getCaseList(@Query() query: CaseListReq): Promise<any> {
-        return await this.sessionService.getCaseList(query);
+    async getCaseList(@Query() query: CaseListReq, @Req() req: Request): Promise<any> {
+        // Only the cases whose sessions the token user may list (getSessionsByCaseIds' rule; Task 20).
+        return await this.sessionService.getCaseListAsCaller(query, (req as RealtimeRequest).user);
     }
 
 
