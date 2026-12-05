@@ -128,7 +128,7 @@ function idList(values: unknown[] | undefined): string[] | typeof INVALID {
 const caseRefused = () => new ForbiddenException('You are not permitted to use this case');
 const lookupFailed = () => new InternalServerErrorException('Could not check access to this case');
 
-async function firstRow(db: RowDb, sql: string, params: unknown[], what: string): Promise<any> {
+async function allRows(db: RowDb, sql: string, params: unknown[], what: string): Promise<any[]> {
   let res: any;
   try {
     res = await db.rowQuery(sql, params);
@@ -139,7 +139,11 @@ async function firstRow(db: RowDb, sql: string, params: unknown[], what: string)
     logger.error(`${what} access lookup failed: ${res?.error?.message ?? res?.error}`);
     throw lookupFailed();
   }
-  return res.data[0];
+  return res.data;
+}
+
+async function firstRow(db: RowDb, sql: string, params: unknown[], what: string): Promise<any> {
+  return (await allRows(db, sql, params, what))[0];
 }
 
 /**
@@ -164,6 +168,61 @@ export async function assertUploadCaseAccess(db: RowDb, userId: unknown, targets
     || row.bDocumentsInCase !== true || row.bUploadsInCase !== true || row.bUploadRowsInCase !== true) {
     throw caseRefused();
   }
+}
+
+/**
+ * Task 20: the case of each upload job named ($1 = uuid[] of UploadMaster.nUPid, its primary key): one row per id
+ * asked; "nCaseid" is NULL for an unknown job or one with no case.
+ */
+export const UPLOAD_JOB_CASES_SQL = `SELECT i.id::text AS "nUPid", t."nCaseid"::text AS "nCaseid"
+  FROM unnest($1::uuid[]) AS i(id)
+  LEFT JOIN LATERAL (SELECT um."nCaseid" FROM "UploadMaster" um WHERE um."nUPid" = i.id LIMIT 1) t ON true`;
+
+/** Longest upload-job list one upload-job request may name. */
+export const UPLOAD_JOBS_MAX = 500;
+
+/**
+ * The upload-job ids a request names, lower-cased and de-duplicated; null when one is not a uuid other than the nil
+ * one (the request is malformed: 400, nothing looked up).
+ */
+export function uploadJobIds(values: readonly unknown[]): string[] | null {
+  const ids: string[] = [];
+  for (const value of values) {
+    if (!isUuid(value) || value.toLowerCase() === NIL_UUID) return null;
+    if (!ids.includes(value.toLowerCase())) ids.push(value.toLowerCase());
+  }
+  return ids;
+}
+
+/**
+ * Task 20, upload/set-upload-status and upload/upload-job: they name upload jobs only, and write or clear those jobs'
+ * Redis status whatever case they are in. Before any Redis call: each job's case is resolved on the server
+ * (UPLOAD_JOB_CASES_SQL), then the rule GET upload/status applies (ChunksUploadService.checkExistingChunks): for every
+ * case named, assertUploadCaseAccess (a global admin or an active member of the case; every job of it in it), then
+ * assertUploadWithinLimit (the per-case access limit). An unknown job or one with no case is refused (403, admins
+ * included, as assertUploadCaseAccess refuses a request without a case); one refused job refuses the whole request; a
+ * failed look-up is a 500 with fixed text. `nUPids` are uploadJobIds' answer; an empty list is refused.
+ */
+export async function assertCanUseUploadJobs(
+  db: RowDb,
+  gate: Pick<CaseAccessGateService, 'check'>,
+  userId: unknown,
+  nUPids: readonly string[],
+): Promise<void> {
+  if (!isUuid(userId) || !nUPids.length) throw caseRefused();
+  const rows = await allRows(db, UPLOAD_JOB_CASES_SQL, [nUPids], 'upload job');
+  const caseOfJob = new Map<string, string>();
+  for (const row of rows) {
+    if (isUuid(row?.nUPid) && isUuid(row?.nCaseid)) caseOfJob.set(row.nUPid.toLowerCase(), row.nCaseid.toLowerCase());
+  }
+  const jobsOfCase = new Map<string, string[]>();
+  for (const id of nUPids) {
+    const nCaseid = caseOfJob.get(id.toLowerCase());
+    if (!nCaseid) throw caseRefused();
+    jobsOfCase.set(nCaseid, [...(jobsOfCase.get(nCaseid) ?? []), id]);
+  }
+  for (const [nCaseid, jobs] of jobsOfCase) await assertUploadCaseAccess(db, userId, { nCaseid, nUPids: jobs });
+  for (const nCaseid of jobsOfCase.keys()) await assertUploadWithinLimit(gate, db, userId, { nCaseid });
 }
 
 /** ocr/ocrfile: 403 unless the caller may use the case `nBundledetailid` is in; 500 when the lookup fails. */

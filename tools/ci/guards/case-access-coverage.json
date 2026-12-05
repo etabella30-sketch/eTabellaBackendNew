@@ -673,8 +673,8 @@
     "POST /realtime-upload/complete-upload": "resolved",
     "POST /realtime-upload/upload-chunk": "uncovered",
     "POST /upload/complete-upload": "resolved",
-    "POST /upload/set-upload-status": "uncovered",
+    "POST /upload/set-upload-status": "resolved",
     "POST /upload/upload-chunk": "uncovered",
-    "POST /upload/upload-job": "uncovered"
+    "POST /upload/upload-job": "resolved"
   }
 }

@@ -14,7 +14,7 @@ import { DbService } from '@app/global/db/pg/db.service';
 import { QueueManageService } from '../queue-manage/queue-manage.service';
 import { isChunkNumber, isOptionalIdSegment, isSafeChunkIdentifier, isSafeIdSegment, isUploadFileType, isUploadName, resolveUploadDocPath } from '../../utility/upload-paths';
 import { CaseAccessGateService } from '@app/global/case-access';
-import { UploadCaller, assertUploadCaseAccess, assertUploadWithinLimit } from '../../auth/upload-access';
+import { UPLOAD_JOBS_MAX, UploadCaller, assertCanUseUploadJobs, assertUploadCaseAccess, assertUploadWithinLimit, uploadJobIds } from '../../auth/upload-access';
 
 /**
  * Who opened an upload with /status, and the document path it merges into: Redis
@@ -445,7 +445,14 @@ export class ChunksUploadService {
         console.log('All jobs cleared.');
     }
 
-    async setUploadStatus(body: uploadStatusSet) {
+    async setUploadStatus(body: uploadStatusSet, caller: UploadCaller) {
+        // Task 20: the status is written for nUPid whatever case it is in, so before the write the caller must be
+        // allowed on that job's case (assertCanUseUploadJobs, the rule of /status). No job or no total: no write, as before.
+        if (body?.nTotal && body?.nUPid) {
+            const ids = uploadJobIds([body.nUPid]);
+            if (!ids) throw new BadRequestException('An upload job id is required');
+            await assertCanUseUploadJobs(this.db, this.gate, caller?.userId, ids);
+        }
         try {
             if (body.nTotal && body.nUPid) {
                 this.redisDbService.setValue(`file:status:${body.nUPid}`, JSON.stringify(body), 24 * 3600);
@@ -458,7 +465,17 @@ export class ChunksUploadService {
         return { msg:1 } // res ? 1 : -1
     }
 
-    async uploadJob(body: UploadJob) {
+    async uploadJob(body: UploadJob, caller: UploadCaller) {
+        // Task 20: every job the list names (a non-empty nUPid) is cleared below whatever case it is in, so before any
+        // Redis call the caller must be allowed on every one (assertCanUseUploadJobs); one refused job refuses all. A
+        // list that is too long, holds a non-object or a malformed id is a 400; a list naming no job does nothing, as before.
+        const named = Array.isArray(body?.jUPids) ? body.jUPids : [];
+        if (named.length > UPLOAD_JOBS_MAX || !named.every((e) => !!e && typeof e === 'object' && !Array.isArray(e))) {
+            throw new BadRequestException('Upload job ids are required');
+        }
+        const ids = uploadJobIds(named.map((e) => e.nUPid).filter((id) => !!id));
+        if (!ids) throw new BadRequestException('Upload job ids are required');
+        if (ids.length) await assertCanUseUploadJobs(this.db, this.gate, caller?.userId, ids);
 
         try {
             const list = body.jUPids;

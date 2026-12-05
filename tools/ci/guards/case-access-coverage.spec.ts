@@ -86,6 +86,10 @@ const EXPLICIT_CHECKS: Record<string, Record<string, [string, string]>> = {
     'POST /upload/complete-upload': [CHUNKS_SERVICE, 'assertUploadWithinLimit(this.gate'],
     'GET /realtime-upload/status': [CHUNKS_SERVICE, 'assertUploadWithinLimit(this.gate'],
     'POST /realtime-upload/complete-upload': [CHUNKS_SERVICE, 'assertUploadWithinLimit(this.gate'],
+    // Task 20: the request names upload jobs only; the service resolves each job's case, checks membership (all or
+    // nothing) and then runs assertUploadWithinLimit (upload-access.ts assertCanUseUploadJobs).
+    'POST /upload/set-upload-status': [CHUNKS_SERVICE, 'assertCanUseUploadJobs(this.db, this.gate'],
+    'POST /upload/upload-job': [CHUNKS_SERVICE, 'assertCanUseUploadJobs(this.db, this.gate'],
   },
   // The interceptor cannot read this route's case (it is inside cPath, a file path): downloadFile works it out and
   // runs the helper itself.
