@@ -416,7 +416,7 @@
     "GET /team-setup/uimode": "direct",
     "GET /transcript/case_combo": "uncovered",
     "GET /transcript/download": "none",
-    "GET /transcript/exportfile": "uncovered",
+    "GET /transcript/exportfile": "resolved",
     "GET /transcript/filedata": "uncovered",
     "GET /transcript/get_field_data": "uncovered",
     "GET /transcript/get_theme": "uncovered",

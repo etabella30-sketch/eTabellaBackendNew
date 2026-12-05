@@ -141,6 +141,17 @@ const EXPLICIT_CHECKS: Record<string, Record<string, [string, string, ...string[
   indexapi: {
     'GET /batch/getbatchlogdetail': ['apps/batchfile/src/controllers/batch/batch.controller.ts', "assertCanReadCaseObjects(this.gate, this.db, query?.nMasterid, [{ kind: 'batchLog'"],
   },
+  // Task 23: the request names an export file only (t_<cTransid>_<owner>.pdf). The handler's helper resolves the
+  // transcript's session and case from the server's own rows, runs the session rule, then the access limit of that case
+  // and Export / Download (export-file-access.ts assertCallerCanDownloadExport; platform admins pass, as everywhere).
+  'realtime-server': {
+    'GET /transcript/exportfile': [
+      'apps/realtime-server/src/services/export/export-file-access.ts',
+      'if (!(await callerCanSeeSession(db, user, scope.nSesid))) throw refused();',
+      'await assertCaseAccessLimit(gate, db, user.userId, [{ nCaseid: scope.nCaseid }], enforced, false);',
+      'await assertExportAllowed(db, user.userId, { bAdmin: false, nCaseids: [scope.nCaseid] });',
+    ],
+  },
 };
 
 /**
