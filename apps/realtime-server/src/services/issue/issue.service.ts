@@ -43,7 +43,9 @@ import {
 } from '../../interfaces/issue.interface';
 import { ExportService } from '../export/export.service';
 import { schemaType } from '@app/global/interfaces/db.interface';
-import { assertCallerCanChangeIssueDetail, assertCallerCanReadIssueDetail, assertCallerCanSeeSessions } from '../session/session-access-gate';
+import {
+  assertCallerCanChangeIssueDetail, assertCallerCanReadIssueDetail, assertCallerCanSeeSessions, assertIssueDetailStaysPut,
+} from '../session/session-access-gate';
 import { assertCallerCanChangeCaseObjects, objectIdOf, objectIdsOf } from './issue-change-gate';
 import { assertCanAddQuickMark } from '../session/quick-mark-gate';
 import type { RealtimeUser } from '../../middleware/realtime-auth.middleware';
@@ -197,6 +199,12 @@ export class IssueService {
     if (!caller) return missingCaller();
     // Task 19: 'D' deletes whatever RIssueDetail row nIDid names: its author (with a path to its case) or an admin only.
     if (permission === 'D') await assertCallerCanChangeIssueDetail(this.db, caller, (body as DeleteIssueDetailParam)?.nIDid);
+    // Fix round 1: 'U' rewrites that row too, makes the caller its nUserid and sets its nCaseid / nSessionid from the
+    // body: the same gate, and the mark stays in its own case and session. 'I' (a new mark, no id) is unchanged.
+    if (permission === 'U') {
+      const update = body as UpdateIssueDetailRequestBody;
+      assertIssueDetailStaysPut(await assertCallerCanChangeIssueDetail(this.db, caller, update?.nIDid), update);
+    }
     const parameter =
       permission === 'D'
         ? {

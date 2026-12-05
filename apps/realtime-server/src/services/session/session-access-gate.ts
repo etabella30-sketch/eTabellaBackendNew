@@ -1,4 +1,5 @@
 import { BadRequestException, ForbiddenException, InternalServerErrorException, Logger } from '@nestjs/common';
+import { absentId } from '@app/api-kernel';
 import { CASE_ACCESS_ADMIN_SQL } from '@app/global/case-access';
 import { RealtimeSessionAccess, RowQueryDb } from '../../events/realtime-socket-access';
 import type { RealtimeUser } from '../../middleware/realtime-auth.middleware';
@@ -237,8 +238,10 @@ const NIL_UUID = '00000000-0000-0000-0000-000000000000';
 const MARK_REFUSED = 'You are not permitted to read this mark';
 const MARK_CHANGE_REFUSED = 'You are not permitted to change this mark';
 const MARK_CHECK_FAILED = 'Could not check access to this mark';
+const MARK_MOVE_REFUSED = 'You are not permitted to move this mark to another case or session';
 
-interface IssueDetailScope { nSesid?: unknown; nCaseid?: unknown; nOwner?: unknown; bOwnerOpen?: unknown }
+/** ISSUE_DETAIL_SCOPE_SQL's row: the mark's session, case, author and whether the author still reaches the case. */
+export interface IssueDetailScope { nSesid?: unknown; nCaseid?: unknown; nOwner?: unknown; bOwnerOpen?: unknown }
 
 /** ISSUE_DETAIL_SCOPE_SQL's row for one mark (undefined: no such mark); 500 with fixed text when the look-up fails. */
 async function issueDetailScope(db: RowQueryDb, nIDid: string): Promise<IssueDetailScope | undefined> {
@@ -284,12 +287,14 @@ export async function assertCallerCanReadIssueDetail(db: RowQueryDb, user: Realt
  * The handlers pass the token user's id only, so the admin answer is UserMaster.isAdmin (CASE_ACCESS_ADMIN_SQL, the
  * test the download / export / upload gates use), asked only when the caller is not the open author. 400 unless nIDid
  * is a UUID other than the nil one; 403 MARK_CHANGE_REFUSED otherwise, an unknown mark included; 500 when a look-up
- * fails (fixed text, the error is logged only).
+ * fails (fixed text, the error is logged only). Answers the mark's scope row (undefined: no such mark, an admin only)
+ * for a caller that also checks where the write would put the mark (assertIssueDetailStaysPut).
  */
-export async function assertCallerCanChangeIssueDetail(db: RowQueryDb, userId: unknown, nIDid: unknown): Promise<void> {
+export async function assertCallerCanChangeIssueDetail(db: RowQueryDb, userId: unknown, nIDid: unknown): Promise<IssueDetailScope | undefined> {
   if (!isUuid(nIDid) || nIDid === NIL_UUID) throw new BadRequestException('A mark id is required');
   if (!isUuid(userId)) throw new ForbiddenException(MARK_CHANGE_REFUSED);
-  if (isOpenAuthor(await issueDetailScope(db, nIDid), userId)) return;
+  const scope = await issueDetailScope(db, nIDid);
+  if (isOpenAuthor(scope, userId)) return scope;
   let bAdmin: unknown;
   try {
     const res: any = await db.rowQuery(CASE_ACCESS_ADMIN_SQL, [userId]);
@@ -299,8 +304,22 @@ export async function assertCallerCanChangeIssueDetail(db: RowQueryDb, userId: u
     logger.error(`mark admin lookup failed: ${(error as Error)?.message ?? error}`);
     throw new InternalServerErrorException(MARK_CHECK_FAILED);
   }
-  if (bAdmin === true) return;
+  if (bAdmin === true) return scope;
   throw new ForbiddenException(MARK_CHANGE_REFUSED);
+}
+
+/**
+ * Task 19 fix round 1, issue/updateIssueDetail: et_realtime_handle_issue_detail 'U' sets the mark's nCaseid and
+ * nSessionid from the body (and its nUserid to the caller), so after assertCallerCanChangeIssueDetail the write may
+ * not move the mark: a body nCaseid, when sent (absentId: the DTO's "no id" values), must be the mark's case and a
+ * body nSessionid, when sent, its session (ISSUE_DETAIL_SCOPE_SQL's nCaseid / nSesid, compared without case). 403
+ * MARK_MOVE_REFUSED otherwise, admins included (an unknown mark has neither). Values the SP reads as NULL are left as
+ * they are.
+ */
+export function assertIssueDetailStaysPut(scope: IssueDetailScope | undefined, body: { nCaseid?: unknown; nSessionid?: unknown } | undefined): void {
+  const same = (sent: unknown, own: unknown) =>
+    absentId(sent) || (isUuid(sent) && typeof own === 'string' && sent.toLowerCase() === own.toLowerCase());
+  if (!same(body?.nCaseid, scope?.nCaseid) || !same(body?.nSessionid, scope?.nSesid)) throw new ForbiddenException(MARK_MOVE_REFUSED);
 }
 
 /** The case a section / bundle / bundle file belongs to; null for a non-UUID id, no row or a failed lookup. */

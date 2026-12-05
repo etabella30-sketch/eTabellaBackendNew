@@ -47,12 +47,13 @@ const M_ENDED = 'c3000000-0000-4000-8000-0000000000ed';
 const M_UNKNOWN = 'c3000000-0000-4000-8000-00000000000f';
 const TEAMMATE = '66666666-6666-4666-8666-666666666666';
 const SES = 'c4000000-0000-4000-8000-00000000000a';
+const SES_B = 'c4000000-0000-4000-8000-00000000000b'; // a session of CASE_B (fix round 1)
 const NIL = '00000000-0000-0000-0000-000000000000';
 
-const MARKS: Record<string, { nOwner: string; nCaseid: string; bOwnerOpen: boolean }> = {
+const MARKS: Record<string, { nOwner: string; nCaseid: string; bOwnerOpen: boolean; nSesid?: string }> = {
   [M_MINE]: { nOwner: MEMBER, nCaseid: CASE_A, bOwnerOpen: true },
   [M_MATE]: { nOwner: TEAMMATE, nCaseid: CASE_A, bOwnerOpen: true },
-  [M_B]: { nOwner: STRANGER, nCaseid: CASE_B, bOwnerOpen: true },
+  [M_B]: { nOwner: STRANGER, nCaseid: CASE_B, bOwnerOpen: true, nSesid: SES_B },
   [M_ENDED]: { nOwner: ENDED, nCaseid: CASE_A, bOwnerOpen: false },
 };
 
@@ -326,6 +327,74 @@ describe('realtime issue updates and ordering: only a member of the object\'s ca
       expect((await update(MEMBER, { nIid: I_A, nUserid: STRANGER, nMasterid: STRANGER })).status).toBe(200);
       expect(world.lookups()).toEqual([['issue', STRANGER, [I_A]], ['issue', MEMBER, [I_A]], ['claim', MEMBER, [C_A]]]);
       expect(writes()).toEqual([['realtime_handle_issue_master', args(I_A, MEMBER)]]);
+    });
+  });
+
+  describe('PUT issue/updateIssueDetail (fix round 1, I1b: a mark is its author\'s or a platform admin\'s)', () => {
+    const detail = (more: Record<string, unknown> = {}) =>
+      ({ cONote: 'o', cNote: 'n', cIidStr: [], nLID: I_A, cPageno: '1', jCordinates: [], cTranscript: 'Y', ...more });
+    const update = (user: string, body: Record<string, unknown>) => call('put', 'updateIssueDetail', user, detail(body));
+    const args = (user: string, more: Record<string, unknown>) => ({ ...detail(more), cPermission: 'U', nUserid: user });
+    const MOVE = 'You are not permitted to move this mark to another case or session';
+
+    it('refuses a teammate\'s mark, another case\'s mark, an unknown mark and the mark of an author whose access ended: 403, nothing written', async () => {
+      for (const [user, nIDid] of [[MEMBER, M_MATE], [MEMBER, M_B], [MEMBER, M_UNKNOWN], [ENDED, M_ENDED], [STRANGER, M_MINE]]) {
+        const res = await update(user, { nIDid });
+        expect({ user, nIDid, status: res.status, text: textOf(res) }).toEqual({ user, nIDid, status: 403, text: 'You are not permitted to change this mark' });
+      }
+      expect(writes()).toEqual([]);
+    });
+
+    it('the two-step bypass: a member of case B taking over a case A mark into B is refused; nobody moves a mark to another case or session', async () => {
+      const res = await update(STRANGER, { nIDid: M_MINE, nCaseid: CASE_B, nSessionid: SES_B });
+      expect([res.status, textOf(res)]).toEqual([403, 'You are not permitted to change this mark']);
+      for (const [user, body] of [
+        [MEMBER, { nIDid: M_MINE, nCaseid: CASE_B }],
+        [MEMBER, { nIDid: M_MINE, nSessionid: SES_B }],
+        [MEMBER, { nIDid: M_MINE, nCaseid: CASE_A, nSessionid: SES_B }],
+        [ADMIN, { nIDid: M_MINE, nCaseid: CASE_B, nSessionid: SES_B }],
+        [ADMIN, { nIDid: M_UNKNOWN, nCaseid: CASE_A }],
+      ] as const) {
+        const moved = await update(user, body);
+        expect([user, body, moved.status, textOf(moved)]).toEqual([user, body, 403, MOVE]);
+      }
+      expect(writes()).toEqual([]);
+    });
+
+    it('its author (or a platform admin, any mark) updates it in place with the same SP arguments as before', async () => {
+      const res = await update(MEMBER, { nIDid: M_MINE, nCaseid: CASE_A, nSessionid: SES });
+      expect([res.status, res.body]).toEqual([200, [{ msg: 1, message: 'Done' }]]);
+      expect((await update(MEMBER, { nIDid: M_MINE, nCaseid: CASE_A.toUpperCase() })).status).toBe(200);
+      expect((await update(ADMIN, { nIDid: M_B, nCaseid: CASE_B, nSessionid: SES_B })).status).toBe(200);
+      expect(writes()).toEqual([
+        ['realtime_handle_issue_detail', args(MEMBER, { nIDid: M_MINE, nCaseid: CASE_A, nSessionid: SES })],
+        ['realtime_handle_issue_detail', args(MEMBER, { nIDid: M_MINE, nCaseid: CASE_A.toUpperCase() })],
+        ['realtime_handle_issue_detail', args(ADMIN, { nIDid: M_B, nCaseid: CASE_B, nSessionid: SES_B })],
+      ]);
+    });
+
+    it('answers 400 for a malformed, nil or missing mark id and looks nothing up; a failed look-up is a 500 with no database text', async () => {
+      for (const nIDid of ['not-a-uuid', NIL, undefined]) expect([nIDid, (await update(MEMBER, { nIDid })).status]).toEqual([nIDid, 400]);
+      expect(markLookups).toEqual([]);
+      failMarkLookup = true;
+      const res = await update(MEMBER, { nIDid: M_MINE });
+      expect([res.status, textOf(res)]).toEqual([500, 'Could not check access to this mark']);
+      expect(JSON.stringify(res.body)).not.toMatch(NO_DB_TEXT);
+      expect(writes()).toEqual([]);
+    });
+
+    it('checks the token user, whatever user id the body carries (the SP gets the token user too)', async () => {
+      expect((await update(STRANGER, { nIDid: M_MINE, nUserid: MEMBER })).status).toBe(403);
+      expect((await update(MEMBER, { nIDid: M_MINE, nUserid: STRANGER })).status).toBe(200);
+      expect(markLookups).toEqual([M_MINE, M_MINE]);
+      expect(writes()).toEqual([['realtime_handle_issue_detail', args(MEMBER, { nIDid: M_MINE, nUserid: MEMBER })]]);
+    });
+
+    it('the insert branch (POST issue/insertIssueDetail) is unchanged: no mark id to gate, the SP gets the token user as nUserid', async () => {
+      const res = await call('post', 'insertIssueDetail', MEMBER, detail({ nCaseid: CASE_A, nSessionid: SES }));
+      expect(res.status).toBe(201);
+      expect(markLookups).toEqual([]);
+      expect(writes()).toEqual([['realtime_handle_issue_detail', { ...detail({ nCaseid: CASE_A, nSessionid: SES }), cPermission: 'I', nUserid: MEMBER }]]);
     });
   });
 });
