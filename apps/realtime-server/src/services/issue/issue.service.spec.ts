@@ -2,6 +2,8 @@ import { ForbiddenException } from '@nestjs/common';
 import { IssueService } from './issue.service';
 import { FactService } from '../fact/fact.service';
 import { assertCanAddQuickMark } from '../session/quick-mark-gate';
+import { ISSUE_DETAIL_SCOPE_SQL } from '../session/session-access-gate';
+import { CASE_OBJECTS_ACCESS_SQL } from '@app/permissions';
 
 // The quick mark insert gate has its own specs (quick-mark-gate.spec.ts, quick-mark.insert.authz.spec.ts);
 // here it is stubbed so the table below stays about caller injection.
@@ -18,8 +20,25 @@ const IDID = '44444444-4444-4444-8444-444444444444';
 const HID = '55555555-5555-4555-8555-555555555555';
 const ICID = '66666666-6666-4666-8666-666666666666';
 
+const CASE = '77777777-7777-4777-8777-777777777777';
+
+/**
+ * Task 19's change gates (their refusals: controllers/issue/issue.delete.access.spec.ts and issue.update.access.spec.ts):
+ * ME is an active member of the case of every claim / issue / case asked and the open author of every mark.
+ */
+function gateRows(sql: string, params: any[]): any[] {
+  if (sql === CASE_OBJECTS_ACCESS_SQL.claim || sql === CASE_OBJECTS_ACCESS_SQL.issue || sql === CASE_OBJECTS_ACCESS_SQL.case) {
+    return params[1].map((id: string) => ({ nRefid: id, nCaseid: CASE, bAdmin: false, bMember: params[0] === ME, bEnded: false }));
+  }
+  if (sql === ISSUE_DETAIL_SCOPE_SQL) return [{ nSesid: null, nCaseid: CASE, nOwner: ME, bOwnerOpen: true }];
+  return [];
+}
+
 function build() {
-  const db = { executeRef: jest.fn().mockResolvedValue({ success: true, data: [[{ msg: 1 }]] }), rowQuery: jest.fn().mockResolvedValue({ success: true, data: [] }) };
+  const db = {
+    executeRef: jest.fn().mockResolvedValue({ success: true, data: [[{ msg: 1 }]] }),
+    rowQuery: jest.fn(async (sql: string, params: any[]) => ({ success: true, data: gateRows(sql, params) })),
+  };
   // 7b / D8: the highlight routes delegate to FactService (one quick-mark write path), over the same mocked db.
   return { svc: new IssueService(db as any, {} as any, new FactService(db as any, {} as any)), db };
 }

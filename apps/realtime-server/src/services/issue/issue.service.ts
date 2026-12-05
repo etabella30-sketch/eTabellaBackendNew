@@ -43,7 +43,8 @@ import {
 } from '../../interfaces/issue.interface';
 import { ExportService } from '../export/export.service';
 import { schemaType } from '@app/global/interfaces/db.interface';
-import { assertCallerCanReadIssueDetail, assertCallerCanSeeSessions } from '../session/session-access-gate';
+import { assertCallerCanChangeIssueDetail, assertCallerCanReadIssueDetail, assertCallerCanSeeSessions } from '../session/session-access-gate';
+import { assertCallerCanChangeCaseObjects, objectIdOf } from './issue-change-gate';
 import { assertCanAddQuickMark } from '../session/quick-mark-gate';
 import type { RealtimeUser } from '../../middleware/realtime-auth.middleware';
 // import { IssueFgaService } from '../issue-fga/issue-fga.service';
@@ -194,6 +195,8 @@ export class IssueService {
     caller: string | undefined,
   ): Promise<any> {
     if (!caller) return missingCaller();
+    // Task 19: 'D' deletes whatever RIssueDetail row nIDid names: its author (with a path to its case) or an admin only.
+    if (permission === 'D') await assertCallerCanChangeIssueDetail(this.db, caller, (body as DeleteIssueDetailParam)?.nIDid);
     const parameter =
       permission === 'D'
         ? {
@@ -485,7 +488,14 @@ export class IssueService {
     }
   }
 
-  async deleteDemoIssueDetails(param: any): Promise<any> {
+  /**
+   * et_realtime_demo_issues_delete deletes the caller's marks on the demo session of nCaseid, or creates that session,
+   * and seeds the case's Unassigned claim and issue: Task 19 lets only a member of that case (or an admin) run it.
+   */
+  async deleteDemoIssueDetails(param: any, caller: string | undefined): Promise<any> {
+    if (!caller) return missingCaller();
+    const nCaseid = objectIdOf(param?.nCaseid, 'A case id is required');
+    await assertCallerCanChangeCaseObjects(this.db, caller, 'case', [nCaseid], 'You are not permitted to change this case');
     const res = await this.db.executeRef('realtime_demo_issues_delete', param);
 
     if (res.success) {
@@ -645,6 +655,9 @@ export class IssueService {
 
   async deleteClaim(body: deleteClaimRequestBody, caller: string | undefined): Promise<any> {
     if (!caller) return missingCaller();
+    // Task 19: et_realtime_handle_claim_delete deletes the claim nICid and its issues whatever case it is in.
+    const nICid = objectIdOf(body?.nICid, 'A claim id is required');
+    await assertCallerCanChangeCaseObjects(this.db, caller, 'claim', [nICid], 'You are not permitted to delete this claim');
     const parameter = {
       ...body,
       cPermission: 'SD',

@@ -144,9 +144,10 @@ export class IssueController {
   }
 
   @Post('deletedemoissuedetail')
-  async deletedemoissuedetail(@Body() body: any): Promise<any> {
+  async deletedemoissuedetail(@Body() body: any, @Req() req: RealtimeRequest): Promise<any> {
     console.log('deleteCategory')
-    return this.issu.deleteDemoIssueDetails(body);
+    // Task 19: the token user must be a member of body.nCaseid (see IssueService.deleteDemoIssueDetails).
+    return this.issu.deleteDemoIssueDetails(body, callerOf(req));
   }
 
   @Post('setdefault')

@@ -8,9 +8,10 @@
  * are added only for creator IDs on these authorised rows. A failed team lookup is the list's failure row, never
  * an unfiltered list. Not bound on the box.
  */
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import {
   Caller,
+  DomainError,
   isDomainError,
   isRefusedUnassignedYellowChange,
   isReservedUnassignedColor,
@@ -21,7 +22,17 @@ import {
   SpExecutor,
   SpOutcome,
 } from '@app/api-kernel';
-import { isUuidText, keepSameTeamUsers, outsideCallerTeams, TEAM_SCOPE_LOOKUP_FAILED } from '@app/permissions';
+import {
+  CASE_OBJECTS_ACCESS_SQL,
+  CaseObjectAccessRow,
+  caseObjectsVerdict,
+  isObjectId,
+  isUuidText,
+  keepSameTeamUsers,
+  objectIdList,
+  outsideCallerTeams,
+  TEAM_SCOPE_LOOKUP_FAILED,
+} from '@app/permissions';
 
 import type {
   ClaimUpdateFields,
@@ -55,6 +66,18 @@ export const ISSUES_FAILED = Object.freeze({
   updateClaim: 'Failed to update issue category',
 });
 
+/**
+ * Task 19: the answers of the change gate (assertCanChange) that runs before the deletes and the claim update. Fixed
+ * texts: a refusal or a failed look-up never carries the database's own text.
+ */
+export const ISSUES_CHANGE_TEXT = Object.freeze({
+  issueRequired: 'An issue id is required',
+  issuesRequired: 'Issue ids are required',
+  issueRefused: 'You are not permitted to delete this issue',
+  issuesRefused: 'You are not permitted to delete these issues',
+  checkFailed: 'Could not check access to this case',
+});
+
 /** Names for creator IDs already exposed by the authorised Claims & Issues cursors. No roster is returned. */
 export const ISSUE_CREATOR_NAMES_SQL = `SELECT "nUserid"::text AS "nUserid",
  NULLIF(btrim(concat_ws(' ', NULLIF(btrim("cFname"), ''), NULLIF(btrim("cLname"), ''))), '') AS "cCreateby"
@@ -84,6 +107,8 @@ interface IssueRow extends Record<string, unknown> {
 
 @Injectable()
 export class IssuesService implements IssuesOperations {
+  private readonly logger = new Logger(IssuesService.name);
+
   constructor(
     @Inject(SP_EXECUTOR) private readonly sp: SpExecutor,
     @Inject(ROW_QUERY) private readonly rows: RowQuery,
@@ -149,11 +174,21 @@ export class IssuesService implements IssuesOperations {
     return this.firstCursor(ISSUES_SP.issue, { ...withActor(caller, body), cPermission: 'U' }, ISSUES_FAILED.issue);
   }
 
-  remove(caller: Caller, body: IssueDeleteFields): Promise<unknown> {
+  /** SD deletes the issue nIid, its mark links and the facts left with no issue, whatever case it is in: gated first. */
+  async remove(caller: Caller, body: IssueDeleteFields): Promise<unknown> {
+    if (!isObjectId(body?.nIid)) throw new DomainError('invalid', ISSUES_CHANGE_TEXT.issueRequired);
+    await this.assertCanChange(caller, 'issue', [body.nIid.toLowerCase()], ISSUES_CHANGE_TEXT.issueRefused);
     return this.firstCursor(ISSUES_SP.remove, { ...withActor(caller, body), cPermission: 'SD' }, ISSUES_FAILED.remove, 'realtime');
   }
 
-  removeMany(caller: Caller, body: IssueDeleteFields): Promise<unknown> {
+  /**
+   * MD deletes every issue in jIids the same way. Every id must pass the gate: one refused id refuses the request. An
+   * empty list is malformed too: MD still runs its orphan clean-ups then.
+   */
+  async removeMany(caller: Caller, body: IssueDeleteFields): Promise<unknown> {
+    const ids = objectIdList(body?.jIids);
+    if (!ids) throw new DomainError('invalid', ISSUES_CHANGE_TEXT.issuesRequired);
+    await this.assertCanChange(caller, 'issue', ids, ISSUES_CHANGE_TEXT.issuesRefused);
     return this.firstCursor(ISSUES_SP.remove, { ...withActor(caller, body), cPermission: 'MD' }, ISSUES_FAILED.removeMany, 'realtime');
   }
 
@@ -175,6 +210,29 @@ export class IssuesService implements IssuesOperations {
     }
     const outcome = await this.sp.call(ISSUES_SP.updateClaim, withActor(caller, body), 'realtime');
     return outcome.ok === false ? issuesFailure(ISSUES_FAILED.updateClaim, outcome.error) : outcome.cursors[0]?.[0];
+  }
+
+  /**
+   * Task 19 change gate, run before the SP: the case of every object in `ids` (lower-case object ids) is resolved on
+   * the server (CASE_OBJECTS_ACCESS_SQL, @app/permissions case-object-change.ts) and the Caller, never a body id, must
+   * be a platform admin (the Caller's own flag: the session's `a` flag on the cloud, never for an edge token) or an
+   * active member (TeamRelation cStatus 'A') of each of those cases whose access has not ended (realtime-server refuses
+   * an ended member always, as its CASE_MEMBER_SQL does); an edge caller's case list is a ceiling on top. The plan's
+   * minimum rule: no guarded write route for issues or claims exists to copy. A missing row, an object with no case,
+   * one refused id: 'forbidden' (403). A failed look-up: 'unavailable' (503), logged, never answered with its text.
+   */
+  private async assertCanChange(caller: Caller, kind: 'issue' | 'claim', ids: string[], refused: string): Promise<void> {
+    if (!isObjectId(caller?.userId)) throw new DomainError('forbidden', refused);
+    let rows: readonly CaseObjectAccessRow[];
+    try {
+      rows = await this.rows.rows<CaseObjectAccessRow>(CASE_OBJECTS_ACCESS_SQL[kind], [caller.userId, ids]);
+    } catch (error) {
+      const why = isDomainError(error) ? String(error.detail?.error ?? error.message) : String((error as Error)?.message ?? error);
+      this.logger.error(`${kind} access look-up failed: ${why}`);
+      throw new DomainError('unavailable', ISSUES_CHANGE_TEXT.checkFailed);
+    }
+    const verdict = caseObjectsVerdict(rows, ids, { isAdmin: caller.isPlatformAdmin === true, caseScope: caller.caseScope, refuseEnded: true });
+    if (!verdict.allowed) throw new DomainError('forbidden', refused);
   }
 
   /** An update into the Unassigned yellow (see isRefusedUnassignedYellowChange): only a reserved new colour costs a

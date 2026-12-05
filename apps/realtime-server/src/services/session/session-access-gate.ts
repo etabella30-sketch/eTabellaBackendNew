@@ -1,4 +1,5 @@
 import { BadRequestException, ForbiddenException, InternalServerErrorException, Logger } from '@nestjs/common';
+import { CASE_ACCESS_ADMIN_SQL } from '@app/global/case-access';
 import { RealtimeSessionAccess, RowQueryDb } from '../../events/realtime-socket-access';
 import type { RealtimeUser } from '../../middleware/realtime-auth.middleware';
 import { isUuid } from '../utility/safe-path';
@@ -234,6 +235,28 @@ export const ISSUE_DETAIL_SCOPE_SQL = `SELECT d."nSessionid"::text AS "nSesid", 
 
 const NIL_UUID = '00000000-0000-0000-0000-000000000000';
 const MARK_REFUSED = 'You are not permitted to read this mark';
+const MARK_CHANGE_REFUSED = 'You are not permitted to change this mark';
+const MARK_CHECK_FAILED = 'Could not check access to this mark';
+
+interface IssueDetailScope { nSesid?: unknown; nCaseid?: unknown; nOwner?: unknown; bOwnerOpen?: unknown }
+
+/** ISSUE_DETAIL_SCOPE_SQL's row for one mark (undefined: no such mark); 500 with fixed text when the look-up fails. */
+async function issueDetailScope(db: RowQueryDb, nIDid: string): Promise<IssueDetailScope | undefined> {
+  try {
+    const res: any = await db.rowQuery(ISSUE_DETAIL_SCOPE_SQL, [nIDid]);
+    if (!res?.success || !Array.isArray(res.data)) throw new Error(String(res?.error?.message ?? res?.error ?? 'no result'));
+    return res.data[0];
+  } catch (error) {
+    logger.error(`mark access lookup failed: ${(error as Error)?.message ?? error}`);
+    throw new InternalServerErrorException(MARK_CHECK_FAILED);
+  }
+}
+
+/** The mark's author while ISSUE_DETAIL_SCOPE_SQL says they still reach its case (bOwnerOpen === true, fails closed). */
+function isOpenAuthor(scope: IssueDetailScope | undefined, userId: string): boolean {
+  const isAuthor = typeof scope?.nOwner === 'string' && scope.nOwner.toLowerCase() === userId.toLowerCase();
+  return isAuthor && scope?.bOwnerOpen === true;
+}
 
 /**
  * Read gate for one transcript mark by id (issue/getissuedetails, issue/getIssueDetailById). 400 unless nIDid is a
@@ -249,18 +272,35 @@ export async function assertCallerCanReadIssueDetail(db: RowQueryDb, user: Realt
   if (!isUuid(nIDid) || nIDid === NIL_UUID) throw new BadRequestException('A mark id is required');
   if (!user?.userId || !isUuid(user.userId)) throw new ForbiddenException(MARK_REFUSED);
   if (user.isAdmin === true) return;
-  let scope: { nSesid?: unknown; nCaseid?: unknown; nOwner?: unknown; bOwnerOpen?: unknown } | undefined;
-  try {
-    const res: any = await db.rowQuery(ISSUE_DETAIL_SCOPE_SQL, [nIDid]);
-    if (!res?.success || !Array.isArray(res.data)) throw new Error(String(res?.error?.message ?? res?.error ?? 'no result'));
-    scope = res.data[0];
-  } catch (error) {
-    logger.error(`mark access lookup failed: ${(error as Error)?.message ?? error}`);
-    throw new InternalServerErrorException('Could not check access to this mark');
-  }
-  const isAuthor = typeof scope?.nOwner === 'string' && scope.nOwner.toLowerCase() === user.userId.toLowerCase();
-  if (isAuthor && scope?.bOwnerOpen === true) return;
+  if (isOpenAuthor(await issueDetailScope(db, nIDid), user.userId)) return;
   throw new ForbiddenException(MARK_REFUSED);
+}
+
+/**
+ * Change gate for one transcript mark by id (Task 19: issue/deleteIssueDetail, issue/update/issuedetail/note), before
+ * the SP: et_realtime_handle_issue_detail 'D' deletes and et_realtime_issue_detail_note rewrites the note of whatever
+ * RIssueDetail row nIDid names. The read gate's rule (a mark is its author's only, mark-audience.ts): its author while
+ * ISSUE_DETAIL_SCOPE_SQL says they still reach the mark's case and their access has not ended, or a platform admin.
+ * The handlers pass the token user's id only, so the admin answer is UserMaster.isAdmin (CASE_ACCESS_ADMIN_SQL, the
+ * test the download / export / upload gates use), asked only when the caller is not the open author. 400 unless nIDid
+ * is a UUID other than the nil one; 403 MARK_CHANGE_REFUSED otherwise, an unknown mark included; 500 when a look-up
+ * fails (fixed text, the error is logged only).
+ */
+export async function assertCallerCanChangeIssueDetail(db: RowQueryDb, userId: unknown, nIDid: unknown): Promise<void> {
+  if (!isUuid(nIDid) || nIDid === NIL_UUID) throw new BadRequestException('A mark id is required');
+  if (!isUuid(userId)) throw new ForbiddenException(MARK_CHANGE_REFUSED);
+  if (isOpenAuthor(await issueDetailScope(db, nIDid), userId)) return;
+  let bAdmin: unknown;
+  try {
+    const res: any = await db.rowQuery(CASE_ACCESS_ADMIN_SQL, [userId]);
+    if (!res?.success || !Array.isArray(res.data)) throw new Error(String(res?.error?.message ?? res?.error ?? 'no result'));
+    bAdmin = res.data[0]?.bAdmin;
+  } catch (error) {
+    logger.error(`mark admin lookup failed: ${(error as Error)?.message ?? error}`);
+    throw new InternalServerErrorException(MARK_CHECK_FAILED);
+  }
+  if (bAdmin === true) return;
+  throw new ForbiddenException(MARK_CHANGE_REFUSED);
 }
 
 /** The case a section / bundle / bundle file belongs to; null for a non-UUID id, no row or a failed lookup. */

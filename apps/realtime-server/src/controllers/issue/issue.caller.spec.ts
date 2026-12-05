@@ -11,7 +11,8 @@ import { ExportService } from '../../services/export/export.service';
 import { FactService } from '../../services/fact/fact.service';
 import { UtilityService } from '../../services/utility/utility.service';
 import { RealtimeAuthMiddleware } from '../../middleware/realtime-auth.middleware';
-import { QUICK_MARK_OWNER_SQL } from '@app/permissions';
+import { CASE_OBJECTS_ACCESS_SQL, QUICK_MARK_OWNER_SQL } from '@app/permissions';
+import { ISSUE_DETAIL_SCOPE_SQL } from '../../services/session/session-access-gate';
 
 // Issue routes whose SP checks ownership, run through the real HTTP stack: RealtimeAuthMiddleware, the
 // global ValidationPipe with realtime-server's options (whitelist + forbidNonWhitelisted), the real DTOs,
@@ -104,9 +105,15 @@ describe('issue routes pass the JWT user to ownership-checking SPs', () => {
     db.executeRef.mockReset().mockResolvedValue({ success: true, data: [[{ msg: 1 }]] });
     // insertHighlights' quick mark gate: SES is a live session of CASE the caller can see (the gate's
     // refusals are covered in controllers/fact/quick-mark.insert.authz.spec.ts).
-    db.rowQuery.mockReset().mockImplementation(async (sql: string) => {
+    db.rowQuery.mockReset().mockImplementation(async (sql: string, params: any[]) => {
       if (sql.includes('"QfactLegacyConversion"')) return { success: true, data: [] };
       if (sql === QUICK_MARK_OWNER_SQL) return { success: true, data: [{ nUserid: ME }] };
+      // Task 19's change gates (refusals covered in issue.delete.access.spec.ts / issue.update.access.spec.ts): ME is an
+      // active member of every claim's / issue's case and the open author of every mark.
+      if (sql === CASE_OBJECTS_ACCESS_SQL.claim || sql === CASE_OBJECTS_ACCESS_SQL.issue) {
+        return { success: true, data: params[1].map((id: string) => ({ nRefid: id, nCaseid: CASE, bAdmin: false, bMember: params[0] === ME, bEnded: false })) };
+      }
+      if (sql === ISSUE_DETAIL_SCOPE_SQL) return { success: true, data: [{ nSesid: SES, nCaseid: CASE, nOwner: ME, bOwnerOpen: true }] };
       return { success: true, data: [{ '?column?': 1 }] };
     });
   });
