@@ -18,42 +18,65 @@ import { CASE_MEMBER_SQL, ISSUE_DETAIL_SCOPE_SQL } from '../../services/session/
 /*
  * GET issue/getissuedetails and GET issue/getIssueDetailById read one transcript mark (RIssueDetail: note, coordinates)
  * by nIDid. Before Task 18 anyone signed in read any case's mark, and getissuedetails with no id (or the nil id) handed
- * the SP a NULL that it reads as "every mark of every case". Run through the real HTTP stack: RealtimeAuthMiddleware,
- * realtime-server's global pipe and filter, the real DTOs, IssueController and IssueService; only the DB and Redis are
- * stand-ins (rowQuery answers by SQL identity, so the rule under test is the app's own SQL, not a copy).
+ * the SP a NULL that it reads as "every mark of every case". Product rule (Task 18 fix round 1): a QFACT / Quick Mark
+ * is visible to its author only (libs/permissions/src/mark-audience.ts; the other RIssueDetail reads return the
+ * caller's own marks), so: a platform admin, or the mark's author while their access to the mark's case has not ended.
+ * No team path, no session path. Run through the real HTTP stack: RealtimeAuthMiddleware, realtime-server's global
+ * pipe and filter, the real DTOs, IssueController and IssueService; only the DB and Redis are stand-ins (rowQuery
+ * answers by SQL identity). The look-up's own SQL is also pinned by text below and run read-only on the acl stack's
+ * Postgres (task-18-report.md, fix round 1).
  */
 
 const SECRET = 'issue-details-secret';
-const MEMBER = '11111111-1111-4111-8111-111111111111'; // team of CASE_A
+const AUTHOR = '11111111-1111-4111-8111-111111111111'; // team of CASE_A, author of MARK_A / MARK_A_NOCASE
 const ADMIN = '22222222-2222-4222-8222-222222222222'; // platform admin, on no team
 const STRANGER = '33333333-3333-4333-8333-333333333333'; // team of CASE_B only
-const ENDED = '44444444-4444-4444-8444-444444444444'; // team of CASE_A, access ended
-const ASSIGNED = '55555555-5555-4555-8555-555555555555'; // on no team, assigned to SES_A (RSessionDetail)
+const ENDED_AUTHOR = '44444444-4444-4444-8444-444444444444'; // team of CASE_A, access to CASE_A ended, author of MARK_E
+const ASSIGNED = '55555555-5555-4555-8555-555555555555'; // on no team, assigned to SES_A (RSessionDetail), author of nothing
+const TEAMMATE = '66666666-6666-4666-8666-666666666666'; // team of CASE_A, author of nothing
+const LONE_AUTHOR = '77777777-7777-4777-8777-777777777777'; // on no team, assigned to nothing, author of MARK_L
+const XAUTH = '88888888-8888-4888-8888-888888888888'; // team of CASE_A and CASE_B, access to CASE_B ended; author of MARK_X
+const YAUTH = '99999999-9999-4999-8999-999999999999'; // team of CASE_A and CASE_B, access to CASE_A ended; author of MARK_Y
 const CASE_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const CASE_B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
-const SES_A = 'a5a5a5a5-a5a5-4a5a-8a5a-a5a5a5a5a5a5';
+const SES_A = 'a5a5a5a5-a5a5-4a5a-8a5a-a5a5a5a5a5a5'; // a session of CASE_A
 const MARK_A = 'd1d1d1d1-0000-4000-8000-0000000000a1'; // in SES_A, nCaseid CASE_A
 const MARK_A_NOCASE = 'd1d1d1d1-0000-4000-8000-0000000000a2'; // in SES_A, nCaseid NULL (legacy row): the session's case
+const MARK_E = 'd1d1d1d1-0000-4000-8000-0000000000e1'; // in SES_A, nCaseid CASE_A, by ENDED_AUTHOR
+const MARK_L = 'd1d1d1d1-0000-4000-8000-0000000000c1'; // in SES_A, nCaseid CASE_A, by LONE_AUTHOR
+const MARK_X = 'd1d1d1d1-0000-4000-8000-0000000000b1'; // in SES_A (CASE_A) but its own nCaseid is CASE_B, by XAUTH
+const MARK_Y = 'd1d1d1d1-0000-4000-8000-0000000000b2'; // in SES_A (CASE_A) but its own nCaseid is CASE_B, by YAUTH
 const MARK_MISSING = 'd1d1d1d1-0000-4000-8000-0000000000ff';
 const NIL = '00000000-0000-0000-0000-000000000000';
 
-const BROWSERS: Record<string, { id: string; a: boolean }> = {
-  [MEMBER]: { id: 'b-member', a: false }, [ADMIN]: { id: 'b-admin', a: true }, [STRANGER]: { id: 'b-stranger', a: false },
-  [ENDED]: { id: 'b-ended', a: false }, [ASSIGNED]: { id: 'b-assigned', a: false },
-};
-const team = [{ u: MEMBER, c: CASE_A }, { u: ENDED, c: CASE_A }, { u: STRANGER, c: CASE_B }];
-const ended = new Set([`${ENDED}|${CASE_A}`]);
+const BROWSERS: Record<string, { id: string; a: boolean }> = Object.fromEntries(
+  [AUTHOR, ADMIN, STRANGER, ENDED_AUTHOR, ASSIGNED, TEAMMATE, LONE_AUTHOR, XAUTH, YAUTH].map((u, i) => [u, { id: `b-${i}`, a: u === ADMIN }]),
+);
+// The world the old membership reads saw (kept so this spec shows those reads are no longer asked for these routes).
+const team = [
+  { u: AUTHOR, c: CASE_A }, { u: ENDED_AUTHOR, c: CASE_A }, { u: TEAMMATE, c: CASE_A }, { u: STRANGER, c: CASE_B },
+  { u: XAUTH, c: CASE_A }, { u: XAUTH, c: CASE_B }, { u: YAUTH, c: CASE_A }, { u: YAUTH, c: CASE_B },
+];
+const ended = new Set([`${ENDED_AUTHOR}|${CASE_A}`, `${XAUTH}|${CASE_B}`, `${YAUTH}|${CASE_A}`]);
 const sessions: Record<string, { c: string; assigned: string[] }> = { [SES_A]: { c: CASE_A, assigned: [ASSIGNED] } };
-const marks: Record<string, { nSesid: string | null; nCaseid: string | null }> = {
-  [MARK_A]: { nSesid: SES_A, nCaseid: CASE_A },
-  [MARK_A_NOCASE]: { nSesid: SES_A, nCaseid: null },
+const marks: Record<string, { nSesid: string | null; nCaseid: string | null; owner: string }> = {
+  [MARK_A]: { nSesid: SES_A, nCaseid: CASE_A, owner: AUTHOR },
+  [MARK_A_NOCASE]: { nSesid: SES_A, nCaseid: null, owner: AUTHOR },
+  [MARK_E]: { nSesid: SES_A, nCaseid: CASE_A, owner: ENDED_AUTHOR },
+  [MARK_L]: { nSesid: SES_A, nCaseid: CASE_A, owner: LONE_AUTHOR },
+  [MARK_X]: { nSesid: SES_A, nCaseid: CASE_B, owner: XAUTH },
+  [MARK_Y]: { nSesid: SES_A, nCaseid: CASE_B, owner: YAUTH },
 };
-const active = (u: string, c: string) => !ended.has(`${u}|${c}`);
+const active = (u: string, c: string | null) => !ended.has(`${u}|${c}`);
 
 const rowQuery = jest.fn(async (sql: string, p: any[]): Promise<any> => {
   if (sql === ISSUE_DETAIL_SCOPE_SQL) {
+    // What the look-up returns for one mark: its session, its case (the row's own, else its session's), its author,
+    // and the SQL's own ended test on (author, that case).
     const m = marks[p[0]];
-    return { success: true, data: m ? [{ nSesid: m.nSesid, nCaseid: m.nCaseid ?? (m.nSesid ? sessions[m.nSesid]?.c : null) }] : [] };
+    if (!m) return { success: true, data: [] };
+    const nCaseid = m.nCaseid ?? (m.nSesid ? sessions[m.nSesid]?.c : null) ?? null;
+    return { success: true, data: [{ nSesid: m.nSesid, nCaseid, nOwner: m.owner, bOwnerOpen: active(m.owner, nCaseid) }] };
   }
   if (sql === CASE_MEMBER_SQL) {
     const [c, u] = p;
@@ -101,7 +124,7 @@ const ROUTES = [
   { name: 'GET issue/getissuedetailbyid (legacy spelling)', path: '/issue/getissuedetailbyid', sp: 'realtime_get_issuedetail_by_id' },
 ];
 
-describe('one mark by id: only a reader of the mark gets it', () => {
+describe('one mark by id: only its author (or a platform admin) gets it', () => {
   let app: INestApplication;
   const http = () => request(app.getHttpServer());
 
@@ -124,59 +147,96 @@ describe('one mark by id: only a reader of the mark gets it', () => {
     rowQuery.mockImplementation(rowQueryImpl);
   });
 
+  it('the look-up returns the author and the mark\'s own case first, and runs the ended test on (author, that case)', () => {
+    expect(ISSUE_DETAIL_SCOPE_SQL).toContain('d."nUserid"::text AS "nOwner"');
+    expect(ISSUE_DETAIL_SCOPE_SQL).toContain('COALESCE(d."nCaseid", r."nCaseid")::text AS "nCaseid"');
+    expect(ISSUE_DETAIL_SCOPE_SQL).toContain('NOT public.et_case_access_ended(d."nUserid", COALESCE(d."nCaseid", r."nCaseid")) AS "bOwnerOpen"');
+    expect(ISSUE_DETAIL_SCOPE_SQL).toContain('WHERE d."nIDid" = $1');
+  });
+
   describe.each(ROUTES)('$name', (route) => {
     const get = (q: string, u?: string) => (u ? http().get(`${route.path}${q}`).set(bearer(u)) : http().get(`${route.path}${q}`));
+    const refusedMessage = (res: request.Response) => JSON.parse(res.body.detailedError).message;
 
-    it('refuses a non-member (403) and never runs the SP', async () => {
+    it('serves the mark\'s author (also a legacy row with no case of its own) with the same SP arguments as before', async () => {
       for (const id of [MARK_A, MARK_A_NOCASE]) {
-        const res = await get(`?nIDid=${id}`, STRANGER);
-        expect({ id, status: res.status }).toEqual({ id, status: 403 });
-        expect(JSON.parse(res.body.detailedError).message).toBe('You are not permitted to read this mark');
-      }
-      expect(executeRef).not.toHaveBeenCalled();
-    });
-
-    it('refuses an unknown mark the same way (no existence oracle)', async () => {
-      const res = await get(`?nIDid=${MARK_MISSING}`, MEMBER);
-      expect(res.status).toBe(403);
-      expect(executeRef).not.toHaveBeenCalled();
-    });
-
-    it('serves a team member of the mark\'s case (also a legacy row with no case of its own) with the same SP arguments as before', async () => {
-      for (const id of [MARK_A, MARK_A_NOCASE]) {
-        const res = await get(`?nIDid=${id}`, MEMBER);
+        const res = await get(`?nIDid=${id}`, AUTHOR);
         expect({ id, status: res.status }).toEqual({ id, status: 200 });
         expect(res.body).toEqual([ROW]);
       }
       expect(executeRef.mock.calls).toEqual([[route.sp, { nIDid: MARK_A }], [route.sp, { nIDid: MARK_A_NOCASE }]]);
     });
 
-    it('serves a user assigned to the mark\'s session who is on no team (the session rule this app already applies)', async () => {
-      expect((await get(`?nIDid=${MARK_A}`, ASSIGNED)).status).toBe(200);
-      expect(executeRef).toHaveBeenCalledWith(route.sp, { nIDid: MARK_A });
+    it('matches the author whatever the letter case of the id the look-up returns', async () => {
+      rowQuery.mockImplementation(async (sql: string, p: any[]) => (sql === ISSUE_DETAIL_SCOPE_SQL
+        ? { success: true, data: [{ nSesid: SES_A, nCaseid: CASE_A, nOwner: AUTHOR.toUpperCase(), bOwnerOpen: true }] }
+        : rowQueryImpl(sql, p)));
+      expect((await get(`?nIDid=${MARK_A}`, AUTHOR)).status).toBe(200);
+      expect((await get(`?nIDid=${MARK_A}`, TEAMMATE)).status).toBe(403);
     });
 
-    it('refuses an ended member (403) and never runs the SP', async () => {
-      const res = await get(`?nIDid=${MARK_A}`, ENDED);
+    it('refuses a teammate on the mark\'s case who is not its author (403), and never runs the SP', async () => {
+      for (const id of [MARK_A, MARK_A_NOCASE]) {
+        const res = await get(`?nIDid=${id}`, TEAMMATE);
+        expect({ id, status: res.status }).toEqual({ id, status: 403 });
+        expect(refusedMessage(res)).toBe('You are not permitted to read this mark');
+      }
+      expect(executeRef).not.toHaveBeenCalled();
+    });
+
+    it('refuses a user assigned to the mark\'s session who is not its author (403)', async () => {
+      const res = await get(`?nIDid=${MARK_A}`, ASSIGNED);
       expect(res.status).toBe(403);
       expect(executeRef).not.toHaveBeenCalled();
-      // Both membership reads carry the access limit's ended test; neither is asked to skip it.
-      expect(CASE_MEMBER_SQL).toContain('NOT public.et_case_access_ended($2, $1)');
-      expect(SESSION_ACCESS_SQL).toContain('NOT public.et_case_access_ended($2, r."nCaseid")');
-      expect(rowQuery).toHaveBeenCalledWith(CASE_MEMBER_SQL, [CASE_A, ENDED]);
     });
 
-    it('refuses a session-assigned user whose access to the case has ended', async () => {
-      ended.add(`${ASSIGNED}|${CASE_A}`);
-      try {
-        expect((await get(`?nIDid=${MARK_A}`, ASSIGNED)).status).toBe(403);
-        expect(executeRef).not.toHaveBeenCalled();
-      } finally {
-        ended.delete(`${ASSIGNED}|${CASE_A}`);
+    it('refuses a non-member (403) and an unknown mark the same way (no existence oracle)', async () => {
+      for (const [id, u] of [[MARK_A, STRANGER], [MARK_MISSING, AUTHOR]]) {
+        const res = await get(`?nIDid=${id}`, u);
+        expect({ id, u, status: res.status }).toEqual({ id, u, status: 403 });
+        expect(refusedMessage(res)).toBe('You are not permitted to read this mark');
       }
+      expect(executeRef).not.toHaveBeenCalled();
     });
 
-    it('serves a platform admin any mark without a membership read', async () => {
+    it('refuses the author once their access to the mark\'s case has ended (403)', async () => {
+      const res = await get(`?nIDid=${MARK_E}`, ENDED_AUTHOR);
+      expect(res.status).toBe(403);
+      expect(executeRef).not.toHaveBeenCalled();
+    });
+
+    it('judges a mark whose own case differs from its session\'s case on the mark\'s own case', async () => {
+      // XAUTH: ended on CASE_B (the mark's own case), still open on CASE_A (the session's case) -> refused.
+      expect((await get(`?nIDid=${MARK_X}`, XAUTH)).status).toBe(403);
+      expect(executeRef).not.toHaveBeenCalled();
+      // YAUTH: ended on CASE_A (the session's case) only -> served.
+      expect((await get(`?nIDid=${MARK_Y}`, YAUTH)).status).toBe(200);
+      expect(executeRef).toHaveBeenCalledWith(route.sp, { nIDid: MARK_Y });
+    });
+
+    it('serves an author on no team and assigned to nothing: the rule is authorship plus the ended test only', async () => {
+      expect((await get(`?nIDid=${MARK_L}`, LONE_AUTHOR)).status).toBe(200);
+      expect(executeRef).toHaveBeenCalledWith(route.sp, { nIDid: MARK_L });
+    });
+
+    it('asks only the mark look-up: no team read and no session read for these routes', async () => {
+      for (const u of [AUTHOR, TEAMMATE, ASSIGNED, STRANGER]) await get(`?nIDid=${MARK_A}`, u);
+      expect(rowQuery).toHaveBeenCalled();
+      expect(rowQuery.mock.calls.every(([sql, params]) => sql === ISSUE_DETAIL_SCOPE_SQL && (params as unknown[]).length === 1 && (params as unknown[])[0] === MARK_A)).toBe(true);
+    });
+
+    it('refuses (fails closed) when the look-up does not say the author\'s access is open', async () => {
+      for (const bOwnerOpen of [null, undefined, 'true', 1]) {
+        rowQuery.mockImplementation(async (sql: string, p: any[]) => (sql === ISSUE_DETAIL_SCOPE_SQL
+          ? { success: true, data: [{ nSesid: SES_A, nCaseid: CASE_A, nOwner: AUTHOR, bOwnerOpen }] }
+          : rowQueryImpl(sql, p)));
+        const res = await get(`?nIDid=${MARK_A}`, AUTHOR);
+        expect({ bOwnerOpen, status: res.status }).toEqual({ bOwnerOpen, status: 403 });
+      }
+      expect(executeRef).not.toHaveBeenCalled();
+    });
+
+    it('serves a platform admin any mark without a look-up', async () => {
       const res = await get(`?nIDid=${MARK_A}`, ADMIN);
       expect(res.status).toBe(200);
       expect(rowQuery).not.toHaveBeenCalled();
@@ -184,7 +244,7 @@ describe('one mark by id: only a reader of the mark gets it', () => {
     });
 
     it('answers 400 for a missing, empty, nil or malformed id, to everyone (the SP reads NULL and the nil id as "every mark")', async () => {
-      for (const u of [MEMBER, ADMIN]) {
+      for (const u of [AUTHOR, ADMIN]) {
         for (const q of ['', '?nIDid=', `?nIDid=${NIL}`, '?nIDid=0', '?nIDid=null', '?nIDid=undefined', '?nIDid=not-a-uuid', '?nIDid=1%27%20OR%201=1']) {
           const res = await get(q, u);
           expect({ u, q, status: res.status }).toEqual({ u, q, status: 400 });
@@ -194,38 +254,23 @@ describe('one mark by id: only a reader of the mark gets it', () => {
       expect(rowQuery).not.toHaveBeenCalled();
     });
 
-    it('answers 500 without the dependency text and never runs the SP when the mark lookup fails', async () => {
+    it('answers 500 without the dependency text and never runs the SP when the mark look-up fails', async () => {
       rowQuery.mockImplementation(async (sql: string, p: any[]) => (sql === ISSUE_DETAIL_SCOPE_SQL
         ? { success: false, error: 'column "nSessionid" does not exist' }
         : rowQueryImpl(sql, p)));
-      const res = await get(`?nIDid=${MARK_A}`, MEMBER);
+      const res = await get(`?nIDid=${MARK_A}`, AUTHOR);
       expect(res.status).toBe(500);
-      expect(JSON.parse(res.body.detailedError).message).toBe('Could not check access to this mark');
+      expect(refusedMessage(res)).toBe('Could not check access to this mark');
       expect(JSON.stringify(res.body)).not.toMatch(/nSessionid|column|does not exist/);
       expect(executeRef).not.toHaveBeenCalled();
     });
 
-    it('refuses (fails closed) and never runs the SP when the membership lookups fail', async () => {
-      rowQuery.mockImplementation(async (sql: string, p: any[]) => (sql === ISSUE_DETAIL_SCOPE_SQL
-        ? rowQueryImpl(sql, p)
-        : { success: false, error: 'connection reset' }));
-      const res = await get(`?nIDid=${MARK_A}`, MEMBER);
-      expect(res.status).toBe(403);
-      expect(JSON.stringify(res.body)).not.toContain('connection reset');
+    it('decides on the token user, never a user id in the query (which the DTO refuses anyway)', async () => {
+      expect((await get(`?nIDid=${MARK_A}&nUserid=${AUTHOR}`, STRANGER)).status).toBe(400);
+      expect((await get(`?nIDid=${MARK_A}&nMasterid=${AUTHOR}`, STRANGER)).status).toBe(400);
       expect(executeRef).not.toHaveBeenCalled();
-    });
-
-    it('checks the token user, never a user id in the query (which the DTO refuses anyway)', async () => {
-      const spoof = await get(`?nIDid=${MARK_A}&nUserid=${MEMBER}`, STRANGER);
-      expect(spoof.status).toBe(400);
-      const spoofMaster = await get(`?nIDid=${MARK_A}&nMasterid=${MEMBER}`, STRANGER);
-      expect(spoofMaster.status).toBe(400);
-      expect(executeRef).not.toHaveBeenCalled();
-
       expect((await get(`?nIDid=${MARK_A}`, STRANGER)).status).toBe(403);
-      expect(rowQuery).toHaveBeenCalledWith(CASE_MEMBER_SQL, [CASE_A, STRANGER]);
-      expect(rowQuery).toHaveBeenCalledWith(SESSION_ACCESS_SQL, [SES_A, STRANGER]);
-      expect(rowQuery.mock.calls.every(([, params]) => !(params as unknown[]).includes(MEMBER))).toBe(true);
+      expect((await get(`?nIDid=${MARK_A}`, AUTHOR)).status).toBe(200);
     });
 
     it('refuses a request with no token (401/403 from the auth middleware)', async () => {

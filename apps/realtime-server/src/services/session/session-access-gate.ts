@@ -214,10 +214,13 @@ export async function callerCanListCaseSessions(db: RowQueryDb, user: RealtimeUs
 }
 
 /**
- * One transcript mark's place ($1 = RIssueDetail.nIDid): its session, and its case (the row's own nCaseid, else its
- * session's: legacy rows carry none of their own). No row when there is no such mark.
+ * One transcript mark ($1 = RIssueDetail.nIDid): its session, its case (the row's own nCaseid, else its session's:
+ * legacy rows carry none of their own), its author ("nOwner") and whether the author's access to that case is still
+ * open ("bOwnerOpen", the access limit's ended test on (author, that case)). No row when there is no such mark.
  */
-export const ISSUE_DETAIL_SCOPE_SQL = `SELECT d."nSessionid"::text AS "nSesid", COALESCE(d."nCaseid", r."nCaseid")::text AS "nCaseid"
+export const ISSUE_DETAIL_SCOPE_SQL = `SELECT d."nSessionid"::text AS "nSesid", COALESCE(d."nCaseid", r."nCaseid")::text AS "nCaseid",
+       d."nUserid"::text AS "nOwner",
+       NOT public.et_case_access_ended(d."nUserid", COALESCE(d."nCaseid", r."nCaseid")) AS "bOwnerOpen"
   FROM "RIssueDetail" d LEFT JOIN "RSessionMaster" r ON r."nSesid" = d."nSessionid"
  WHERE d."nIDid" = $1 LIMIT 1`;
 
@@ -227,16 +230,17 @@ const MARK_REFUSED = 'You are not permitted to read this mark';
 /**
  * Read gate for one transcript mark by id (issue/getissuedetails, issue/getIssueDetailById). 400 unless nIDid is a
  * UUID other than the nil one: et_realtime_get_issue_details reads a NULL or nil id as "every mark of every case".
- * Then a global admin, or a reader of the mark under this app's own membership rules: on its case's team
- * (callerIsOnCase, CASE_MEMBER_SQL) or able to see its session (callerCanSeeSession, SESSION_ACCESS_SQL, which also
- * admits users assigned to the session). Both carry the access limit's ended test. 403 otherwise, an unknown mark
- * included; 500 when the mark itself cannot be looked up. The membership reads fail closed (403), as everywhere here.
+ * Then a global admin, or the mark's author while their access to the mark's case has not ended (ISSUE_DETAIL_SCOPE_SQL
+ * answers both): QFACTs and Quick Marks are visible to their author only (libs/permissions/src/mark-audience.ts; the
+ * other RIssueDetail reads return the caller's own marks), so there is no team or session path here. 403 otherwise, an
+ * unknown mark included, and whenever the look-up does not answer bOwnerOpen === true (fails closed); 500 when the
+ * mark itself cannot be looked up. Used by these two routes only.
  */
 export async function assertCallerCanReadIssueDetail(db: RowQueryDb, user: RealtimeUser | undefined, nIDid: unknown): Promise<void> {
   if (!isUuid(nIDid) || nIDid === NIL_UUID) throw new BadRequestException('A mark id is required');
   if (!user?.userId || !isUuid(user.userId)) throw new ForbiddenException(MARK_REFUSED);
   if (user.isAdmin === true) return;
-  let scope: { nSesid?: unknown; nCaseid?: unknown } | undefined;
+  let scope: { nSesid?: unknown; nCaseid?: unknown; nOwner?: unknown; bOwnerOpen?: unknown } | undefined;
   try {
     const res: any = await db.rowQuery(ISSUE_DETAIL_SCOPE_SQL, [nIDid]);
     if (!res?.success || !Array.isArray(res.data)) throw new Error(String(res?.error?.message ?? res?.error ?? 'no result'));
@@ -245,9 +249,8 @@ export async function assertCallerCanReadIssueDetail(db: RowQueryDb, user: Realt
     logger.error(`mark access lookup failed: ${(error as Error)?.message ?? error}`);
     throw new InternalServerErrorException('Could not check access to this mark');
   }
-  if (!scope) throw new ForbiddenException(MARK_REFUSED);
-  if (await callerIsOnCase(db, user, scope.nCaseid)) return;
-  if (isUuid(scope.nSesid) && await callerCanSeeSession(db, user, scope.nSesid)) return;
+  const isAuthor = typeof scope?.nOwner === 'string' && scope.nOwner.toLowerCase() === user.userId.toLowerCase();
+  if (isAuthor && scope?.bOwnerOpen === true) return;
   throw new ForbiddenException(MARK_REFUSED);
 }
 

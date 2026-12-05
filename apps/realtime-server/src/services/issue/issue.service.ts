@@ -276,7 +276,7 @@ export class IssueService {
     }
   }
 
-  /** One mark by id, for its readers only (assertCallerCanReadIssueDetail): never the SP's "every mark" answer to no id. */
+  /** One mark by id, for its author or a platform admin only (assertCallerCanReadIssueDetail): never the SP's "every mark" answer to no id. */
   async getIssueDetails(param: GetIssueDetailsParam, user: RealtimeUser | undefined): Promise<any> {
     await assertCallerCanReadIssueDetail(this.db, user, param?.nIDid);
     const res = await this.db.executeRef('realtime_get_issue_details', param);
@@ -375,7 +375,7 @@ export class IssueService {
     }
   }
 
-  /** One mark by id, for its readers only (assertCallerCanReadIssueDetail). */
+  /** One mark by id, for its author or a platform admin only (assertCallerCanReadIssueDetail). */
   async getIssueDetailById(body: isseDetailByIdBody, user: RealtimeUser | undefined): Promise<any> {
     await assertCallerCanReadIssueDetail(this.db, user, body?.nIDid);
     const res = await this.db.executeRef(
