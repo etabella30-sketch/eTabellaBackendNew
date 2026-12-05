@@ -9,6 +9,7 @@ import { Agent } from 'https';
 import { NodeHttpHandler } from '@aws-sdk/node-http-handler';
 import { ConfigService } from '@nestjs/config';
 import * as path from 'path';
+import { resolveInside } from '@app/global/utility/filesystem/safe-path';
 
 @Injectable()
 export class CaseactivityService {
@@ -227,13 +228,15 @@ export class CaseactivityService {
 
     downloadFile(query: dwdpathReq, res: any) {
         console.log('Download batch file req', query)
-        const fileuri: string = query.cPath;
-        const filePath = path.join(this.filepath, fileuri);
-        res.download(filePath, fileuri, (err) => {
+        const filePath = resolveInside(this.filepath, query.cPath);
+        if (!filePath) {
+            console.error(`caseactivity/download: refused a path outside ASSETS (user ${query.nMasterid})`);
+            return res.status(400).json({ message: 'Invalid file path' });
+        }
+        res.download(filePath, path.basename(filePath), (err) => {
             if (err) {
-                res.status(500).send({
-                    message: 'Could not download the file. ' + err,
-                });
+                console.error('caseactivity/download failed:', err);
+                if (!res.headersSent) res.status(500).send({ message: 'Could not download the file.' });
             }
         });
     }
