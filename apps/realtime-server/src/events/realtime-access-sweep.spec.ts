@@ -234,6 +234,64 @@ describe('RealtimeAccessSweep (Task 24: re-check of joined session rooms against
     expect(s.emit).toHaveBeenCalledTimes(1);
   });
 
+  // Task 24 fix round 1 (M1): restored from the pre-Task-24 spec, rewritten for the join-rule pass.
+  it('a leave that throws for one spelling does not stop the others', async () => {
+    const MIXED = 'AaAaAaAa-aAaA-4AaA-8aAa-AaAaAaAaAaAa';
+    const spellings = [`S${SES_A}`, `S${SES_A.toUpperCase()}`, `S${MIXED}`];
+    const { sweep, warn } = make(db({ allowed: { [ME]: [] } }));
+    const s = sock({ rooms: spellings, data: withCache(ME, SES_A) });
+    s.leave.mockImplementation((r: string) => {
+      if (r === spellings[1]) throw new Error('gone');
+      s.rooms.delete(r);
+    });
+    expect(await sweep.sweepOnce([s])).toBe(1);
+    expect(s.leave).toHaveBeenCalledTimes(3);
+    expect(s.rooms.has(spellings[0])).toBe(false);
+    expect(s.rooms.has(spellings[2])).toBe(false);
+    expect(s.rooms.has(spellings[1])).toBe(true); // still held: the next pass tries it again
+    expect(s.data[RT_SESSIONS_CACHE_KEY].has(SES_A)).toBe(false);
+    expect(s.emit).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('a database that is down: ONE warn line for the pass, a socket whose two batches both fail counted once', async () => {
+    const rowQuery = jest.fn().mockRejectedValue(new Error('db down'));
+    const { sweep, warn } = make(rowQuery);
+    const many = Array.from({ length: 201 }, (_, i) => `S00000000-0000-4000-8000-${String(i).padStart(12, '0')}`);
+    const list = [
+      sock({ rooms: many }), // two batches, both fail
+      sock({ rooms: [`S${SES_A}`] }),
+      sock({ rooms: [`S${SES_B}`], user: OTHER }),
+    ];
+    expect(await sweep.sweepOnce(list)).toBe(0);
+    expect(rowQuery).toHaveBeenCalledTimes(4);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).toMatch(/\b3 socket/);
+    expect(warn.mock.calls[0][0]).not.toContain(SES_A);
+    list.forEach(s => expect(s.leave).not.toHaveBeenCalled());
+  });
+
+  it('a throw, success false and odd data are counted together; a good socket still evicts; the next clean pass warns nothing', async () => {
+    const good = db({ allowed: { [OTHER]: [] } });
+    const rowQuery = jest.fn()
+      .mockRejectedValueOnce(new Error('db down'))
+      .mockResolvedValueOnce({ success: false })
+      .mockResolvedValueOnce({ success: true, data: null })
+      .mockImplementation(good);
+    const { sweep, warn } = make(rowQuery);
+    const bad = [sock({ rooms: [`S${SES_A}`] }), sock({ rooms: [`S${SES_A}`] }), sock({ rooms: [`S${SES_A}`] })];
+    const ok = sock({ rooms: [`S${SES_B}`], user: OTHER });
+    expect(await sweep.sweepOnce([...bad, ok])).toBe(1);
+    expect(ok.leave).toHaveBeenCalledWith(`S${SES_B}`);
+    bad.forEach(s => expect(s.leave).not.toHaveBeenCalled());
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).toMatch(/\b3 socket/);
+
+    rowQuery.mockImplementation(db({ allowed: { [ME]: [SES_A] } }));
+    expect(await sweep.sweepOnce(bad)).toBe(0);
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
   it('asks in batches of 200 and evicts from the second batch', async () => {
     const ids = Array.from({ length: 201 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`);
     const last = ids[200];
