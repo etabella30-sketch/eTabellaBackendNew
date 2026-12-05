@@ -87,8 +87,18 @@ const EMAIL_CHECKS: Record<string, [string, string]> = {
   'GET /email/getattechment': [EMAIL_CONTROLLER, 'assertCaseAccessLimit(this.gate'],
   'GET /email/getemailparse': [EMAIL_CONTROLLER, 'assertCaseAccessLimit(this.gate'],
 };
+// coreapi's /upload routes (SEC-U1): UploadController.allow() works the case out from the ids and runs the limit itself.
+const UPLOAD_CONTROLLER = 'apps/coreapi/src/controllers/upload/upload.controller.ts';
+const UPLOAD_ROUTE_CHECKS: Record<string, [string, string]> = Object.fromEntries([
+  'GET /upload/bundle', 'GET /upload/casedetail', 'GET /upload/ocrdata', 'GET /upload/sectiondetail', 'GET /upload/uploaddetail',
+  'GET /upload/uploadfilter', 'GET /upload/uploadsummary', 'POST /upload/checkduplicacy', 'POST /upload/clear-completed',
+  'POST /upload/replacefile', 'POST /upload/uploadlog',
+].map((route) => [route, [UPLOAD_CONTROLLER, 'assertCaseAccessLimit(this.gate'] as [string, string]]));
 const EXPLICIT_CHECKS: Record<string, Record<string, [string, string]>> = {
   upload: {
+    // set-upload-status / upload-job name upload jobs only: assertUploadJobsAccess finds their cases and runs the limit.
+    'POST /upload/set-upload-status': [CHUNKS_SERVICE, 'assertUploadJobsAccess(this.db, this.gate'],
+    'POST /upload/upload-job': [CHUNKS_SERVICE, 'assertUploadJobsAccess(this.db, this.gate'],
     'GET /upload/status': [CHUNKS_SERVICE, 'assertUploadWithinLimit(this.gate'],
     'POST /upload/complete-upload': [CHUNKS_SERVICE, 'assertUploadWithinLimit(this.gate'],
     'GET /realtime-upload/status': [CHUNKS_SERVICE, 'assertUploadWithinLimit(this.gate'],
@@ -99,6 +109,7 @@ const EXPLICIT_CHECKS: Record<string, Record<string, [string, string]>> = {
   coreapi: {
     'GET /caseactivity/download': [CASEACTIVITY_SERVICE, 'assertCaseAccessLimit(this.gate'],
     ...EMAIL_CHECKS,
+    ...UPLOAD_ROUTE_CHECKS,
   },
   download: { ...EMAIL_CHECKS },
   export: { ...EMAIL_CHECKS },

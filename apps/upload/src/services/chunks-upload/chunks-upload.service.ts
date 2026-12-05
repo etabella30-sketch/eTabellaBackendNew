@@ -14,7 +14,7 @@ import { DbService } from '@app/global/db/pg/db.service';
 import { QueueManageService } from '../queue-manage/queue-manage.service';
 import { isChunkNumber, isOptionalIdSegment, isSafeChunkIdentifier, isSafeIdSegment, isUploadFileType, isUploadName, resolveUploadDocPath } from '../../utility/upload-paths';
 import { CaseAccessGateService } from '@app/global/case-access';
-import { UploadCaller, assertUploadCaseAccess, assertUploadWithinLimit } from '../../auth/upload-access';
+import { UploadCaller, assertUploadCaseAccess, assertUploadJobsAccess, assertUploadWithinLimit } from '../../auth/upload-access';
 
 /**
  * Who opened an upload with /status, and the document path it merges into: Redis
@@ -445,7 +445,9 @@ export class ChunksUploadService {
         console.log('All jobs cleared.');
     }
 
-    async setUploadStatus(body: uploadStatusSet) {
+    async setUploadStatus(body: uploadStatusSet, caller: UploadCaller) {
+        // The upload job must be of a case the caller may use (SEC-U1), before Redis is touched.
+        await assertUploadJobsAccess(this.db, this.gate, caller?.userId, [body?.nUPid]);
         try {
             if (body.nTotal && body.nUPid) {
                 this.redisDbService.setValue(`file:status:${body.nUPid}`, JSON.stringify(body), 24 * 3600);
@@ -458,7 +460,9 @@ export class ChunksUploadService {
         return { msg:1 } // res ? 1 : -1
     }
 
-    async uploadJob(body: UploadJob) {
+    async uploadJob(body: UploadJob, caller: UploadCaller) {
+        // Every upload job named must be of a case the caller may use (SEC-U1), before Redis is touched.
+        await assertUploadJobsAccess(this.db, this.gate, caller?.userId, Array.isArray(body?.jUPids) ? body.jUPids.map((e) => e?.nUPid) : []);
 
         try {
             const list = body.jUPids;
