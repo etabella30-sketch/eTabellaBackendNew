@@ -4,6 +4,8 @@ import { CRBuilderReq, CRBuilderRes, CaseContactBuilderReq, CheckMentionExistsRe
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { LogInterceptor } from '@app/global/interceptor/log.interceptor';
 import { ApiId } from '@app/global/decorator/apiid';
+import { DbService } from '@app/global/db/pg/db.service';
+import { assertCanChangeCaseObject, CaseAccessGateService } from '@app/global/case-access';
 
 @ApiBearerAuth('JWT')
 @ApiTags('contact')
@@ -11,7 +13,9 @@ import { ApiId } from '@app/global/decorator/apiid';
 export class ContactController {
 
 
-    constructor(private readonly contactService: ContactService) {
+    constructor(private readonly contactService: ContactService,
+        private readonly db: DbService,
+        private readonly gate: CaseAccessGateService) {
     }
 
     @Get('getcontactlist')
@@ -42,6 +46,10 @@ export class ContactController {
 
     @Post('contactdelete')
     async contactDelete(@Body() body: ContactDeleteReq): Promise<ContactBuilderRes> {
+        // et_contactbuilder deletes (or, permission 'E', overwrites) by nContactid alone: the token user (nMasterid,
+        // stamped by JwtMiddleware) must be able to change the contact's case first. Task 19.
+        await assertCanChangeCaseObject(this.gate, this.db, 'contact', body?.nMasterid, body?.nContactid,
+            { required: 'A contact id is required', refused: 'You are not permitted to delete this contact' });
         return await this.contactService.contactDelete(body);
     }
 
