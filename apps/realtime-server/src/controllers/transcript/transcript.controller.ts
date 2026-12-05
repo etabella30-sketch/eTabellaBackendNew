@@ -12,6 +12,7 @@ import { DbService } from '@app/global/db/pg/db.service';
 import { assertCallerCanSeeSessions, callerCanListCaseSessions } from '../../services/session/session-access-gate';
 import type { RealtimeRequest } from '../../middleware/realtime-auth.middleware';
 import { callerCanReadTranscriptFile, callerCanSeeTranscript, callerIsTranscriptAdmin, visibleTranscriptRows } from '../../services/transcript/transcript-access';
+import { isSafeBasename } from '../../services/utility/safe-path';
 
 /*
  * transcript/* reads: a produced transcript is readable by the token user when they can see the
@@ -215,7 +216,15 @@ export class TranscriptController {
     }
 
     @Get('download')
-    async downloadFile(@Query() query: DwdpathReq, @Res() res: Response) {
+    async downloadFile(@Query() query: DwdpathReq, @Res() res: Response, @Req() req: Request) {
+        // Streams REALTIME_PATH/exports/<cPath>. Its callers are the admin transcript screens, fetching the .docx the
+        // admin-only html-file-to-doc-stream writes there under a timestamp name that ties it to no case or session:
+        // global admins only, like the other transcript-production reads (get_field_data, case_combo). A plain file
+        // name only: no folder, no traversal, nothing encoded.
+        if (!isSafeBasename(query?.cPath)) return res.status(400).send({ message: 'Invalid file path' });
+        if (!callerIsTranscriptAdmin((req as RealtimeRequest).user)) {
+            throw new ForbiddenException('You are not permitted to download this file');
+        }
         console.log('cPath:', query.cPath);
         return await this.exportS.downloadFile(query.cPath, res);
     }
