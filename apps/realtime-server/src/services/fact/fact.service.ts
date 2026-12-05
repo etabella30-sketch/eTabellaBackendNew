@@ -13,7 +13,7 @@ import { assertCanEditFact, assertCanViewFact, callerCanViewFact } from '../fact
 import { assertCanCreateFact } from './fact-create-gate';
 import { assertCanAddQuickMark, assertCanDeleteQuickMark } from '../session/quick-mark-gate';
 import { isDomainError } from '@app/api-kernel';
-import { assertCaseModeWrite, assertQfactShareWrite, assertSameTeamRecipients, FACT_NOT_VIEWABLE, QUICK_MARK_DELETE_REFUSED, QUICK_MARK_OWNER_SESSION_ASSIGNED_SQL } from '@app/permissions';
+import { assertCaseModeWrite, assertQfactShareWrite, assertSameTeamRecipients, FACT_NOT_VIEWABLE, isObjectId, QUICK_MARK_DELETE_REFUSED, QUICK_MARK_OWNER_SESSION_ASSIGNED_SQL, QUICK_MARKS_EXISTING_SQL } from '@app/permissions';
 import { PgRowQuery } from '@app/platform-cloud';
 import { normalizeShareRecipients, shareListJson, shareRecipientIds } from '@app/rt-features/factsheet';
 import { factShareChanges, factShareWriteNotifications, priorFactShares, PriorShare } from '@app/permissions/share-notifications';
@@ -672,15 +672,37 @@ export class FactService {
    * or the mark's owner assigned to a session of that case (QUICK_MARK_OWNER_SESSION_ASSIGNED_SQL); a mark with no case
    * is refused for a non-admin. Then the access limit of those cases (403 case_access_ended / 503 pass). A refusal is
    * the owner rule's own 403 words; a failed look-up a 500 with fixed text.
+   * Fix round 1 (review I-1, controller ruling 2026-12-06): ids with no RHighlights row (QUICK_MARKS_EXISTING_SQL) are
+   * left out of the check, as the owner rule leaves them (a missing row has nothing to protect), so a retry from a
+   * second device or a stale tab is the quiet success it was; the SP deletes nothing for them. An EXISTING mark with no
+   * case is still refused for a non-admin. A failed existence look-up is the same 500, and nothing is deleted.
    */
   async assertCanDeleteQuickMarksAsTeam(userId: unknown, nHids: readonly unknown[]): Promise<void> {
+    if (!isObjectId(userId) || !nHids.length || !nHids.every((id) => isObjectId(id))) throw new ForbiddenException(QUICK_MARK_DELETE_REFUSED);
+    const existing = await this.existingQuickMarks(nHids as readonly string[]);
+    if (!existing.length) return;
     try {
-      await assertCanChangeCaseObjectsAsTeam(this.gate, this.db, 'quickMark', userId, nHids, QUICK_MARK_OWNER_SESSION_ASSIGNED_SQL, QUICK_MARK_DELETE_REFUSED);
+      await assertCanChangeCaseObjectsAsTeam(this.gate, this.db, 'quickMark', userId, existing, QUICK_MARK_OWNER_SESSION_ASSIGNED_SQL, QUICK_MARK_DELETE_REFUSED);
     } catch (error) {
       if (isCaseObjectRefusal(error, QUICK_MARK_DELETE_REFUSED)) throw new ForbiddenException(QUICK_MARK_DELETE_REFUSED);
       if (error instanceof InternalServerErrorException) throw new InternalServerErrorException(CASE_OBJECT_CHECK_FAILED);
       throw error;
     }
+  }
+
+  /** The ids among `nHids` (uuids) whose quick mark still exists, as asked; a failed look-up is a 500 (error logged only). */
+  private async existingQuickMarks(nHids: readonly string[]): Promise<string[]> {
+    let rows: Array<{ nHid?: unknown }>;
+    try {
+      const res: any = await this.db.rowQuery(QUICK_MARKS_EXISTING_SQL, [[...new Set(nHids.map((id) => id.toLowerCase()))]]);
+      if (!res?.success || !Array.isArray(res.data)) throw new Error(String(res?.error?.message ?? res?.error ?? 'no result'));
+      rows = res.data;
+    } catch (error) {
+      console.error('quick-mark existence look-up failed:', (error as Error)?.message ?? error);
+      throw new InternalServerErrorException(CASE_OBJECT_CHECK_FAILED);
+    }
+    const found = new Set(rows.map((row) => (typeof row?.nHid === 'string' ? row.nHid.toLowerCase() : '')));
+    return nHids.filter((id) => found.has(id.toLowerCase()));
   }
 
   async deleteHighlights(

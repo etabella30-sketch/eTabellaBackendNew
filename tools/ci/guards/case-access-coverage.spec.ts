@@ -107,7 +107,8 @@ const REALTIME_FACT_TEAM_LIST: [string, ...string[]] = [
 const REALTIME_CASE_TEAM_FACTSHEET = 'apps/realtime-server/src/services/factsheet/case-team-factsheet.service.ts';
 const REALTIME_FACTSHEET_TEAM = 'await assertCanReadFactAsTeam(this.gate, this.db(), caller?.userId, query?.nFSid, FACT_NOT_VIEWABLE);';
 const DOCLINK_DELETE_TEAM = "await assertCanChangeCaseObjectsAsTeam(this.gate, this.db(), 'docLink', caller?.userId, [body?.nDocid], DOCLINK_OWNER_SESSION_ASSIGNED_SQL, DOCLINK_DELETE_REFUSED);";
-const QUICK_MARK_DELETE_TEAM = "await assertCanChangeCaseObjectsAsTeam(this.gate, this.db, 'quickMark', userId, nHids, QUICK_MARK_OWNER_SESSION_ASSIGNED_SQL, QUICK_MARK_DELETE_REFUSED);";
+const QUICK_MARK_DELETE_TEAM = "await assertCanChangeCaseObjectsAsTeam(this.gate, this.db, 'quickMark', userId, existing, QUICK_MARK_OWNER_SESSION_ASSIGNED_SQL, QUICK_MARK_DELETE_REFUSED);";
+const QUICK_MARK_EXISTING_CALL = 'const existing = await this.existingQuickMarks(nHids as readonly string[]);';
 const QUICK_MARK_DELETE_CALL = 'await this.assertCanDeleteQuickMarksAsTeam(body.nMasterid, [body.nHid]);';
 const REALTIME_CASE_TEAM_DOCLINK = 'apps/realtime-server/src/services/doclink/case-team-doclink.service.ts';
 const REALTIME_DOCLINK_TEAM_READ = 'return await teamReadableDocLinkIds(this.gate, this.db(), caller?.userId, ids);';
@@ -287,8 +288,8 @@ const EXPLICIT_CHECKS: Record<string, Record<string, [string, string, ...string[
     // Task 26 (C1 writes): a quick-mark delete names marks only (nHid / jHids); FactService runs the case team (platform
     // admin, ACTIVE member of each mark's case, or its owner assigned to a session there) and the access limit, all or
     // nothing, before the owner gate and the SP. Before: uncovered.
-    'POST /fact/deleteHighlights': [REALTIME_FACT_SERVICE, QUICK_MARK_DELETE_TEAM, QUICK_MARK_DELETE_CALL],
-    'DELETE /issue/deleteHighlights': [REALTIME_FACT_SERVICE, QUICK_MARK_DELETE_TEAM, QUICK_MARK_DELETE_CALL],
+    'POST /fact/deleteHighlights': [REALTIME_FACT_SERVICE, QUICK_MARK_EXISTING_CALL, QUICK_MARK_DELETE_TEAM, QUICK_MARK_DELETE_CALL],
+    'DELETE /issue/deleteHighlights': [REALTIME_FACT_SERVICE, QUICK_MARK_EXISTING_CALL, QUICK_MARK_DELETE_TEAM, QUICK_MARK_DELETE_CALL],
     'POST /issue/removemultihighlights': [
       'apps/realtime-server/src/services/issue/issue.service.ts',
       'if (jHids.length) await this.facts.assertCanDeleteQuickMarksAsTeam(caller, jHids);',

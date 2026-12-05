@@ -1,5 +1,5 @@
 import { Logger } from '@nestjs/common';
-import { CASE_OBJECTS_ACCESS_SQL, QUICK_MARK_OWNER_SESSION_ASSIGNED_SQL } from '@app/permissions';
+import { CASE_OBJECTS_ACCESS_SQL, QUICK_MARK_OWNER_SESSION_ASSIGNED_SQL, QUICK_MARKS_EXISTING_SQL } from '@app/permissions';
 import { ADMIN, CASE_A, CASE_ADMIN_B, CASE_B, caseObjectWorld, ENDED, INACTIVE, MEMBER, STRANGER } from '@app/global/testing/case-object-world';
 import { FactService } from './fact.service';
 import { IssueService } from '../issue/issue.service';
@@ -20,22 +20,32 @@ const H_OWN = 'a3000000-0000-4000-8000-0000000000a2'; // CASE_A, owner CASE_ADMI
 const H_B = 'a3000000-0000-4000-8000-0000000000b1'; // CASE_B, owner STRANGER
 const H_NOCASE = 'a3000000-0000-4000-8000-0000000000c1'; // no case (legacy), owner MEMBER
 const H_E = 'a3000000-0000-4000-8000-0000000000a4'; // CASE_A, owner ENDED
-const MARK_CASE: Record<string, string | null> = { [H_A]: CASE_A, [H_A2]: CASE_A, [H_OWN]: CASE_A, [H_B]: CASE_B, [H_NOCASE]: null, [H_E]: CASE_A };
-const OWNER: Record<string, string> = { [H_A]: MEMBER, [H_A2]: MEMBER, [H_OWN]: CASE_ADMIN_B, [H_B]: STRANGER, [H_NOCASE]: MEMBER, [H_E]: ENDED };
+const H_R = 'a3000000-0000-4000-8000-0000000000a5'; // CASE_A, owner STRANGER (removed from / never on CASE_A's team)
+const H_GONE = 'a3000000-0000-4000-8000-0000000000d1'; // no RHighlights row (already deleted)
+const MARK_CASE: Record<string, string | null> = { [H_A]: CASE_A, [H_A2]: CASE_A, [H_OWN]: CASE_A, [H_B]: CASE_B, [H_NOCASE]: null, [H_E]: CASE_A, [H_R]: CASE_A };
+const OWNER: Record<string, string> = { [H_A]: MEMBER, [H_A2]: MEMBER, [H_OWN]: CASE_ADMIN_B, [H_B]: STRANGER, [H_NOCASE]: MEMBER, [H_E]: ENDED, [H_R]: STRANGER };
 const ASSIGNED: Record<string, string[]> = { [CASE_ADMIN_B]: [CASE_A] };
 const REFUSED = 'You can only delete your own quick marks';
+/** The SPs' reply the routes pass on unchanged (res.data[0]). */
+const SP_REPLY = [{ msg: 1, value: 'Deleted' }];
 
 function build() {
   const world = caseObjectWorld({ quickMark: MARK_CASE });
   let failOwnWork = false;
+  let failExisting = false;
   const rowQuery = jest.fn(async (sql: string, params: any[]): Promise<any> => {
+    // Fix round 1 (I-1): which marks still exist (a missing row has nothing to protect).
+    if (sql === QUICK_MARKS_EXISTING_SQL) {
+      if (failExisting) { failExisting = false; throw new Error('connect ECONNREFUSED 10.0.0.9:5432 select * from secret_table'); }
+      return { success: true, data: (params[0] as string[]).filter((id) => id in MARK_CASE).map((id) => ({ nHid: id })) };
+    }
     if (sql === QUICK_MARK_OWNER_SESSION_ASSIGNED_SQL) {
       if (failOwnWork) { failOwnWork = false; throw new Error('connect ECONNREFUSED 10.0.0.9:5432 select * from secret_table'); }
       const [user, ids] = params as [string, string[]];
       return { success: true, data: ids.filter((id) => MARK_CASE[id]).map((id) => ({ nRefid: id, nCaseid: MARK_CASE[id], bOwnerAssigned: OWNER[id] === user && (ASSIGNED[user] ?? []).includes(MARK_CASE[id]!) })) };
     }
     if (sql.includes('"QfactLegacyConversion"')) return { success: true, data: [] };
-    if (sql.includes('"RHighlights"') && !sql.includes('unnest')) return { success: true, data: [{ nUserid: OWNER[params[0]] }] }; // the owner rule
+    if (sql.includes('"RHighlights"') && !sql.includes('unnest')) return { success: true, data: params[0] in OWNER ? [{ nUserid: OWNER[params[0]] }] : [] }; // the owner rule
     return world.rowQuery(sql, params);
   });
   const executeRef = jest.fn(async () => ({ success: true, data: [[{ msg: 1, value: 'Deleted' }]] }));
@@ -46,7 +56,7 @@ function build() {
   const viaIssue = (user: string, nHid: string) => issues.deleteHighlights({ nHid }, 'D', { userId: user, isAdmin: user === ADMIN } as any);
   const many = (user: string, jHids: string[]) => issues.removemultihighlights({ jHids, nUserid: user } as any, { userId: user, isAdmin: user === ADMIN } as any);
   const writes = () => executeRef.mock.calls.map(([name]: any[]) => name);
-  return { world, rowQuery, one, viaIssue, many, writes, failOwnWorkNext: () => { failOwnWork = true; } };
+  return { world, rowQuery, executeRef, one, viaIssue, many, writes, failOwnWorkNext: () => { failOwnWork = true; }, failExistingNext: () => { failExisting = true; } };
 }
 
 describe('realtime-server quick-mark deletes: the case team before the owner rule (Task 26, C1 writes)', () => {
@@ -114,6 +124,23 @@ describe('realtime-server quick-mark deletes: the case team before the owner rul
       expect(b.writes()).toEqual([]);
     });
 
+    // Fix round 1 (review I-1, controller ruling 2026-12-06): a mark that no longer exists is a quiet success again (a
+    // retry from a second device or a stale tab); nothing is protected and the SP deletes nothing for it.
+    it('a mark that no longer exists is served as before Task 26 (no 403), for a member and for a stranger', async () => {
+      const b = build();
+      await expect((b as any)[how](MEMBER, H_GONE)).resolves.toEqual(SP_REPLY);
+      await expect((b as any)[how](STRANGER, H_GONE)).resolves.toEqual(SP_REPLY);
+      expect(b.writes()).toEqual(['qmark_handler', 'qmark_handler']);
+      expect(b.rowQuery).not.toHaveBeenCalledWith(CASE_OBJECTS_ACCESS_SQL.quickMark, expect.anything());
+    });
+
+    it('a failed existence look-up deletes nothing: the failure row', async () => {
+      const b = build();
+      b.failExistingNext();
+      await expect((b as any)[how](MEMBER, H_A)).resolves.toMatchObject({ msg: -1 });
+      expect(b.writes()).toEqual([]);
+    });
+
     it('a failed case or owner look-up deletes nothing: the failure row', async () => {
       const b = build();
       b.world.failNext();
@@ -147,6 +174,39 @@ describe('realtime-server quick-mark deletes: the case team before the owner rul
       b.world.failNext();
       await expect(b.many(MEMBER, [H_A])).rejects.toMatchObject({ status: 500 });
       expect(b.writes()).toEqual(['realtime_delete_multiple_rhighlights']);
+    });
+
+    // Fix round 1 (review I-1): ids with no row are left out of the team check; the rest is still all or nothing.
+    it('only missing marks: served, the SP runs as before Task 26', async () => {
+      const b = build();
+      await expect(b.many(STRANGER, [H_GONE])).resolves.toEqual(SP_REPLY);
+      expect(b.writes()).toEqual(['realtime_delete_multiple_rhighlights']);
+    });
+
+    it('a missing mark plus a member\'s own mark: served, the SP gets both ids', async () => {
+      const b = build();
+      await b.many(MEMBER, [H_GONE, H_A]);
+      expect(b.executeRef).toHaveBeenCalledWith('realtime_delete_multiple_rhighlights', expect.objectContaining({ jHids: [H_GONE, H_A] }));
+      expect(b.rowQuery).toHaveBeenCalledWith(CASE_OBJECTS_ACCESS_SQL.quickMark, [MEMBER, [H_A]]);
+    });
+
+    it('a missing mark plus an existing mark with no case (non-admin): refused before the SP', async () => {
+      const b = build();
+      await expect(b.many(MEMBER, [H_GONE, H_NOCASE])).rejects.toMatchObject({ status: 403, message: REFUSED });
+      expect(b.writes()).toEqual([]);
+    });
+
+    it('a missing mark plus a removed person\'s own mark: refused before the SP', async () => {
+      const b = build();
+      await expect(b.many(STRANGER, [H_GONE, H_R])).rejects.toMatchObject({ status: 403, message: REFUSED });
+      expect(b.writes()).toEqual([]);
+    });
+
+    it('a failed existence look-up: 500, nothing deleted', async () => {
+      const b = build();
+      b.failExistingNext();
+      await expect(b.many(MEMBER, [H_GONE, H_A])).rejects.toMatchObject({ status: 500 });
+      expect(b.writes()).toEqual([]);
     });
 
     it('a platform admin passes; an empty list deletes nothing and asks nothing', async () => {
