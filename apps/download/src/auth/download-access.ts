@@ -1,8 +1,7 @@
 import { ForbiddenException, InternalServerErrorException, Logger } from '@nestjs/common';
 import { DbService } from '@app/global/db/pg/db.service';
 import { assertCaseAccessLimit, CaseAccessGateService, caseAccessException, isCaseAccessEnforced, lookupIsAdmin } from '@app/global/case-access';
-import { assertModuleAllowed, assertModuleAllowedInSomeCase } from '@app/global/utility/module-permission/module-permission';
-import { ModulePermissionReader } from '@app/permissions';
+import { ModuleScope } from '@app/global/utility/module-permission/module-permission';
 
 const logger = new Logger('DownloadAccess');
 
@@ -39,8 +38,8 @@ export function parseDocumentKey(key: unknown): DocumentKey | null {
 /**
  * Case rule for a key ($1 caller, $2 uuid case or null, $3 legacy integer case or null): a global
  * admin, or a TeamRelation member of the case the key names. Same membership rule as coreapi
- * FACT_CREATE_ACCESS_SQL and et_share_sectionbundle. "aCases": the case(s) the key names that the
- * caller is a member of (empty when only the admin rule allows), for the Export / Download check.
+ * FACT_CREATE_ACCESS_SQL and et_share_sectionbundle. For the Export / Download check after the access limit:
+ * "bAdmin" (the caller is a global admin) and "aCases" (the case(s) the key names that the caller is a member of).
  */
 export const KEY_CASE_ACCESS_SQL = `
 WITH m AS (
@@ -48,12 +47,12 @@ WITH m AS (
     FROM "CaseMaster" c
     JOIN "TeamRelation" tr ON tr."nCaseid" = c."nCaseid" AND tr."nUserid" = $1::uuid
     WHERE c."nCaseid" = $2::uuid OR c."ZnCaseid" = $3::int
+), a AS (
+    SELECT EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."isAdmin" = true AND u."nUserid" = $1::uuid) AS b
 )
-SELECT (
-    EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."isAdmin" = true AND u."nUserid" = $1::uuid)
-    OR EXISTS (SELECT 1 FROM m)
-) AS "bAllowed",
-ARRAY(SELECT m."nCaseid" FROM m) AS "aCases"
+SELECT ((SELECT a.b FROM a) OR EXISTS (SELECT 1 FROM m)) AS "bAllowed",
+       (SELECT a.b FROM a) AS "bAdmin",
+       ARRAY(SELECT m."nCaseid" FROM m) AS "aCases"
 `;
 
 /**
@@ -145,42 +144,34 @@ function casesOf(row: any): string[] {
  * and the caller ($nMasterid, the token user) may read that case; 500 when the lookup failed.
  * Nothing is fetched from Spaces before it passes.
  *
- * With `ed` (the Export / Download permission reader), a caller who may read the key is also refused
- * (403, the ED sentence) when ED is blocked in every case of theirs that grants it: first the case the
- * key names, then (only if that is refused) the cases whose documents store the key. 503 when the
- * permission cannot be read. A non-member keeps today's refusal; a global admin is never limited.
+ * Returns the scope for the Export / Download check the route runs after the access limit: the
+ * admin flag and the caller's member cases the key names; when every one of them blocks ED, the
+ * cases whose documents store the key (looked up only then, `fallback`).
  */
-export async function assertCanReadObject(db: RowDb, nMasterid: string, cPath: unknown, ed?: ModulePermissionReader): Promise<void> {
+export async function assertCanReadObject(db: RowDb, nMasterid: string, cPath: unknown): Promise<ModuleScope> {
     const key = parseDocumentKey(cPath);
     if (!key || typeof nMasterid !== 'string' || !UUID_RE.test(nMasterid)) throw fileRefused();
+    const byDocument = async (): Promise<ModuleScope | null> => {
+        const row = await lookup(db, KEY_DOCUMENT_ACCESS_SQL, [nMasterid, cPath], 'file');
+        return row?.bAllowed === true ? { bAdmin: false, nCaseids: casesOf(row) } : null;
+    };
     const byCase = await lookup(db, KEY_CASE_ACCESS_SQL, [nMasterid, key.nCaseid, key.nZnCaseid], 'file');
-    let edRefusal: unknown = null;
     if (byCase?.bAllowed === true) {
-        if (!ed) return;
-        try {
-            await assertModuleAllowedInSomeCase(ed, nMasterid, casesOf(byCase), 'ED');
-            return;
-        } catch (error) {
-            if (!(error instanceof ForbiddenException)) throw error;
-            edRefusal = error; // another case of the caller may still grant the key with ED allowed
-        }
+        return { bAdmin: byCase.bAdmin === true, nCaseids: casesOf(byCase), fallback: byDocument };
     }
-    const byDocument = await lookup(db, KEY_DOCUMENT_ACCESS_SQL, [nMasterid, cPath], 'file');
-    if (byDocument?.bAllowed === true) {
-        if (ed) await assertModuleAllowedInSomeCase(ed, nMasterid, casesOf(byDocument), 'ED');
-        return;
-    }
-    throw edRefusal ?? fileRefused();
+    const scope = await byDocument();
+    if (scope) return scope;
+    throw fileRefused();
 }
 
 /**
  * Gate for the selection routes (downloadfile, hyperlink/downloadfile, approximate/size,
  * downloadPresentReport): 403 unless CASE_ACCESS_SQL allows (nMasterid, nCaseid, nSectionid); 500
  * when the lookup failed. A missing case is refused: the selection SPs would otherwise still pick
- * files by section alone. With `ed`, then 403 (the ED sentence) when Export / Download is denied to
- * the caller in the case and switched on, 503 when that cannot be read.
+ * files by section alone. Returns the case as the scope for the Export / Download check the route
+ * runs after the access limit (always read: et_pm_get_user_permission answers no denials for an admin).
  */
-export async function assertCaseAccess(db: RowDb, nMasterid: string, nCaseid: unknown, nSectionid?: unknown, ed?: ModulePermissionReader): Promise<void> {
+export async function assertCaseAccess(db: RowDb, nMasterid: string, nCaseid: unknown, nSectionid?: unknown): Promise<ModuleScope> {
     const section = nSectionid === undefined || nSectionid === null || nSectionid === '' ? null : nSectionid;
     if (typeof nMasterid !== 'string' || !UUID_RE.test(nMasterid)
         || typeof nCaseid !== 'string' || !UUID_RE.test(nCaseid)
@@ -188,10 +179,8 @@ export async function assertCaseAccess(db: RowDb, nMasterid: string, nCaseid: un
         throw caseRefused();
     }
     if (!(await allowed(db, CASE_ACCESS_SQL, [nMasterid, nCaseid, section], 'case'))) throw caseRefused();
-    // Export / Download (ED): after membership, so a non-member keeps the answer above.
-    if (ed) await assertModuleAllowed(ed, nMasterid, nCaseid, 'ED');
+    return { bAdmin: false, nCaseids: [nCaseid] };
 }
-
 /**
  * The document ids a selection's jFiles names, read the way the selection SPs read it: a JSON array
  * whose top-level uuid strings they match (`jFiles @> to_jsonb("nBundledetailid")`). [] when it

@@ -2,8 +2,7 @@ import { ForbiddenException, InternalServerErrorException, Logger } from '@nestj
 import { DbService } from '@app/global/db/pg/db.service';
 import { assertFilesInCase, caseIdsOf } from 'apps/download/src/auth/download-access';
 import { assertCaseAccessLimit, CaseAccessGateService, isCaseAccessEnforced, lookupIsAdmin } from '@app/global/case-access';
-import { assertModuleAllowed, assertModuleAllowedInSomeCase } from '@app/global/utility/module-permission/module-permission';
-import { ModulePermissionReader } from '@app/permissions';
+import { ModuleScope } from '@app/global/utility/module-permission/module-permission';
 
 const logger = new Logger('ExportAccess');
 
@@ -32,9 +31,9 @@ export function isExportKey(key: unknown): key is string {
  * Read rule for an export file ($1 caller, $2 key): the key is a path an export recorded as its
  * output (ExportMaster.cExppath, or ExportDetail.cPath for a per-document export), and the caller
  * is a global admin or a TeamRelation member of that export's case. Same membership rule as the
- * download app's KEY_CASE_ACCESS_SQL. "aCases": the cases of those exports the caller is a member of
- * (empty when only the admin rule allows), for the Export / Download check. Both tables are small and the path columns have no index,
- * so this is two sequential scans (dev: 772 + 4,958 rows).
+ * download app's KEY_CASE_ACCESS_SQL. For the Export / Download check after the access limit: "bAdmin" (the
+ * caller is a global admin) and "aCases" (the cases of those exports the caller is a member of). Both tables are
+ * small and the path columns have no index, so this is two sequential scans (dev: 772 + 4,958 rows).
  */
 export const EXPORT_KEY_ACCESS_SQL = `
 WITH x AS (
@@ -51,6 +50,7 @@ SELECT EXISTS (
     WHERE EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true)
        OR EXISTS (SELECT 1 FROM "TeamRelation" tr WHERE tr."nCaseid" = x."nCaseid" AND tr."nUserid" = $1::uuid)
 ) AS "bAllowed",
+EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true) AS "bAdmin",
 ARRAY(
     SELECT DISTINCT x."nCaseid"::text
     FROM x
@@ -75,6 +75,7 @@ SELECT EXISTS (
         OR EXISTS (SELECT 1 FROM "TeamRelation" tr WHERE tr."nCaseid" = em."nCaseid" AND tr."nUserid" = $1::uuid)
       )
 ) AS "bAllowed",
+EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true) AS "bAdmin",
 (SELECT em."nCaseid"::text FROM "ExportMaster" em WHERE em."nExportid" = $2::uuid) AS "nCaseid"
 `;
 
@@ -95,6 +96,7 @@ SELECT EXISTS (
         OR EXISTS (SELECT 1 FROM "TeamRelation" tr WHERE tr."nCaseid" = o."nCaseid" AND tr."nUserid" = $1::uuid)
       )
 ) AS "bAllowed",
+EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true) AS "bAdmin",
 (SELECT o."nCaseid"::text FROM "OutputDataExport" o WHERE o."nExportid" = $2::uuid) AS "nCaseid"
 `;
 
@@ -113,6 +115,7 @@ SELECT EXISTS (
         OR EXISTS (SELECT 1 FROM "TeamRelation" tr WHERE tr."nCaseid" = o."nCaseid" AND tr."nUserid" = $1::uuid)
       )
 ) AS "bAllowed",
+EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true) AS "bAdmin",
 (SELECT o."nCaseid"::text FROM "OutputDataExport" o WHERE o."nExportid" = $2::uuid) AS "nCaseid"
 `;
 
@@ -141,29 +144,26 @@ async function lookup(db: RowDb, sql: string, params: unknown[], what: string): 
 }
 
 /**
- * Export / Download (ED), after a gate's membership check passed with `row`: 403 (the ED sentence) when ED is
- * denied to the caller in the row's case ("nCaseid") and switched on; 503 when that cannot be read. No case (an
- * unknown id, which only the admin rule lets through) has nothing to check.
+ * The scope a gate hands on for the Export / Download check the route runs after the access limit: the gate SQL's
+ * explicit admin flag and the row's case ("nCaseid"; none for an unknown id). An empty case list is never read as
+ * admin (assertModuleAllowedInScope answers 503 for it).
  */
-async function assertRowCaseAllowsExport(ed: ModulePermissionReader | undefined, nMasterid: string, row: any): Promise<void> {
-    if (ed && typeof row?.nCaseid === 'string') await assertModuleAllowed(ed, nMasterid, row.nCaseid, 'ED');
+function scopeOfRow(row: any): ModuleScope {
+    return { bAdmin: row?.bAdmin === true, nCaseids: typeof row?.nCaseid === 'string' ? [row.nCaseid] : [] };
 }
 
 /**
  * Read gate for GET /download?cPath: 403 unless the key is an export file (isExportKey) that an
  * export of a case the caller ($nMasterid, the token user) may read recorded; 500 when the lookup
- * failed. Nothing is opened before it passes. With `ed`, a caller who may read it is then refused (403,
- * the ED sentence) when Export / Download is blocked in every case of theirs the file was exported from
- * ("aCases"); 503 when that cannot be read. A global admin is never limited.
+ * failed. Nothing is opened before it passes. Returns the scope for the Export / Download check (the
+ * admin flag and the caller's member cases the file was exported from), run after the access limit.
  */
-export async function assertCanReadExport(db: RowDb, nMasterid: unknown, cPath: unknown, ed?: ModulePermissionReader): Promise<void> {
+export async function assertCanReadExport(db: RowDb, nMasterid: unknown, cPath: unknown): Promise<ModuleScope> {
     if (!isExportKey(cPath) || typeof nMasterid !== 'string' || !UUID_RE.test(nMasterid)) throw fileRefused();
     const row = await lookup(db, EXPORT_KEY_ACCESS_SQL, [nMasterid, cPath], 'export file');
     if (row?.bAllowed !== true) throw fileRefused();
-    if (ed) {
-        const cases = Array.isArray(row.aCases) ? row.aCases.filter((c: unknown): c is string => typeof c === 'string') : [];
-        await assertModuleAllowedInSomeCase(ed, nMasterid, cases, 'ED');
-    }
+    const nCaseids = Array.isArray(row.aCases) ? row.aCases.filter((c: unknown): c is string => typeof c === 'string') : [];
+    return { bAdmin: row.bAdmin === true, nCaseids };
 }
 
 /**
@@ -182,43 +182,44 @@ export async function assertExportFilesInCase(db: RowDb, nCaseid: unknown, jFile
 
 /**
  * Gate for export-file/retryexport and export-file/startexportfile: 403 unless
- * EXPORT_RERUN_ACCESS_SQL allows (nMasterid, nExportid); 500 when the lookup failed. With `ed`, then
- * 403 (the ED sentence) when Export / Download is blocked in the export's case, 503 when unreadable.
+ * EXPORT_RERUN_ACCESS_SQL allows (nMasterid, nExportid); 500 when the lookup failed. Returns the scope for
+ * the Export / Download check run after the access limit.
  */
-export async function assertCanRerunExport(db: RowDb, nMasterid: unknown, nExportid: unknown, ed?: ModulePermissionReader): Promise<void> {
+export async function assertCanRerunExport(db: RowDb, nMasterid: unknown, nExportid: unknown): Promise<ModuleScope> {
     if (typeof nMasterid !== 'string' || !UUID_RE.test(nMasterid) || typeof nExportid !== 'string' || !UUID_RE.test(nExportid)) {
         throw exportRefused();
     }
     const row = await lookup(db, EXPORT_RERUN_ACCESS_SQL, [nMasterid, nExportid], 'export');
     if (row?.bAllowed !== true) throw exportRefused();
-    await assertRowCaseAllowsExport(ed, nMasterid, row);
+    return scopeOfRow(row);
 }
 
 /**
  * Gate for data/regenerate: 403 unless DATA_EXPORT_RERUN_ACCESS_SQL allows (nMasterid, nExportid);
- * 500 when the lookup failed. With `ed`, then the Export / Download check in the export's case.
+ * 500 when the lookup failed. Returns the scope for the Export / Download check run after the access limit.
  */
-export async function assertCanRerunDataExport(db: RowDb, nMasterid: unknown, nExportid: unknown, ed?: ModulePermissionReader): Promise<void> {
+export async function assertCanRerunDataExport(db: RowDb, nMasterid: unknown, nExportid: unknown): Promise<ModuleScope> {
     if (typeof nMasterid !== 'string' || !UUID_RE.test(nMasterid) || typeof nExportid !== 'string' || !UUID_RE.test(nExportid)) {
         throw exportRefused();
     }
     const row = await lookup(db, DATA_EXPORT_RERUN_ACCESS_SQL, [nMasterid, nExportid], 'data export');
     if (row?.bAllowed !== true) throw exportRefused();
-    await assertRowCaseAllowsExport(ed, nMasterid, row);
+    return scopeOfRow(row);
 }
 
 /**
  * Gate for data/url (it had none: et_output_data_export_get checks the creator only): 403 unless
  * DATA_EXPORT_READ_ACCESS_SQL allows (nMasterid, nExportid), i.e. the caller is a member of the export's case or a
- * global admin; 500 when the lookup failed. With `ed`, then the Export / Download check in that case.
+ * global admin; 500 when the lookup failed. Returns the scope for the Export / Download check run after the
+ * access limit.
  */
-export async function assertCanReadDataExport(db: RowDb, nMasterid: unknown, nExportid: unknown, ed?: ModulePermissionReader): Promise<void> {
+export async function assertCanReadDataExport(db: RowDb, nMasterid: unknown, nExportid: unknown): Promise<ModuleScope> {
     if (typeof nMasterid !== 'string' || !UUID_RE.test(nMasterid) || typeof nExportid !== 'string' || !UUID_RE.test(nExportid)) {
         throw fileRefused();
     }
     const row = await lookup(db, DATA_EXPORT_READ_ACCESS_SQL, [nMasterid, nExportid], 'data export');
     if (row?.bAllowed !== true) throw fileRefused();
-    await assertRowCaseAllowsExport(ed, nMasterid, row);
+    return scopeOfRow(row);
 }
 
 /** The case(s) an export file key was recorded for ($1 key): ExportMaster.cExppath, or ExportDetail.cPath for a per-document export. */

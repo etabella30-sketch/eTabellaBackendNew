@@ -60,14 +60,39 @@ export async function assertModuleAllowed(reader: ModulePermissionReader, nMaste
 }
 
 /**
- * For a file several cases of the caller may grant (a document key, an export file): allowed when `code` is not
- * blocked in at least one of `nCaseids`, the cases through which the caller reads it. No case = access came from the
- * global admin rule, which no module limits. Any read error is a 503, even if a later case would allow.
+ * The case(s) a gate resolved for a route, handed to the module check that runs AFTER the per-case access limit
+ * (order on every export route: membership, access limit, module permission).
+ *  - bAdmin: the gate's own SQL said the caller is a global admin (UserMaster.isAdmin): no module limits them.
+ *  - nCaseids: the cases through which the caller reaches the route (a file may be granted by several).
+ *  - fallback: more granting cases, looked up only when every case above blocks the module (the document key's
+ *    second chance); null when there are none.
  */
-export async function assertModuleAllowedInSomeCase(reader: ModulePermissionReader, nMasterid: string, nCaseids: readonly string[], code: string): Promise<void> {
-    if (!nCaseids.length) return;
-    for (const nCaseid of nCaseids) {
+export interface ModuleScope {
+    bAdmin: boolean;
+    nCaseids: readonly string[];
+    fallback?: () => Promise<ModuleScope | null>;
+}
+
+/**
+ * Allowed when the scope is an admin's, or when `code` is not blocked in at least one of its cases (then in its
+ * fallback cases). 403 (the module sentence) when every case blocks it; 503 when a read fails, and also when a
+ * non-admin scope names no case at all: an empty list is never taken to mean "admin" (fail closed).
+ */
+export async function assertModuleAllowedInScope(reader: ModulePermissionReader, nMasterid: string, scope: ModuleScope, code: string): Promise<void> {
+    if (scope.bAdmin === true) return;
+    if (!scope.nCaseids.length) {
+        logger.error('module permission check: the access gate named no case for a caller who is not an admin');
+        throw unavailable();
+    }
+    for (const nCaseid of scope.nCaseids) {
         if (!isModuleBlocked(await readRow(reader, nMasterid, nCaseid), code)) return;
     }
+    const more = scope.fallback ? await scope.fallback() : null;
+    if (more) return assertModuleAllowedInScope(reader, nMasterid, more, code);
     throw refused(code);
+}
+
+/** Export / Download (ED) for a gate's scope, read through et_pm_get_user_permission. Call it after the access limit. */
+export async function assertExportAllowed(db: Pick<DbService, 'executeRef'>, nMasterid: string, scope: ModuleScope): Promise<void> {
+    await assertModuleAllowedInScope(dbModulePermissionReader(db), nMasterid, scope, 'ED');
 }

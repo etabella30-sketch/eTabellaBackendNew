@@ -68,7 +68,7 @@ const rowQuery = jest.fn(async (sql: string, p: any[]) => {
     if (sql === KEY_CASE_ACCESS_SQL) {
         const [u, c, zn] = p;
         const aCases = cases.filter((k) => (k.id === c || k.zn === zn) && member(u, k.id)).map((k) => k.id);
-        return row(admins.has(u) || aCases.length > 0, { aCases });
+        return row(admins.has(u) || aCases.length > 0, { bAdmin: admins.has(u), aCases });
     }
     if (sql === KEY_DOCUMENT_ACCESS_SQL) {
         const [u, key] = p;
@@ -503,6 +503,34 @@ describe('download app: sign-in, tickets and read gates', () => {
             expect(served()).toBe(0);
         });
     });
+    describe('order: membership, then the access limit, then Export / Download (ED)', () => {
+        const saved = process.env.CASE_ACCESS_ENFORCE;
+        beforeEach(() => {
+            process.env.CASE_ACCESS_ENFORCE = 'true';
+            gate.check.mockImplementation(async () => ({ kind: 'ended', nCaseid: CASE_A }));
+            edDenied.add(`${MEMBER}|${CASE_A}`);
+            edSwitch.on = true;
+        });
+        afterEach(() => {
+            gate.check.mockImplementation(async () => ({ kind: 'pass' }));
+            if (saved === undefined) delete process.env.CASE_ACCESS_ENFORCE; else process.env.CASE_ACCESS_ENFORCE = saved;
+            edDenied.clear();
+            edSwitch.on = false;
+        });
+
+        it.each([
+            ['GET /download?cPath (no case in the request)', () => docUrl(`doc/case${CASE_A}/dc_1.pdf`)],
+            ['GET /download/downloadfile', () => `/download/downloadfile?${selection(CASE_A, SEC_A)}`],
+            ['GET /download/downloadPresentReport', () => `/download/downloadPresentReport?params=${presentParams({ nCaseid: CASE_A })}`],
+        ])('%s: an ended member who is also ED-denied gets the "access ended" answer, not the ED 403', async (_name, url) => {
+            const res = await http().get(url()).set(bearer(MEMBER));
+            expect(res.status).toBe(403);
+            expect(JSON.parse(res.body.detailedError)).toMatchObject({ cCode: 'case_access_ended', nCaseid: CASE_A });
+            expect(JSON.stringify(res.body)).not.toContain('You do not have permission to export or download');
+            expect(executeRef).not.toHaveBeenCalled();
+            expect(served()).toBe(0);
+        });
+    });
     describe('per-case access limit (switch on, the gate says the caller access has ended)', () => {
         const saved = process.env.CASE_ACCESS_ENFORCE;
         beforeEach(() => { process.env.CASE_ACCESS_ENFORCE = 'true'; gate.check.mockImplementation(async () => ({ kind: 'ended', nCaseid: CASE_A })); });
@@ -604,6 +632,20 @@ describe('download app: CaseAccessInterceptor registered as in the app module (s
         expect(rowQuery).not.toHaveBeenCalled();
     });
 
+    it('ended and ED-denied: the interceptor answers "access ended" first on a route that names the case', async () => {
+        gate.check.mockImplementation(async () => ({ kind: 'ended', nCaseid: CASE_A }));
+        edDenied.add(`${MEMBER}|${CASE_A}`);
+        edSwitch.on = true;
+        try {
+            const res = await request(app.getHttpServer()).get(`/download/downloadfile?${selection(CASE_A, SEC_A)}`).set(bearer(MEMBER));
+            expect(res.status).toBe(403);
+            expect(JSON.parse(res.body.detailedError)).toMatchObject({ cCode: 'case_access_ended' });
+            expect(executeRef).not.toHaveBeenCalled();
+        } finally {
+            edDenied.clear();
+            edSwitch.on = false;
+        }
+    });
     it('pass: the handler runs', async () => {
         gate.check.mockImplementation(async () => ({ kind: 'pass' }));
         const res = await request(app.getHttpServer()).get(`/download/downloadfile?${selection(CASE_A, SEC_A)}`).set(bearer(MEMBER));

@@ -8,7 +8,7 @@ import { DbService } from '@app/global/db/pg/db.service';
 import { CaseAccessGateService } from '@app/global/case-access';
 import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
 import { CASE_ACCESS_SQL } from 'apps/download/src/auth/download-access';
-import { JOB_ACCESS_SQL } from './auth/job-access';
+import { JOB_ACCESS_SQL, JOB_CASE_SQL } from './auth/job-access';
 import { DownloadapiModule } from './downloadapi.module';
 import { DownloadapiService } from './downloadapi.service';
 import { S3FileService } from './services/s3-file.service';
@@ -53,11 +53,14 @@ const rowQuery = jest.fn(async (sql: string, p: any[]) => {
     }
     if (sql === JOB_ACCESS_SQL) {
         const [u, j] = p;
-        return row(isAdmin(u) || (j in jobs && member(u, jobs[j])), { nCaseid: jobs[j] ?? null });
+        return row(isAdmin(u) || (j in jobs && member(u, jobs[j])), { bAdmin: isAdmin(u), nCaseid: jobs[j] ?? null });
     }
+    // the access limit's look-up of a job's case (only asked while CASE_ACCESS_ENFORCE is on)
+    if (sql === JOB_CASE_SQL) return { success: true, data: p[0] in jobs ? [{ nCaseid: jobs[p[0]] }] : [] };
     return { success: false, error: 'unexpected SQL' };
 });
 const db = { rowQuery, executeRef };
+const gate = { check: jest.fn(async (..._args: unknown[]): Promise<any> => ({ kind: 'pass' })) };
 const rds = {
     getValue: jest.fn(async (key: string) => JSON.stringify(BROWSERS[key.replace('user/', '')] ?? null)),
     deleteValue: jest.fn(),
@@ -89,7 +92,7 @@ const s3Files = {
         { provide: DownloadapiService, useValue: jobsService },
         { provide: S3FileService, useValue: s3Files },
         { provide: DbService, useValue: db },
-        { provide: CaseAccessGateService, useValue: { check: jest.fn(async () => ({ kind: 'pass' })) } },
+        { provide: CaseAccessGateService, useValue: gate },
         { provide: RedisDbService, useValue: rds },
         { provide: ConfigService, useValue: { get: (k: string) => (k === 'JWT_SECRET' ? SECRET : undefined) } },
     ],
@@ -266,6 +269,38 @@ describe('downloadapi: packages and their URLs need a member of the case', () =>
             expect(work()).toBe(0);
         });
 
+        it('order: an ended member who is also ED-denied gets the "access ended" answer on the job routes, not the ED 403', async () => {
+            const saved = process.env.CASE_ACCESS_ENFORCE;
+            process.env.CASE_ACCESS_ENFORCE = 'true';
+            gate.check.mockImplementation(async () => ({ kind: 'ended', nCaseid: CASE_A }));
+            edDenied.add(`${MEMBER}|${CASE_A}`);
+            edSwitch.on = true;
+            try {
+                for (const [name, call] of ED_CALLS.filter(([n]) => !n.includes('startdownload'))) {
+                    const res = await call();
+                    expect({ name, status: res.status }).toEqual({ name, status: 403 });
+                    expect({ name, body: res.body }).toMatchObject({ name, body: { cCode: 'case_access_ended', nCaseid: CASE_A } });
+                }
+                expect(executeRef).not.toHaveBeenCalled();
+                expect(work()).toBe(0);
+            } finally {
+                gate.check.mockImplementation(async () => ({ kind: 'pass' }));
+                if (saved === undefined) delete process.env.CASE_ACCESS_ENFORCE; else process.env.CASE_ACCESS_ENFORCE = saved;
+            }
+        });
+
+        it('fails closed (503) when the job gate answers a member with no case and no admin flag', async () => {
+            edSwitch.on = true;
+            rowQuery.mockResolvedValueOnce({ success: true, data: [{ bAllowed: true, bAdmin: false, nCaseid: null }] } as any);
+            expect((await http().get('/get/url').query({ nDPid: JOB_A }).set(bearer(MEMBER))).status).toBe(503);
+            expect(jobsService.getDownloadUrl).not.toHaveBeenCalled();
+        });
+
+        it('reads nothing for a global admin flagged by the job gate', async () => {
+            edSwitch.on = true;
+            expect((await http().get('/get/url').query({ nDPid: 'deadbeef-dead-4bee-8eef-deadbeefdead' }).set(bearer(ADMIN))).status).toBe(200);
+            expect(executeRef).not.toHaveBeenCalled();
+        });
         it('refuses with 503 and starts no work when the permission read fails', async () => {
             for (const [name, call] of ED_CALLS) {
                 executeRef.mockResolvedValueOnce({ success: false, error: 'db down' } as any);
