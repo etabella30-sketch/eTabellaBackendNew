@@ -113,15 +113,12 @@ export async function assertCallerCanSeeSessions(
  * The session-list form of SESSION_ACCESS_SQL: which of the ids in $1 (uuid[]) user $2 may see. The
  * WHERE clause after the id test is SESSION_ACCESS_SQL's, word for word (session-access-gate.spec.ts
  * checks that), so a list and a single read cannot disagree. Global admins never reach it.
- * Task 20 fix round 2, F1: until its own commit (transcript lists and paths) it is still the any-status form,
- * SESSION_ACCESS_ANY_STATUS_SQL's clause.
+ * Task 20 fix round 2, F1 (owner 2026-12-05 "Yes, refuse those too"): like SESSION_ACCESS_SQL it needs an ACTIVE team
+ * row, so it is now the one session-list text of @app/permissions (SESSIONS_LIST_ACCESS_SQL, fix round 1), not a second
+ * copy. Its callers (visibleSessionIds: transcript/get_transcripts and the transcript file reads by source path) are not
+ * on the edge-token allowlist, so it has no any-status form.
  */
-export const SESSIONS_ACCESS_BATCH_SQL = `SELECT r."nSesid" FROM "RSessionMaster" r
- WHERE r."nSesid" = ANY($1::uuid[]) AND r."dDelDt" IS NULL
-   AND (EXISTS (SELECT 1 FROM "RSessionDetail" d WHERE d."nSesid" = r."nSesid" AND d."nUserid" = $2
-                  AND NOT public.et_case_access_ended($2, r."nCaseid"))
-     OR EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = r."nCaseid" AND t."nUserid" = $2
-                  AND NOT public.et_case_access_ended($2, r."nCaseid")))`;
+export const SESSIONS_ACCESS_BATCH_SQL = SESSIONS_LIST_ACCESS_SQL;
 
 /**
  * The ids in `ids` (lower-cased) that the token user may see under the socket membership rule, in one

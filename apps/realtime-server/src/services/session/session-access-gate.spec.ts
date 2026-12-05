@@ -176,12 +176,13 @@ describe('the access-limit clause in the session access SQL', () => {
     expect(norm(SESSION_ACCESS_SQL).replace(` AND t."cStatus" = 'A'`, '')).toBe(norm(SESSION_ACCESS_ANY_STATUS_SQL));
   });
 
+  // Task 20 fix round 2, F1: the transcript list / path text needs an ACTIVE team row too (it is SESSIONS_LIST_ACCESS_SQL).
   it('SESSIONS_ACCESS_BATCH_SQL', () => {
     expect(norm(SESSIONS_ACCESS_BATCH_SQL)).toBe(norm(`SELECT r."nSesid" FROM "RSessionMaster" r
  WHERE r."nSesid" = ANY($1::uuid[]) AND r."dDelDt" IS NULL
    AND (EXISTS (SELECT 1 FROM "RSessionDetail" d WHERE d."nSesid" = r."nSesid" AND d."nUserid" = $2
                    AND NOT public.et_case_access_ended($2, r."nCaseid"))
-     OR EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = r."nCaseid" AND t."nUserid" = $2
+     OR EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = r."nCaseid" AND t."nUserid" = $2 AND t."cStatus" = 'A'
                    AND NOT public.et_case_access_ended($2, r."nCaseid")))`));
   });
 

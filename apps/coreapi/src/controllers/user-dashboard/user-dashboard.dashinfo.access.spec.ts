@@ -107,10 +107,11 @@ describe('GET /user-dashboard/dashinfo: the live-session list holds only session
 
     beforeEach(() => jest.clearAllMocks());
 
-    it('the batch rule is realtime-server\'s SESSIONS_ACCESS_BATCH_SQL with the active test on its TeamRelation clause only (fix round 1)', () => {
-        const at = 't."nUserid" = $2 AND NOT';
-        expect(norm(REALTIME_SESSIONS_ACCESS_BATCH_SQL).split(at).length).toBe(2);
-        expect(norm(DASH_SESSIONS_ACCESS_SQL)).toBe(norm(REALTIME_SESSIONS_ACCESS_BATCH_SQL).replace(at, `t."nUserid" = $2 AND ${ACTIVE_TEAM} AND NOT`));
+    // Fix round 2, F1: realtime-server's SESSIONS_ACCESS_BATCH_SQL needs the active row too, so the two are one text now.
+    it('the batch rule is realtime-server\'s SESSIONS_ACCESS_BATCH_SQL, with the active test on its TeamRelation clause only (fix rounds 1 and 2)', () => {
+        expect(DASH_SESSIONS_ACCESS_SQL).toBe(REALTIME_SESSIONS_ACCESS_BATCH_SQL);
+        expect(norm(DASH_SESSIONS_ACCESS_SQL).split(`t."nUserid" = $2 AND ${ACTIVE_TEAM} AND NOT`).length).toBe(2);
+        expect(norm(DASH_SESSIONS_ACCESS_SQL).split(ACTIVE_TEAM).length).toBe(2);
     });
 
     it('drops the sessions of cases the caller is not on (an assigned session kept), in the SP\'s order; other cursors unchanged', async () => {

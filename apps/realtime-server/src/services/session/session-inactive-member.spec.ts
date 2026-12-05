@@ -4,7 +4,7 @@ import { SessionController } from '../../controllers/session/session.controller'
 import { TranscriptController } from '../../controllers/transcript/transcript.controller';
 import { EventsGateway } from '../../events/events.gateway';
 import { assertCallerCanDownloadExport, EXPORT_FILE_SCOPE_SQL } from '../export/export-file-access';
-import { TRANSCRIPT_SESSION_BY_ID_SQL } from '../transcript/transcript-access';
+import { callerCanReadTranscriptFile, TRANSCRIPT_SESSION_BY_ID_SQL, TRANSCRIPT_SESSIONS_BY_PATH_SQL } from '../transcript/transcript-access';
 import { UsersService } from '../users/users.service';
 import { assertCanAddQuickMark, QUICK_MARK_SESSION_SQL } from './quick-mark-gate';
 import { callerCanSeeSession, LIVE_SESSIONS_SQL } from './session-access-gate';
@@ -277,5 +277,71 @@ describe('F1 by-id open: every single-session HTTP check (callerCanSeeSession)',
     // the edge path changes nothing else: an ended member and a stranger are still refused through a box
     expect(await callerCanSeeSession(edge.db as any, { userId: ENDED, isAdmin: false, viaEdgeToken: true } as any, S2)).toBe(false);
     expect(await callerCanSeeSession(edge.db as any, { userId: 'a9999999-9999-4999-8999-999999999999', isAdmin: false, viaEdgeToken: true } as any, S2)).toBe(false);
+  });
+});
+
+describe('F1 transcript lists and paths: transcript/get_transcripts and the file reads by source path (visibleSessionIds)', () => {
+  const T1 = 'b1111111-1111-4111-8111-111111111111'; // published to S1
+  const T2 = 'b1111111-1111-4111-8111-111111111112'; // published to S2
+  const T_OTHER = 'b2222222-2222-4222-8222-222222222222'; // published to S_OTHER
+  const LIST = [
+    { cTransid: T1, cTitle: 'secret 1', nSesid: S1, cPath: 'source_1.json' },
+    { cTransid: T2, cTitle: 'secret 2', nSesid: S2, cPath: 'source_2.json' },
+    { cTransid: T_OTHER, cTitle: 'secret other', nSesid: S_OTHER, cPath: 'source_other.json' },
+  ];
+  const SECRET = { msg: 1, secret: 'testimony' };
+  /** transcript."Transcripts" by source path (TRANSCRIPT_SESSIONS_BY_PATH_SQL). */
+  function other(text: string, params: any[]) {
+    if (text === TRANSCRIPT_SESSIONS_BY_PATH_SQL) return { success: true, data: LIST.filter((t) => t.cPath === params[0]).map((t) => ({ nSesid: t.nSesid })) };
+    return { success: false, error: 'unknown query' };
+  }
+  function build() {
+    const db = { rowQuery: sessionRuleRowQuery(WORLD, other) };
+    const tsvc = {
+      getTranscripts: jest.fn(async () => LIST),
+      getTranscriptFiledata: jest.fn(async () => SECRET),
+      getTranscriptSummary: jest.fn(async () => SECRET),
+    };
+    const transcripts = new TranscriptController(tsvc as any, {} as any, {} as any, { get: () => undefined } as any, {} as any, db as any);
+    return { db, tsvc, transcripts };
+  }
+  let quiet: jest.SpyInstance;
+  beforeAll(() => { quiet = jest.spyOn(console, 'log').mockImplementation(() => { }); }); // the controller logs each query
+  afterAll(() => quiet.mockRestore());
+
+  /** The transcripts each person may list, and so the source files each may read. */
+  const LISTED: Array<[string, any, string[]]> = [
+    ['an inactive team member with no assignment: lists none, reads none', user(INACTIVE), []],
+    ['an inactive team member assigned to S2: only the transcript of S2, as before', user(INACTIVE_ASSIGNED), [T2]],
+    ['an active member: the transcripts of their case', user(ACTIVE), [T1, T2]],
+    ['a platform admin: every transcript, no look-up', user(ADMIN, true), [T1, T2, T_OTHER]],
+    ['an ended active member: none, as before', user(ENDED), []],
+  ];
+
+  it.each(LISTED)('%s', async (_who, u, visible) => {
+    const { db, tsvc, transcripts } = build();
+    const listed: any = await transcripts.gettranscripts({} as any, req(u));
+    expect(listed.map((t: any) => t.cTransid)).toEqual(visible);
+
+    for (const t of LIST) {
+      const read = visible.includes(t.cTransid);
+      await expect(callerCanReadTranscriptFile(db as any, u, t.cPath)).resolves.toBe(read);
+      tsvc.getTranscriptFiledata.mockClear();
+      tsvc.getTranscriptSummary.mockClear();
+      const data = await transcripts.getTranscriptFiledata({ cPath: t.cPath } as any, req(u));
+      const summary = await transcripts.getTranscriptSummary({ cPath: t.cPath } as any, req(u));
+      expect(tsvc.getTranscriptFiledata).toHaveBeenCalledTimes(read ? 1 : 0);
+      expect(tsvc.getTranscriptSummary).toHaveBeenCalledTimes(read ? 1 : 0);
+      if (read) expect([data, summary]).toEqual([SECRET, SECRET]);
+    }
+
+    // every session rule asked is the active-only text; an admin asks none
+    const asked = db.rowQuery.mock.calls.filter(([text]) => text !== TRANSCRIPT_SESSIONS_BY_PATH_SQL);
+    if (u.isAdmin) expect(db.rowQuery).not.toHaveBeenCalled();
+    else expect(asked.length).toBeGreaterThan(0);
+    for (const [text, params] of asked) {
+      expect(isActiveOnlyRule(text)).toBe(true);
+      expect(params[1]).toBe(u.userId);
+    }
   });
 });
