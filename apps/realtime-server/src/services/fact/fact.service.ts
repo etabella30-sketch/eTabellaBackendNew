@@ -1,5 +1,6 @@
 import { DbService } from '@app/global/db/pg/db.service';
-import { ForbiddenException, Inject, Injectable, Optional } from '@nestjs/common';
+import { ForbiddenException, Inject, Injectable, InternalServerErrorException, Optional } from '@nestjs/common';
+import { assertCanReadFactAsTeam, CASE_OBJECT_CHECK_FAILED, CaseAccessGateService, isCaseObjectRefusal } from '@app/global/case-access';
 import { KafkaGlobalService } from '@app/global/utility/kafka/kafka.shared.service';
 import { FeedDataService } from '../feed-data/feed-data.service';
 import type { MarkEventsService } from '../marks/mark-events.service';
@@ -12,7 +13,7 @@ import { assertCanEditFact, assertCanViewFact, callerCanViewFact } from '../fact
 import { assertCanCreateFact } from './fact-create-gate';
 import { assertCanAddQuickMark, assertCanDeleteQuickMark } from '../session/quick-mark-gate';
 import { isDomainError } from '@app/api-kernel';
-import { assertCaseModeWrite, assertQfactShareWrite, assertSameTeamRecipients } from '@app/permissions';
+import { assertCaseModeWrite, assertQfactShareWrite, assertSameTeamRecipients, FACT_NOT_VIEWABLE } from '@app/permissions';
 import { PgRowQuery } from '@app/platform-cloud';
 import { normalizeShareRecipients, shareListJson, shareRecipientIds } from '@app/rt-features/factsheet';
 import { factShareChanges, factShareWriteNotifications, priorFactShares, PriorShare } from '@app/permissions/share-notifications';
@@ -71,6 +72,10 @@ export class FactService {
     // private openFga: OpenFgaService,
     // private factFga: FactFgaService,
     // private issueFga: IssueFgaService,
+    // fact/detail's case-team rule (Task 20 fix round 3, B2): CaseAccessModule is global in RealtimeServerModule, so Nest
+    // injects it; @Optional only for the specs that build FactService in a module without it (the access limit then
+    // cannot pass while CASE_ACCESS_ENFORCE is on: fails closed).
+    @Optional() private gate?: CaseAccessGateService,
   ) { }
 
   liveCaptureContext(target: LiveQfactContextRequest, user: RealtimeUser) {
@@ -161,6 +166,16 @@ export class FactService {
   async getFactDetailById(query: FactDetailReq): Promise<any> {
     // Same bCanView gate as factsheet/detail: et_fact_get_detail_single filters on nFSid alone.
     await assertCanViewFact(this.db, query.nMasterid, query.nFSid);
+    // Task 20 fix round 3 (B2; owner 2026-12-05 "Yes, same rule"): then the FACT's case team (platform admin, ACTIVE
+    // member, or the owner assigned to a session of the case) and its access limit, before the SP. One id, so a refusal
+    // is this route's 403 in the view rule's words; a failed look-up its 500 (fixed text).
+    try {
+      await assertCanReadFactAsTeam(this.gate, this.db, query.nMasterid, query.nFSid, FACT_NOT_VIEWABLE);
+    } catch (error) {
+      if (isCaseObjectRefusal(error, FACT_NOT_VIEWABLE)) throw new ForbiddenException(FACT_NOT_VIEWABLE);
+      if (error instanceof InternalServerErrorException) throw new InternalServerErrorException(CASE_OBJECT_CHECK_FAILED);
+      throw error;
+    }
     query['ref'] = 3;
     let res = await this.db.executeRef(
       'fact_get_detail_single',

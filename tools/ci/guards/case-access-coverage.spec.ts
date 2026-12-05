@@ -182,6 +182,13 @@ const EXPLICIT_CHECKS: Record<string, Record<string, [string, string, ...string[
       'await assertCaseAccessLimit(gate, db, user.userId, [{ nCaseid: scope.nCaseid }], enforced, false);',
       'await assertExportAllowed(db, user.userId, { bAdmin: false, nCaseids: [scope.nCaseid] });',
     ],
+    // Task 20 fix round 3 (B2): one FACT read by nFSid: the fact view rule, then the case team (assertCanReadFactAsTeam:
+    // platform admin, active member, or the session-assigned owner) and the access limit of the FACT's case, before the
+    // SP. Already `resolved` by the interceptor (nFSid); pinned so the team rule stays.
+    'GET /fact/detail': [
+      'apps/realtime-server/src/services/fact/fact.service.ts',
+      'await assertCanReadFactAsTeam(this.gate, this.db, query.nMasterid, query.nFSid, FACT_NOT_VIEWABLE);',
+    ],
   },
 };
 

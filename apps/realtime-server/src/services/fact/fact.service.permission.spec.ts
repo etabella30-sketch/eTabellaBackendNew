@@ -4,6 +4,7 @@ import { FactController } from '../../controllers/fact/fact.controller';
 
 const ME = '11111111-1111-4111-8111-111111111111';
 const FACT = '55555555-5555-4555-8555-555555555555';
+const CASE = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 
 /** What each reader SP answers when it runs: three cursors, like et_fact_get_detail_single. */
 const SP_DATA = [[{ nFSid: FACT, jTexts: ['secret'] }], [{ nIid: 'issue' }], [{ nBundledetailid: 'doc' }]];
@@ -14,6 +15,13 @@ function build(permission: any) {
       if (name === 'fact_permissions') return permission;
       return { success: true, data: SP_DATA };
     }),
+    // Task 20 fix round 3 (B2): fact/detail also asks the case team after the view rule (CASE_OBJECTS_ACCESS_SQL.fact).
+    // This world's caller is an active member of the fact's case; the team rule itself is covered in
+    // controllers/fact/fact.detail.case-team.spec.ts.
+    rowQuery: jest.fn(async (_sql: string, params: any[]) => ({
+      success: true,
+      data: (params[1] as string[]).map((nRefid) => ({ nRefid, nCaseid: CASE, bAdmin: false, bMember: true, bEnded: false })),
+    })),
   };
   return { svc: new FactService(db as any, {} as any), db };
 }
