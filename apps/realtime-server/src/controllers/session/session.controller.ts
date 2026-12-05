@@ -321,10 +321,11 @@ export class SessionController {
     }
 
 
+    // Task 20 fix round 3, F3: the by-id session rule for the token user before the SP (SessionService.getActiveSessionDetailAsCaller).
     @Get('activesession/detail')
     @UsePipes(new ValidationPipe({ transform: true }))
-    async getActiveSessionDetail(@Query() query: ActiveSessionDetailReq): Promise<any> {
-        return await this.sessionService.getActiveSessionDetail(query);
+    async getActiveSessionDetail(@Query() query: ActiveSessionDetailReq, @Req() req: Request): Promise<any> {
+        return await this.sessionService.getActiveSessionDetailAsCaller(query, (req as RealtimeRequest).user);
     }
 
 }

@@ -1334,6 +1334,19 @@ export class SessionService implements OnApplicationBootstrap {
         }
     }
 
+    /**
+     * GET session/activesession/detail (Task 20 fix round 3, F3; owner 2026-12-05 "Implement consistent session
+     * authorisation"): the by-id session-open rule first, as session/realtimedatabysesid: callerCanSeeSession over
+     * SESSION_ACCESS_SQL for the token user (a platform admin, a person assigned to the session, or an ACTIVE team
+     * member of its case, none past the access limit; a deleted session, a non-UUID id or a failed look-up refused).
+     * A refused caller gets this route's failure body and et_realtime_sessiondata never runs. A venue box's relayed
+     * request (`session.detail`, a person's edge token) is checked the same way, after the edge-token authenticator.
+     */
+    async getActiveSessionDetailAsCaller(query: ActiveSessionDetailReq, user: RealtimeUser | undefined): Promise<any> {
+        if (!(await callerCanSeeSession(this.db, user, query?.nSesid))) return { msg: -1, value: 'Failed to fetch' };
+        return this.getActiveSessionDetail(query);
+    }
+
     async getActiveSessionDetail(query: ActiveSessionDetailReq): Promise<any> {
         const res = await this.db.executeRef('realtime_sessiondata', query, this.realtimeSchema);
         if (res.success) {

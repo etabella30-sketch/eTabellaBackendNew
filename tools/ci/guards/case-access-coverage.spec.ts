@@ -199,6 +199,13 @@ const EXPLICIT_CHECKS: Record<string, Record<string, [string, string, ...string[
     // check covers that caller's case instead (F2, realtime-edge-token.ts).
     'GET /doclink/docdetail': [REALTIME_CASE_TEAM_DOCLINK, 'const readable = await this.readable(caller, asked);', REALTIME_DOCLINK_TEAM_READ],
     'GET /doclink/docshared': [REALTIME_CASE_TEAM_DOCLINK, 'const readable = await this.readable(caller, [query.nDocid]);', REALTIME_DOCLINK_TEAM_READ],
+    // Task 20 fix round 3 (F3): one session by nSesid (et_realtime_sessiondata): the by-id session rule for the token user
+    // (callerCanSeeSession: platform admin, session assignment or ACTIVE team row, the ended test included) before the
+    // SP. Already `resolved` by the interceptor (nSesid); pinned so the session rule stays.
+    'GET /session/activesession/detail': [
+      'apps/realtime-server/src/services/session/session.service.ts',
+      "if (!(await callerCanSeeSession(this.db, user, query?.nSesid))) return { msg: -1, value: 'Failed to fetch' };",
+    ],
   },
 };
 
