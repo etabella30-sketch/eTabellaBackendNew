@@ -1,9 +1,9 @@
-import { Inject, Injectable, InternalServerErrorException, Optional } from '@nestjs/common';
+import { ForbiddenException, Inject, Injectable, InternalServerErrorException, Optional } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { Caller, ROW_QUERY, RowQuery, SP_EXECUTOR, SpExecutor } from '@app/api-kernel';
-import { CaseAccessGateService, teamReadableDocLinkIds } from '@app/global/case-access';
+import { assertCanChangeCaseObjectsAsTeam, CaseAccessGateService, isCaseObjectRefusal, teamReadableDocLinkIds } from '@app/global/case-access';
 import { DbService } from '@app/global/db/pg/db.service';
-import { isObjectId, parseDocIds } from '@app/permissions';
+import { DOCLINK_DELETE_REFUSED, DOCLINK_OWNER_SESSION_ASSIGNED_SQL, isObjectId, parseDocIds } from '@app/permissions';
 import { DOCLINK_WRITES, DocLinkDetailFields, DocLinkIdFields, DocLinkService, DocLinkWrites, fetchFailed } from '@app/rt-features/doclink';
 
 /**
@@ -55,6 +55,23 @@ export class CaseTeamDocLinkService extends DocLinkService {
     if (readable === null) return fetchFailed();
     if (!readable.length) return [];
     return super.shared(caller, query);
+  }
+
+  /**
+   * Task 26 (C1 writes, audit §3.2): doclink/docdelete (also the box relay row doclink.delete, sent with the person's
+   * edge token). Before the owner gate and the SP (DOCLINK_WRITES), Task 20 fix round 3 B2's rule for the verified
+   * caller: a platform admin, an ACTIVE member of the DocLink's case, or its owner assigned to a session of that case
+   * (DOCLINK_OWNER_SESSION_ASSIGNED_SQL); then the access limit of that case (its 403 / 503 pass). A refusal is the
+   * owner gate's own 403 words; a failed look-up a 500 with fixed text; nothing is deleted for either.
+   */
+  async remove(caller: Caller, body: DocLinkIdFields): Promise<unknown> {
+    try {
+      await assertCanChangeCaseObjectsAsTeam(this.gate, this.db(), 'docLink', caller?.userId, [body?.nDocid], DOCLINK_OWNER_SESSION_ASSIGNED_SQL, DOCLINK_DELETE_REFUSED);
+    } catch (error) {
+      if (isCaseObjectRefusal(error, DOCLINK_DELETE_REFUSED)) throw new ForbiddenException(DOCLINK_DELETE_REFUSED);
+      throw error;
+    }
+    return super.remove(caller, body);
   }
 
   /** The ids the team rule keeps; null when a look-up failed (logged there, never answered). The limit's 403 / 503 leave as they are. */

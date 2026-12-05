@@ -53,9 +53,10 @@ describe('production TranscriptModule Factsheet wiring', () => {
       throw new Error(`Unexpected stored procedure: ${name}`);
     }),
     rowQuery: jest.fn(async (sql: string, params: unknown[]) => {
-      // Task 26 (C1 reads): factsheet/* reads ask the FACT's case team first (CaseTeamFactsheetService). OWNER is an
-      // active member of the FACT's case; OTHER is on no team and owns nothing (no own-work row).
-      if (sql === CASE_OBJECTS_ACCESS_SQL.fact) {
+      // Task 26 (C1): factsheet/* reads and doclink/docdelete ask the FACT's / DocLink's case team first
+      // (CaseTeamFactsheetService, CaseTeamDocLinkService). OWNER is an active member of that case; OTHER is on no team
+      // and owns nothing (no own-work row).
+      if (sql === CASE_OBJECTS_ACCESS_SQL.fact || sql === CASE_OBJECTS_ACCESS_SQL.docLink) {
         return { success: true, data: (params[1] as string[]).map((nRefid) => ({ nRefid, nCaseid: CASE, bAdmin: false, bMember: params[0] === OWNER, bEnded: false })) };
       }
       return { success: true, data: sql === DOCLINK_DELETE_ACCESS_SQL ? [{ bAllowed: params[1] === OWNER }] : [] };

@@ -106,6 +106,7 @@ const REALTIME_FACT_TEAM_LIST: [string, ...string[]] = [
 ];
 const REALTIME_CASE_TEAM_FACTSHEET = 'apps/realtime-server/src/services/factsheet/case-team-factsheet.service.ts';
 const REALTIME_FACTSHEET_TEAM = 'await assertCanReadFactAsTeam(this.gate, this.db(), caller?.userId, query?.nFSid, FACT_NOT_VIEWABLE);';
+const DOCLINK_DELETE_TEAM = "await assertCanChangeCaseObjectsAsTeam(this.gate, this.db(), 'docLink', caller?.userId, [body?.nDocid], DOCLINK_OWNER_SESSION_ASSIGNED_SQL, DOCLINK_DELETE_REFUSED);";
 const REALTIME_CASE_TEAM_DOCLINK = 'apps/realtime-server/src/services/doclink/case-team-doclink.service.ts';
 const REALTIME_DOCLINK_TEAM_READ = 'return await teamReadableDocLinkIds(this.gate, this.db(), caller?.userId, ids);';
 const CASE_OBJECT_TEAM_READ_LIMITS = [
@@ -187,6 +188,9 @@ const EXPLICIT_CHECKS: Record<string, Record<string, [string, string, ...string[
     // keeps the DocLinks of cases the caller is an active member of (or all, for a platform admin) and runs the limit
     // of those cases (readableCaseObjectIds). realtime-server's docdetail (the shared DocLinkService) is unchanged.
     'GET /doclink/docdetail': ['apps/coreapi/src/services/doclink/case-team-doclink.service.ts', "readableCaseObjectIds(this.gate, this.db(), 'docLink'"],
+    // Task 26 (C1 writes): docdelete runs the case team (platform admin, active member, or the session-assigned owner)
+    // and the access limit of the DocLink's case before the owner gate and the SP. Before: uncovered.
+    'POST /doclink/docdelete': ['apps/coreapi/src/services/doclink/case-team-doclink.service.ts', DOCLINK_DELETE_TEAM],
     // Task 20 fix round 3 (B2): the single-FACT list reads run the fact view rule, then the case team
     // (assertCanReadFactAsTeam: platform admin, active member, or the session-assigned owner) and the access limit of
     // the FACT's case, before the SP. Already `resolved` by the interceptor (nFSid); pinned so the team rule stays.
@@ -262,6 +266,9 @@ const EXPLICIT_CHECKS: Record<string, Record<string, [string, string, ...string[
     // same helper (fix round 3b, I1: the earlier edge-online early return is gone).
     'GET /doclink/docdetail': [REALTIME_CASE_TEAM_DOCLINK, 'const readable = await this.readable(caller, asked);', REALTIME_DOCLINK_TEAM_READ],
     'GET /doclink/docshared': [REALTIME_CASE_TEAM_DOCLINK, 'const readable = await this.readable(caller, [query.nDocid]);', REALTIME_DOCLINK_TEAM_READ],
+    // Task 26 (C1 writes): docdelete (also the box relay row doclink.delete, with the person's edge token) runs the
+    // case team and the access limit before the owner gate and the SP. Before: uncovered.
+    'POST /doclink/docdelete': [REALTIME_CASE_TEAM_DOCLINK, DOCLINK_DELETE_TEAM],
     // Task 20 fix round 3 (F3): one session by nSesid (et_realtime_sessiondata): the by-id session rule for the token user
     // (callerCanSeeSession: platform admin, session assignment or ACTIVE team row, the ended test included) before the
     // SP. Already `resolved` by the interceptor (nSesid); pinned so the session rule stays.
