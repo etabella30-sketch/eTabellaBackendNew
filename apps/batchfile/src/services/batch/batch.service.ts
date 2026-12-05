@@ -1,5 +1,6 @@
 import { DbService } from '@app/global/db/pg/db.service';
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
+import { resolveInside } from '@app/global/utility/filesystem/safe-path';
 import { UtilityService } from '../../utility/utility.service';
 import { InjectQueue } from '@nestjs/bull';
 import { Queue } from 'bull';
@@ -78,8 +79,8 @@ export class BatchService {
     }
 
     async getUploadedFileCols(query: batchDwdpathReq): Promise<batchdownloadRes> {
-        const filename: string = query.cPath;
-        const filePath = path.join(this.filepath, filename);
+        const filePath = resolveInside(this.filepath, query.cPath);
+        if (!filePath) throw new BadRequestException('Invalid file path');
         let res: batchdownloadRes = await this.uploadFileCols(filePath);
         try {
             return res;
@@ -90,7 +91,8 @@ export class BatchService {
 
 
     async uploadfiledata(body: batchUploadReq): Promise<batchdownloadRes> {
-        let path = this.filepath + body.cPath;
+        const path = resolveInside(this.filepath, body.cPath);
+        if (!path) throw new BadRequestException('Invalid file path');
         try {
 
             this.logService.info(`Fatch file upload request Request File path is ${body.cPath} for case ${body.nCaseid} by user ${body.nMasterid}`, this.logApp);
@@ -139,14 +141,16 @@ export class BatchService {
     downloadFile(query: batchDwdpathReq, res: any) {
         console.log('Download batch file req', query)
         const fileuri: string = query.cPath;
-        const filePath = path.join(this.filepath, fileuri);
+        const filePath = resolveInside(this.filepath, fileuri);
+        if (!filePath) {
+            this.logService.error(`Refused download path outside ASSETS by user ${query.nMasterid}`, this.logApp);
+            return res.status(400).json({ message: 'Invalid file path' });
+        }
         this.logService.info(`Download file by user ${query.nMasterid}`, this.logApp);
-        res.download(filePath, fileuri, (err) => {
+        res.download(filePath, path.basename(filePath), (err) => {
             if (err) {
-                this.logService.info(`Error while download file ${err}`, this.logApp);
-                res.status(500).send({
-                    message: 'Could not download the file. ' + err,
-                });
+                this.logService.error(`Error while download file ${err}`, this.logApp);
+                if (!res.headersSent) res.status(500).send({ message: 'Could not download the file.' });
             }
         });
     }

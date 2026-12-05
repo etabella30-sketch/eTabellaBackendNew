@@ -73,6 +73,29 @@ describe('production TeamSetupModule access control', () => {
     expect(redis.deleteValue).toHaveBeenCalledWith(`user/${TARGET}`);
   });
 
+  // Migration E review E1: the team step (et_user_team_management) can deadlock with a role change from the global page
+  // on the same person and case (40P01). The answer is the normal "try again", without the database text; no retry.
+  it('userbuilder answers a deadlock in the team step with "try again" and no database text', async () => {
+    admin = true;
+    const TEAM = '66666666-6666-4666-8666-666666666666';
+    const edit = { nUserid: TARGET, cFname: 'Mia', cLname: 'Member', cEmail: 'mia@example.test', nTZid: 1, nCaseid: CASE, nTeamid: TEAM, permission: 'E' };
+    db.executeRef.mockImplementation((async (sp: string) => (sp === 'user_team_management'
+      ? { success: false, error: { code: '40P01', message: 'deadlock detected', detail: 'relation "UserPermission"' } }
+      : { success: true, data: [[{ msg: 1, value: 'Saved', nUserid: TARGET }]] })) as never);
+    try {
+      const res = await request(app.getHttpServer()).post('/team-setup/userbuilder')
+        .set('Cookie', `access_token=${token()}`).send({ ...edit, nMasterid: FORGED });
+      expect(res.status).toBe(201);
+      expect(res.body).toEqual({ msg: -1, value: 'Roles are being updated, try again' });
+      expect(res.text).not.toContain('UserPermission');
+      expect(res.text).not.toContain('deadlock');
+      expect(db.executeRef.mock.calls.map((c: unknown[]) => c[0])).toEqual(['userbuilder', 'user_team_management']);
+      expect((db.executeRef.mock.calls as unknown[][])[1][1]).toEqual(expect.objectContaining({ nUserid: TARGET, nTeamid: TEAM, nMasterid: USER }));
+    } finally {
+      db.executeRef.mockImplementation((async () => ({ success: true, data: [[{ msg: 1 }]] })) as never);
+    }
+  });
+
   it('denies team assignment to a non-admin before any write', async () => {
     const res = await request(app.getHttpServer()).post('/team-setup/assignteam')
       .set('Cookie', `access_token=${token()}`).send({ nCaseid: CASE, nMasterid: FORGED });

@@ -168,6 +168,56 @@ describe('TeamSetupService userbuilder / userdelete authorization', () => {
         });
     });
 
+    /*
+     * Migration E review E1: et_user_team_management (UserPermission, then TeamRelation) and the global page's
+     * et_global_userrole_set (TeamRelation, then UserPermission) can deadlock on the same person in the same case.
+     * PostgreSQL aborts one side (SQLSTATE 40P01) and rolls it back. The aborted request answers "try again"; nothing
+     * is retried automatically.
+     */
+    describe('a deadlock with the global role change (40P01)', () => {
+        const BUSY = { msg: -1, value: 'Roles are being updated, try again' };
+        const DEADLOCK_OBJECT = { code: '40P01', message: 'deadlock detected', detail: 'Process 1 waits for ShareLock on transaction 2; relation "UserPermission"' };
+        const teamStepFails = (error: unknown) => {
+            const base = executeRef.getMockImplementation()!;
+            executeRef.mockImplementation(async (sp: string, params: any) =>
+                (sp === 'user_team_management' ? { success: false, error } : base(sp, params)));
+        };
+
+        it.each([
+            ['its message', 'deadlock detected'],
+            ['the 40P01 error object', DEADLOCK_OBJECT],
+        ])('case admin: answers %s as "try again", one call, no database text', async (_label, error) => {
+            teamStepFails(error);
+            const res = await service.userBuilder(memberEdit(), asUser);
+            expect(res).toEqual(BUSY);
+            expect(JSON.stringify(res)).not.toContain('UserPermission');
+            expect(spCalls('user_team_management')).toHaveLength(1);
+        });
+
+        it('case admin: other failures stay as they were', async () => {
+            teamStepFails('write failed');
+            expect(await service.userBuilder(memberEdit(), asUser)).toEqual({ msg: -1, value: 'Update failed', error: 'write failed' });
+        });
+
+        it.each([
+            ['its message', 'deadlock detected'],
+            ['the 40P01 error object', DEADLOCK_OBJECT],
+        ])('global admin edit: answers %s in the team step as "try again" (the profile save is not repeated)', async (_label, error) => {
+            teamStepFails(error);
+            const res = await service.userBuilder({ ...memberEdit(), nMasterid: GLOBAL_ADMIN } as UserBuilderReq, asAdmin);
+            expect(res).toEqual(BUSY);
+            expect(JSON.stringify(res)).not.toContain('UserPermission');
+            expect(spCalls('userbuilder')).toHaveLength(1);
+            expect(spCalls('user_team_management')).toHaveLength(1);
+        });
+
+        it("global admin edit: another failure of the team step is still not reported (unchanged; see the report)", async () => {
+            teamStepFails('write failed');
+            expect(await service.userBuilder({ ...memberEdit(), nMasterid: GLOBAL_ADMIN } as UserBuilderReq, asAdmin))
+                .toEqual({ msg: 1, value: 'Saved', nUserid: MEMBER });
+        });
+    });
+
     describe('everyone else', () => {
         it('cannot edit another user', async () => {
             caseAdminOf = [];
