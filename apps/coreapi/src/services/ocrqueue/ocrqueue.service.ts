@@ -1,5 +1,6 @@
 import { DbService } from '@app/global/db/pg/db.service';
 import { Injectable } from '@nestjs/common';
+import { isCaseAccessEnforced } from '@app/global/case-access/case-access.interceptor';
 import { OCRFilelistQueue } from '../../interfaces/ocrqueue.interface';
 
 /**
@@ -10,6 +11,13 @@ export const OCR_MEMBER_SCOPE_SQL =
   `SELECT COALESCE(array_agg(DISTINCT ol."nCaseid"), '{}') AS "aCases", COALESCE(array_agg(DISTINCT ol."nUserid"), '{}') AS "aUsers" ` +
   `FROM "OCRLog" ol JOIN "TeamRelation" tr ON tr."nCaseid" = ol."nCaseid" AND tr."nUserid" = $1::uuid AND tr."cStatus" = 'A' ` +
   `WHERE ol."cStatus" NOT IN ('C', 'F')`;
+
+/**
+ * Task 31 fix round 2 (fix1-M3): OCR_MEMBER_SCOPE_SQL with the access limit, asked while CASE_ACCESS_ENFORCE is on: a
+ * case whose access has ended for $1 is not listed (nor its uploaders).
+ */
+export const OCR_MEMBER_SCOPE_LIMIT_SQL =
+  OCR_MEMBER_SCOPE_SQL + ` AND NOT public.et_case_access_ended($1::uuid, ol."nCaseid")`;
 
 @Injectable()
 export class OcrqueueService {
@@ -26,7 +34,8 @@ export class OcrqueueService {
         // not a platform admin: only the caller's active cases and their uploaders; fail closed
         const [cases, users] = [(res.data || [])[0] || [], (res.data || [])[1] || []];
         const me = query?.nMasterid;
-        const scope = me ? await this.db.rowQuery(OCR_MEMBER_SCOPE_SQL, [me]) : null;
+        const text = isCaseAccessEnforced() ? OCR_MEMBER_SCOPE_LIMIT_SQL : OCR_MEMBER_SCOPE_SQL;
+        const scope = me ? await this.db.rowQuery(text, [me]) : null;
         const row = scope?.success ? scope.data?.[0] : null;
         if (!row) return [[], []];
         const aCases = new Set<string>((row.aCases || []).map((x: string) => String(x).toLowerCase()));
