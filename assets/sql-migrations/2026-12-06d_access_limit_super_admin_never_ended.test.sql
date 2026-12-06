@@ -1,6 +1,6 @@
 -- 2026-12-06d_access_limit_super_admin_never_ended.test.sql
 --
--- Scratch-database test of 2026-12-06c_access_limit_case_admin_target.up.sql (Task 27 R1). The .down.sql is not run.
+-- Scratch-database test of 2026-12-06d_access_limit_super_admin_never_ended.up.sql (Task 27 R2). The .down.sql is not run.
 --
 -- Where it may run: ONLY a NEW, EMPTY database whose name starts with etabella_scratch_acl_ (refuses any other, and one
 -- that already has "UserMaster"). It creates the tables the functions read (cut down, as 2026-12-05's test does), the
