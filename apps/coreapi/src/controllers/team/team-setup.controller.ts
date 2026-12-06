@@ -7,6 +7,7 @@ import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { TeamBuilderReq, TeamBuilderRes, UserBuilderReq, UserBuilderRes, teamSetup, teamSetupRes,UserDeleteReq,UserDeleteRes, TeamDeleteReq, TeamDeleteRes, UiModeReq, UiModeRes } from '../../interfaces/team-setup.interface';
 import { LogInterceptor } from '@app/global/interceptor/log.interceptor';
 import { ApiId } from '@app/global/decorator/apiid';
+import { ACCESS_LIMIT_AUDITED } from '../../services/team/team-setup/access-limit-audit';
 
 @ApiBearerAuth('JWT')
 @ApiTags('team-setup')
@@ -65,8 +66,11 @@ export class TeamSetupController {
     }
 
     @Post('accesslimit')
-    async setAccessLimit(@Body() body: AccessLimitSetReq): Promise<any> {
-        return this.teamService.setAccessLimit(body);
+    async setAccessLimit(@Body() body: AccessLimitSetReq, @Req() req?: Request): Promise<any> {
+        const out = await this.teamService.setAccessLimit(body);
+        // Task 27 R3: the service wrote the audit entry; AccessLimitAuditMiddleware writes none for this request.
+        if (req) (req as any)[ACCESS_LIMIT_AUDITED] = true;
+        return out;
     }
 
     @Post('assignteam')

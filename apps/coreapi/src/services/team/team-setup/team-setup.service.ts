@@ -7,6 +7,8 @@ import { isCaseAdmin } from '@app/global/middleware/case.admin.middleware';
 import { Request } from 'express';
 import { CaseAccessGateService, announceCaseAccessChanged } from '@app/global/case-access';
 import { KafkaGlobalService } from '@app/global/utility/kafka/kafka.shared.service';
+import { EventLogService } from '@app/global/utility/event-log/event-log.service';
+import { ACCESS_LIMIT_OLD_SQL, ACCESS_LIMIT_REFUSAL_CODES, writeAccessLimitAudit } from './access-limit-audit';
 import { AccessLimitListReq, AccessLimitSetReq, HighlightPrefsQuery, HighlightPrefsReq, HighlightPrefsRes, UiModeQuery } from '../../../interfaces/team-setup.interface';
 import { caseUserRow, sameId } from '../team-access';
 import { isDeadlock, rolesBusy } from '../../permission/roles-busy';
@@ -21,7 +23,8 @@ export class TeamSetupService {
   private readonly logger = new Logger(TeamSetupService.name);
     /** kafka (Task 24): CASE-ACCESS-CHANGED after a write that can end someone's access, so open live rooms are re-checked. */
     constructor(private db: DbService, private passHash: PasswordHashService, public rds: RedisDbService, private gate: CaseAccessGateService,
-        @Optional() private readonly kafka?: KafkaGlobalService
+        @Optional() private readonly kafka?: KafkaGlobalService,
+        @Optional() private readonly eventLog?: EventLogService
         // , private openFgaService: OpenFgaService
     ) { }
 
@@ -209,16 +212,43 @@ export class TeamSetupService {
         return { msg: -1, value: 'Could not read the access limits' };
     }
 
-    /** Sets or clears one person's access end in a case; the gate's cached verdict for them is dropped at once on success. */
+    /**
+     * Sets or clears one person's access end in a case; the gate's cached verdict for them is dropped at once on success.
+     * Task 27 R3: every outcome (set, clear, refusal, failure) writes one audit entry with the old and new value. The
+     * audit write never throws and never changes the answer (access-limit-audit.ts).
+     */
     async setAccessLimit(body: AccessLimitSetReq): Promise<any> {
+        const dOld = await this.readAccessLimit(body.nCaseid, body.nUserid);
         const res = await this.db.executeRef('case_accesslimit_set', body);
         const row = res.success ? res.data?.[0]?.[0] : undefined;
-        if (!row) return { msg: -1, value: 'Could not save the access limit' };
+        const audit = { actor: body.nMasterid, nCaseid: body.nCaseid, nUserid: body.nUserid, dOld, dRequested: body.dAccessEnd };
+        if (!row) {
+            await writeAccessLimitAudit(this.eventLog, this.logger, { ...audit, dNew: dOld, cResult: 'failed', cCode: 'db_error' });
+            return { msg: -1, value: 'Could not save the access limit' };
+        }
         if (Number(row.msg) === 1) {
             this.gate.forget(body.nUserid, body.nCaseid);
             void announceCaseAccessChanged(this.kafka, body.nCaseid, [body.nUserid]);
+            const dNew = 'dAccessEnd' in row ? row.dAccessEnd : body.dAccessEnd;
+            await writeAccessLimitAudit(this.eventLog, this.logger, {
+                ...audit, dNew, cResult: 'updated', cCode: dNew === null || dNew === undefined ? 'cleared' : 'set',
+            });
+        } else {
+            const cCode = ACCESS_LIMIT_REFUSAL_CODES[String(row.value)] ?? 'refused';
+            await writeAccessLimitAudit(this.eventLog, this.logger, { ...audit, dNew: dOld, cResult: 'refused', cCode });
         }
         return row;
+    }
+
+    /** The person's limit before a change (null = none); undefined when it could not be read. Never throws. */
+    private async readAccessLimit(nCaseid: unknown, nUserid: unknown): Promise<unknown> {
+        try {
+            const res = await this.db.rowQuery(ACCESS_LIMIT_OLD_SQL, [nCaseid, nUserid]);
+            if (!res?.success || !res.data?.[0]) return undefined;
+            return res.data[0].dOld ?? null;
+        } catch {
+            return undefined;
+        }
     }
 
     async deleteUser(body: UserDeleteReq, req: Request): Promise<UserDeleteRes> {

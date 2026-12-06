@@ -8,6 +8,7 @@ import { TeamDataService } from '../../services/team/team-data/team-data.service
 import { PasswordHashService } from '@app/global/utility/cryptography/password-hash.service';
 import { CaseAccessModule } from '@app/global/case-access';
 import { CaseAdminMiddleware } from '@app/global/middleware/case.admin.middleware';
+import { AccessLimitAuditMiddleware } from '../../services/team/team-setup/access-limit-audit';
 
 @Module({
     imports: [SharedModule, CaseAccessModule],
@@ -19,6 +20,11 @@ export class TeamSetupModule implements NestModule {
         consumer
             .apply(JwtMiddleware)
             .forRoutes(TeamSetupController, TeamDataController),
+            // Task 27 R3: audits a refusal that ends the request before the service runs (CaseAdminMiddleware, the
+            // validation pipe, the case access interceptor). Registered after JwtMiddleware, which stamps the actor.
+            consumer
+                .apply(AccessLimitAuditMiddleware)
+                .forRoutes({ path: 'team-setup/accesslimit', method: RequestMethod.POST }),
             consumer
                 .apply(CaseAdminMiddleware)
                 .forRoutes(
