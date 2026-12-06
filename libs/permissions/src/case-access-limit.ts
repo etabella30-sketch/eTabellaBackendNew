@@ -117,9 +117,11 @@ export const CASE_OF_REFS_SQL: Readonly<Record<Exclude<CaseRefKind, 'case'>, str
  *  - bEnded: their limit there has passed (et_case_access_ended); read only while CASE_ACCESS_ENFORCE is on.
  *  - bRevoked: they have rows in the case but none is active. Such a person was made inactive and is refused every
  *    case-scoped request, whatever the switch says. Task 30 fix round 1 (C1, controller ruling 2026-12-06): a session
- *    assignment does not change this answer. An inactive row is treated exactly like no row, so what an assignment
- *    allows a person with no row (the live session through the session gate, the own-work exception) is granted only
- *    on the routes marked @CaseAccessAssignmentRoute and inside the own-work helpers, never case-wide.
+ *    assignment does not change this answer. An inactive row is treated exactly like no row ("inactive = removed"),
+ *    so what an assignment allows a person with no row is granted to them too, and only where it is granted to a
+ *    person with no row: the routes marked @CaseAccessAssignmentRoute and the own-work helpers (the route's own rule),
+ *    and (Task 31) the routes marked @CaseAccessSessionRoute: 'session' = the assigned session only, 'case' = the
+ *    route's own rows (B2). Never every route of the case.
  */
 export const CASE_ACCESS_STATE_BATCH_SQL =
   'SELECT ids.id::text AS "nCaseid", ' +
@@ -175,7 +177,9 @@ export const CASE_ACCESS_REVOKED_MESSAGE = 'You do not have access to this case.
  *  - the routes marked @CaseAccessSessionRoute, where an assignment to a realtime session lets the person through:
  *      'session' (B1 + SESSION_ACCESS_SQL): every session the request names in that case is one the person is assigned
  *                to (RSessionDetail."dDelDt" IS NULL, session not deleted); a request that names no session there is
- *                refused. For the live-session reads.
+ *                refused. Every other child ref of that case in the request (document, bundle, section, task,
+ *                export, upload, presentation) is refused too; a fact ref passes only when the person owns it
+ *                (CASE_ACCESS_FACT_OWNED_SQL; Task 31 fix round 1, I1). For the live-session reads.
  *      'case'    (B2 own work): the person is assigned to a session of that case that is not deleted (the assignment
  *                clause of CASES_LIST_AUDIENCE_SQL). For the routes that only return or change the caller's own rows.
  * With the access limit on (CASE_ACCESS_ENFORCE) an assignment whose case access has ended does not count.
@@ -226,6 +230,17 @@ export const CASE_ACCESS_CASE_ASSIGNED_SQL =
   'WHERE r."nCaseid" = ids.id AND r."dDelDt" IS NULL AND d."nUserid" = $1::uuid AND d."dDelDt" IS NULL) AS "bAssigned", ' +
   'public.et_case_access_ended($1::uuid, ids.id) AS "bEnded" ' +
   'FROM unnest($2::uuid[]) WITH ORDINALITY AS ids(id, ord) ORDER BY ids.ord';
+
+/**
+ * Task 31 fix round 1 (review I1): $1 = nUserid, $2 = uuid[] of fact ids. One row per element of $2, in its order:
+ * { nFSid, bOwned }. bOwned: the fact exists and the person is its owner (FactMaster."nUserid", the owner test of
+ * FACT_OWNER_SESSION_ASSIGNED_SQL, the B1 own-work rule). Under the 'session' scope a fact ref of a case where the
+ * person has no active row passes only when they own it.
+ */
+export const CASE_ACCESS_FACT_OWNED_SQL =
+  'SELECT ids.id::text AS "nFSid", COALESCE(f."nUserid" = $1::uuid, false) AS "bOwned" ' +
+  'FROM unnest($2::uuid[]) WITH ORDINALITY AS ids(id, ord) ' +
+  'LEFT JOIN "FactMaster" f ON f."nFSid" = ids.id ORDER BY ids.ord';
 
 /** CASE_ACCESS_CASE_ASSIGNED_SQL with the switch off. */
 export const CASE_ACCESS_CASE_ASSIGNED_MEMBERSHIP_SQL = CASE_ACCESS_CASE_ASSIGNED_SQL.replace(

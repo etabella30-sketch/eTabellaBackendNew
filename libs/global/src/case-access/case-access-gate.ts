@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import {
   CASE_ACCESS_CASE_ASSIGNED_MEMBERSHIP_SQL,
   CASE_ACCESS_CASE_ASSIGNED_SQL,
+  CASE_ACCESS_FACT_OWNED_SQL,
   CASE_ACCESS_MEMBERSHIP_BATCH_SQL,
   CASE_ACCESS_SESSION_ASSIGNED_MEMBERSHIP_SQL,
   CASE_ACCESS_SESSION_ASSIGNED_SQL,
@@ -17,7 +18,10 @@ import { DbService } from '../db/pg/db.service';
 export type CaseAccessVerdict =
   | { kind: 'pass' }
   | { kind: 'ended'; nCaseid: string }
-  /** Task 30 R1: rows in the case, none active, no session assignment: refused whatever CASE_ACCESS_ENFORCE says. */
+  /**
+   * Task 30 R1: rows in the case, none active: refused whatever CASE_ACCESS_ENFORCE says. Inactive = removed: on the
+   * routes where an assignment covers a person with no row (@CaseAccessSessionRoute, the allow-list) it covers them too.
+   */
   | { kind: 'revoked'; nCaseid: string }
   /** Task 31 (review C2): no team row in the case at all, asked for with `noAccess` (the HTTP gate) and not covered by an assignment. */
   | { kind: 'no_access'; nCaseid: string }
@@ -243,8 +247,27 @@ export class CaseAccessGate {
   ): Promise<Map<string, { bEnded: boolean }> | null> {
     const out = new Map<string, { bEnded: boolean }>();
     const wanted = new Set(outside);
-    const sessions = refs.map((ref, i) => ({ ref, nCaseid: caseOfRef[i] }))
-      .filter(({ ref, nCaseid }) => ref.kind === 'session' && typeof nCaseid === 'string' && wanted.has(nCaseid));
+    const inOutside = refs.map((ref, i) => ({ ref, nCaseid: caseOfRef[i] }))
+      .filter(({ nCaseid }) => typeof nCaseid === 'string' && wanted.has(nCaseid));
+    // Task 31 fix round 1 (I1): the assigned session covers its case for the session only. A case where the request
+    // also names a document, bundle, section, task, export, upload or presentation is not covered (no_access); a fact
+    // is allowed only when the person owns it (B1 own work).
+    const blocked = new Set<string>();
+    for (const { ref, nCaseid } of inOutside) {
+      if (ref.kind !== 'case' && ref.kind !== 'session' && ref.kind !== 'fact') blocked.add(nCaseid as string);
+    }
+    const facts = inOutside.filter(({ ref, nCaseid }) => ref.kind === 'fact' && !blocked.has(nCaseid as string));
+    if (facts.length) {
+      const ids = facts.map(({ ref }) => ref.id);
+      const rows = await this.deps.query(CASE_ACCESS_FACT_OWNED_SQL, [userId, ids]);
+      if (!Array.isArray(rows) || rows.length !== ids.length) return null;
+      for (let i = 0; i < ids.length; i++) {
+        const row = rows[i];
+        if (row === null || typeof row !== 'object' || !sameId(row.nFSid, ids[i]) || typeof row.bOwned !== 'boolean') return null;
+        if (!row.bOwned) blocked.add(facts[i].nCaseid as string);
+      }
+    }
+    const sessions = inOutside.filter(({ ref, nCaseid }) => ref.kind === 'session' && !blocked.has(nCaseid as string));
     if (!sessions.length) return out;
     const ids = sessions.map(({ ref }) => ref.id);
     const rows = await this.deps.query(limit ? CASE_ACCESS_SESSION_ASSIGNED_SQL : CASE_ACCESS_SESSION_ASSIGNED_MEMBERSHIP_SQL, [userId, ids]);
