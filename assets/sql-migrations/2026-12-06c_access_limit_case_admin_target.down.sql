@@ -3,7 +3,7 @@
 -- Rollback of 2026-12-06c_access_limit_case_admin_target.up.sql: puts back the 2026-12-05 bodies of
 -- et_case_accesslimit_list (no bCaseAdmin) and et_case_accesslimit_set (a Case Admin may again limit another Case Admin).
 -- CREATE OR REPLACE FUNCTION only; no row is changed. NOT run by the test. Apply 2026-12-06d's down script first if
--- 2026-12-06d is applied (its set body builds on this one).
+-- 2026-12-06d is applied (its set body builds on this one); the order guard below refuses otherwise (fix round 1, M7).
 -- Run (with the owner's approval of this exact operation):
 --   psql ... -d etabella_tech_uuid -v ON_ERROR_STOP=1 -f 2026-12-06c_access_limit_case_admin_target.down.sql
 
@@ -11,6 +11,19 @@ BEGIN;
 DO $$ BEGIN
   IF current_database() <> COALESCE(NULLIF(current_setting('etabella.expected_database', true), ''), 'etabella_tech_uuid') THEN
     RAISE EXCEPTION 'Wrong database for the access limit case admin rollback';
+  END IF;
+END $$;
+
+-- Order guard (Task 27 fix round 1, M7): while 2026-12-06d is applied, putting back the 12-05 set body would drop the
+-- 06d rule (a super admin may clear an admin's limit) and the Case Admin rule, and leave 06d's et_case_access_ended in
+-- place. Refuse; the exception aborts the transaction, so nothing is changed.
+DO $$
+DECLARE
+  h_set text := (SELECT md5(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) FROM pg_proc p
+                  WHERE p.oid = to_regprocedure('public.et_case_accesslimit_set(json, refcursor)'));
+BEGIN
+  IF h_set = '365168ab212a760ef679c43f99574dc1' THEN
+    RAISE EXCEPTION 'et_case_accesslimit_set is the 2026-12-06d body: run 2026-12-06d_access_limit_super_admin_never_ended.down.sql first; nothing was changed';
   END IF;
 END $$;
 
