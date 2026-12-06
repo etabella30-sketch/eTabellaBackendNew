@@ -38,8 +38,11 @@ const rel = (p: string): string => path.relative(ROOT, p).split(path.sep).join('
 /** Files whose SQL reads the ended rule (Task 27 report A.2). */
 const USERS_OF_THE_RULE = [
   'apps/coreapi/src/modules/notifications/notifications.query.ts',
+  'apps/coreapi/src/services/bundle/recent-files-gate.ts', // Task 31 fix round 2, out of scope 2
+  'apps/coreapi/src/services/ocrqueue/ocrqueue.service.ts', // Task 31 fix round 2, fix1-M3
   'apps/coreapi/src/services/doclink/doclink-create-gate.ts',
   'apps/coreapi/src/services/user-dashboard/activity-feed.query.ts',
+  'apps/presentation/src/services/code-table-access.ts', // Task 31 fix round 2, fix1-M6
   'apps/realtime-server/src/events/realtime-access-sweep.ts',
   'apps/realtime-server/src/events/realtime-socket-access.ts',
   'apps/realtime-server/src/services/session/realtime-entry.service.ts',

@@ -12,6 +12,7 @@ import { RedisCacheService } from '../../services/redis-cache/redis-cache/redis-
 import { downloadChangeSerialReq, downloadSFileReq, downloadSFileRes } from '../../interfaces/bundle.management';
 import { SavedSearchDeleteReq, SavedSearchListReq, SavedSearchRes, SavedSearchSaveReq } from '../../interfaces/savedsearch.interface';
 import { CaseAccessAssignmentRoute, CaseAccessSessionRoute } from '@app/permissions';
+import { CallerIsAdmin } from '@app/global/case-access';
 
 
 @ApiBearerAuth('JWT')
@@ -165,8 +166,8 @@ export class BundlesController {
     @Get('recentFile')
     @UsePipes(new ValidationPipe({ transform: true }))
     @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
-    async getrecentFile(@Query() query: recentFileReq): Promise<recentFileRes> {
-        return await this.bundleService.getRecentFile(query);
+    async getrecentFile(@Query() query: recentFileReq, @CallerIsAdmin() isAdmin?: boolean): Promise<recentFileRes> {
+        return await this.bundleService.getRecentFile(query, isAdmin === true);
     }
 
 

@@ -9,6 +9,7 @@
     ],
     "api-kernel": [
       "coreapi",
+      "presentation",
       "realtime-server",
       "rt-edge",
       "socket-app"

@@ -7,6 +7,7 @@ import { LogInterceptor } from '@app/global/interceptor/log.interceptor';
 import { ApiId } from '@app/global/decorator/apiid';
 import { RedisCacheService } from '../../services/redis-cache/redis-cache/redis-cache.service';
 import { CaseAccessSessionRoute } from '@app/permissions';
+import { CallerIsAdmin } from '@app/global/case-access';
 
 @ApiBearerAuth('JWT')
 @ApiTags('bundles-creations')
@@ -134,8 +135,8 @@ export class BundleCreationController {
 
     @Post('insert/recent')
     @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
-    async insertRecent(@Body() body: insertRecentReq): Promise<insertRecentRes> {
-        return await this.bundleService.insertRecent(body);
+    async insertRecent(@Body() body: insertRecentReq, @CallerIsAdmin() isAdmin?: boolean): Promise<insertRecentRes> {
+        return await this.bundleService.insertRecent(body, isAdmin === true);
     }
 
 }

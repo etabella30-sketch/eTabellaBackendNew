@@ -10,6 +10,7 @@ import { linkexplorerReq } from '../../interfaces/individual.interface';
 import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
 import { SavedSearchDeleteReq, SavedSearchListReq, SavedSearchSaveReq, SavedSearchRes } from '../../interfaces/savedsearch.interface';
 import { assertCanCreateUserSection } from './section-create-gate';
+import { assertCanInsertRecent, filterRecentFiles } from './recent-files-gate';
 import { addedShareRecipients } from '@app/permissions/share-notifications';
 import { SAVED_SEARCH_OWNER_SESSION_ASSIGNED_SQL } from '@app/permissions';
 import { assertCanChangeCaseObjectsAsTeam, CaseAccessGateService } from '@app/global/case-access';
@@ -259,10 +260,11 @@ export class BundleCreationService {
     }
 
 
-    async getRecentFile(body: recentFileReq): Promise<recentFileRes> {
+    async getRecentFile(body: recentFileReq, isAdmin = false): Promise<recentFileRes> {
         let res = await this.db.executeRef('recent_files', body);
         if (res.success) {
-            return res.data[0];
+            // Task 31 fix round 2 (out of scope 2): only documents of cases the caller is on (recent-files-gate.ts).
+            return await filterRecentFiles(this.db, res.data[0], body?.nMasterid, isAdmin);
         } else {
             return { msg: -1, value: 'Failed to fetch', error: res.error }
         }
@@ -1040,7 +1042,9 @@ ORDER BY serial;
     }
 
 
-    async insertRecent(body: insertRecentReq): Promise<insertRecentRes> {
+    async insertRecent(body: insertRecentReq, isAdmin = false): Promise<insertRecentRes> {
+        // Task 31 fix round 2 (out of scope 2): nBDid must be a document of the case the caller may record (recent-files-gate.ts).
+        await assertCanInsertRecent(this.db, body, isAdmin);
         let res = await this.db.executeRef('insert_recent_file', body);
         if (res.success) {
             return res.data[0][0];
