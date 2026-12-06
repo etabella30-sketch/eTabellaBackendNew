@@ -2,6 +2,7 @@ import { assertSaveStage, saveRefusal } from '@app/global/db/pg/save-transaction
 import {
   Body,
   Controller,
+  ForbiddenException,
   Get,
   HttpException,
   Param,
@@ -33,7 +34,7 @@ import { MarkWrite } from '../../interceptors/mark-write.interceptor';
 import { SaveTiming } from './save-timing';
 import { CaptureTiming } from '../../services/fact/live-qfact-timing';
 import { LiveQfactCaptureRequest, LiveQfactContextRequest } from '../../interfaces/live-qfact-capture.dto';
-import { CaseAccessAssignmentRoute, CaseAccessSessionRoute } from '@app/permissions';
+import { CaseAccessAssignmentRoute, CaseAccessSessionRoute, requestIsAssignedOnly } from '@app/permissions';
 
 // @MarkWrite (live mark sync, user decision 2026-10-05): after a successful write, the people who can see the mark
 // are told that the marks of its session changed (interceptors/mark-write.interceptor.ts).
@@ -46,14 +47,22 @@ export class FactController {
     // private factFgaService: FactFgaService,
   ) {}
   @Get('livecapture-context')
+  @CaseAccessSessionRoute('session', 'Quick Mark capture context of the assigned session: a person with no active team row may capture only on a session they are assigned to (Task 31 fix round 2, fix1-M1)')
   @UsePipes(new ValidationPipe({transform:true,whitelist:true,forbidNonWhitelisted:true}))
   liveCaptureContext(@Query() query: LiveQfactContextRequest, @Req() req: RealtimeRequest) {
     return this.factservice.liveCaptureContext(query,req.user);
   }
 
   @Post('captureline')
+  @CaseAccessSessionRoute('session', 'own QFACT by Quick Mark on the assigned session: a person with no active team row may capture only unshared (no Private Analysis Group) on a session they are assigned to (Task 31 fix round 2, fix1-M1)')
   @UsePipes(new ValidationPipe({transform:true,whitelist:true,forbidNonWhitelisted:true}))
   async captureLine(@Body() body: LiveQfactCaptureRequest, @Req() req: RealtimeRequest) {
+    // Team only (Task 31 fix round 2): a caller here only through a session assignment may not file the QFACT in a
+    // Private Analysis Group, the one way a capture shares it. Nothing is written.
+    if (requestIsAssignedOnly(req) && body?.action === 'mark'
+      && ((Array.isArray(body?.jPrivateGroupids) && body.jPrivateGroupids.length > 0) || (body?.nPrivateGroupid !== undefined && body?.nPrivateGroupid !== null))) {
+      throw new ForbiddenException({ msg: -1, value: 'A QFACT on an assigned session cannot be filed in a Private Analysis Group' });
+    }
     // Where the capture's time goes, as a Server-Timing header (live-qfact-timing.ts).
     const timing = new CaptureTiming();
     try { return await this.factservice.captureLiveLine(body,req.user,timing); }

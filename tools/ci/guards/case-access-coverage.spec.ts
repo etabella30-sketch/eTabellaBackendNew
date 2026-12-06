@@ -536,6 +536,7 @@ const SESSION_SCOPE: Record<string, string[]> = {
     'GET /marknav/all', 'GET /marknav/doclinks', 'GET /marknav/factbycompany', 'GET /marknav/factcompanylist',
     'GET /marknav/factlinklist', 'GET /marknav/factlist', 'GET /marknav/marknavteamusers', 'GET /marknav/quickmarklist',
     'POST /fact/insertfact', 'POST /fact/insertquickfact', // Task 31 fix round 2, fix1-M1: the assignee's own unshared FACT
+    'GET /fact/livecapture-context', 'POST /fact/captureline', // Task 31 fix round 2, fix1-M1: Quick Mark QFACT on the RT page
     'GET /session/SessionDataV2', 'GET /session/getassigned', 'GET /session/sessiondata',
     'POST /issue/getIssueAnnot', 'POST /issue/getannotationofpages', 'POST /issue/setdefault', 'POST /issue/updateHighlightIssueIds',
   ],
