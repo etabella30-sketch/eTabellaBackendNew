@@ -5,6 +5,8 @@ import { PermissionService } from '../../services/permission/permission/permissi
 import { enforcementListReq, enforcementRow, enforcementSetReq, enforcementSetRes, globalRoleApplyCheckedReq, globalRoleApplyReq, globalRoleApplyRes, globalRoleBuilderReq, globalRoleBuilderRes, globalRoleListReq, globalRoleRefusal, globalRoleRow, globalRoleTemplateReq, globalRoleTemplateRes, globalUserRoleSetReq, globalUserRoleSetRes, globalUserRolesReq, globalUserRolesRes, roleBuilderReq, roleBuilderRes, roleModuleReq, roleModuleRes, roleModuleResetReq, roleModuleUpdateReq, roleModuleUpdateRes, rolePermissionReq, roleStatusReq, roleStatusRes, userModuleReq, userModuleRes, userPermissionListReq, userPermissionReq, userQuotaReq, userQuotaRes, userStatusReq, userStatusRes } from '../../interfaces/permissions.interface';
 import { LogInterceptor } from '@app/global/interceptor/log.interceptor';
 import { ApiId } from '@app/global/decorator/apiid';
+import { CallerIsAdmin } from '@app/global/case-access';
+import { CaseAccessAssignmentRoute } from '@app/permissions';
 
 /** The options of main.ts's global pipe, on the case roles routes too, so their DTOs hold without it. */
 const strictPipe = () => new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true });
@@ -73,8 +75,11 @@ export class PermissionController {
 
     @Get('permissionlist')
     @UsePipes(new ValidationPipe({ transform: true }))
-    async getUserpermissionList(@Query() query: userPermissionListReq): Promise<any> {
-        return await this.permissionService.getUserpermissionList(query);
+    @CaseAccessAssignmentRoute('session page: a caller with no active team row gets the removed-person answer (jPermission null), never their role')
+    async getUserpermissionList(@Query() query: userPermissionListReq, @Req() req: Request, @CallerIsAdmin() isAdmin?: boolean): Promise<any> {
+        // Task 30 fix round 2 (N3): the caller is the verified token user (etCaller), never the query.
+        const userId = (req as unknown as { etCaller?: { userId?: string } })?.etCaller?.userId;
+        return await this.permissionService.getUserpermissionListAsCaller(query, userId, isAdmin === true);
     }
     
     @Post('resetpermission')

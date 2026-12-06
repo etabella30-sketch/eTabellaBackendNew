@@ -6,7 +6,8 @@ import * as path from 'path';
  * assignment alone is a legitimate way in (@CaseAccessAssignmentRoute, @app/permissions case-access-limit.ts). On these
  * handlers only, the case-access interceptor lets a `revoked` verdict (team rows in the case, none active) through to
  * the route's own rule, which is what a person with no row gets. Families: the live session read through the session
- * gate, and the own-object helpers (the B1 own-work exception). A new entry, or one dropped, fails here and has to be
+ * gate, and the own-object helpers (the B1 own-work exception); fix round 2 (N3): permission/permissionlist, which answers
+ * a caller with no active row the removed-person answer. A new entry, or one dropped, fails here and has to be
  * reviewed (and the Task 30 report's allow-list table updated).
  */
 const ROOT = path.resolve(__dirname, '..', '..', '..');
@@ -27,6 +28,7 @@ const EXPECTED: readonly string[] = [
   'apps/coreapi/src/controllers/fact/fact.controller.ts :: getFactshared',
   'apps/coreapi/src/controllers/fact/fact.controller.ts :: getFacttask',
   'apps/coreapi/src/controllers/navigation/navigation.controller.ts :: sharedusers',
+  'apps/coreapi/src/controllers/permission/permission.controller.ts :: getUserpermissionList',
   'apps/coreapi/src/controllers/weblink/weblink.controller.ts :: deleteWeb',
   'apps/realtime-server/src/controllers/fact/fact.controller.ts :: deleteHighlights',
   'apps/realtime-server/src/controllers/fact/fact.controller.ts :: getFactContact',

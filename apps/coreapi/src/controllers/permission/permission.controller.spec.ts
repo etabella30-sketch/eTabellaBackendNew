@@ -1,4 +1,5 @@
 import { INestApplication, Module, ValidationPipe } from '@nestjs/common';
+import { PERMISSIONLIST_ACTIVE_ROW_SQL } from '../../services/permission/permission/permission.service';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import { getRedisConnectionToken } from '@nestjs-modules/ioredis';
@@ -113,12 +114,23 @@ describe('production PermissionModule access control', () => {
 
   it("returns permissionlist's jEnforced untouched, to any signed-in user, for the caller only", async () => {
     db.executeRef.mockResolvedValueOnce({ success: true, data: [[{ msg: 1, jPermission: ['RT'], jEnforced: ['RT', 'WS'] }]] });
+    db.rowQuery.mockResolvedValueOnce({ success: true, data: [{ '?column?': 1 }] } as never); // N3: the caller's active row
     const res = await request(app.getHttpServer()).get('/permission/permissionlist')
       .query({ nCaseid: CASE, nMasterid: FORGED }).set('Cookie', `access_token=${token()}`);
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ msg: 1, jPermission: ['RT'], jEnforced: ['RT', 'WS'] });
-    expect(db.rowQuery).not.toHaveBeenCalled();
+    // Task 30 fix round 2 (N3): one active-row look-up, for the verified caller (never the forged nMasterid).
+    expect(db.rowQuery.mock.calls).toEqual([[PERMISSIONLIST_ACTIVE_ROW_SQL, [CASE, USER]]]);
     expect(db.executeRef).toHaveBeenCalledWith('pm_get_user_permission', expect.objectContaining({ nCaseid: CASE, nMasterid: USER }));
+  });
+
+  it('Task 30 fix round 2 (N3): a caller with no active row gets jPermission null, the removed-person answer', async () => {
+    db.executeRef.mockResolvedValueOnce({ success: true, data: [[{ msg: 1, jPermission: ['RT'], jEnforced: ['RT', 'WS'] }]] });
+    db.rowQuery.mockResolvedValueOnce({ success: true, data: [] } as never);
+    const res = await request(app.getHttpServer()).get('/permission/permissionlist')
+      .query({ nCaseid: CASE }).set('Cookie', `access_token=${token()}`);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ msg: 1, jPermission: null, jEnforced: ['RT', 'WS'] });
   });
 
   describe('POST permission/rolebuilder (case admin of nCaseid)', () => {

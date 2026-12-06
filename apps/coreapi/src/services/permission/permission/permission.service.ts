@@ -23,6 +23,9 @@ const globalFailure = (error: unknown): globalRoleRefusal => (isRolesBusy(error)
 const versionAsText = (row: globalRoleApplyRes): globalRoleApplyRes =>
     (typeof row?.nVersion === 'number' || typeof row?.nVersion === 'bigint' ? { ...row, nVersion: String(row.nVersion) } : row);
 
+/** N3: has the caller an ACTIVE team row in the case? ($1 case, $2 verified caller). */
+export const PERMISSIONLIST_ACTIVE_ROW_SQL = `SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = $1 AND t."nUserid" = $2 AND t."cStatus" = 'A' LIMIT 1`;
+
 @Injectable()
 export class PermissionService {
 
@@ -151,6 +154,25 @@ export class PermissionService {
         }
     }
 
+
+    /**
+     * Task 30 fix round 2 (N3, ruling option a): permission/permissionlist is on the assignment allow-list. A caller with
+     * no ACTIVE team row in the case (inactive = removed) and not a platform admin gets exactly what a removed person
+     * gets: the same answer with jPermission null (a removed person has no UserPermission rows). A failed look-up
+     * answers the same (fails closed). Members and platform admins are unchanged.
+     */
+    async getUserpermissionListAsCaller(query: userPermissionListReq, userId: string | undefined, isAdmin: boolean): Promise<any> {
+        const out = await this.getUserpermissionList(query);
+        if (isAdmin || !out || typeof out !== 'object' || out.msg !== 1) return out;
+        let active = false;
+        try {
+            const r = await this.db.rowQuery(PERMISSIONLIST_ACTIVE_ROW_SQL, [query?.nCaseid, userId]);
+            active = !!(r?.success && Array.isArray(r.data) && r.data.length > 0);
+        } catch {
+            active = false;
+        }
+        return active ? out : { ...out, jPermission: null };
+    }
 
     async getUserpermissionList(query: userPermissionListReq): Promise<any> {
         let res = await this.db.executeRef('pm_get_user_permission', query);
