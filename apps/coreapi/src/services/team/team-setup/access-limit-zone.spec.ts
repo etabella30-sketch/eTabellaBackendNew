@@ -102,3 +102,28 @@ describe('access limit zone (Task 27 R4)', () => {
     expect(CASE_ZONE_SQL).toContain('ANY($1::uuid[])');
   });
 });
+
+describe('ACCESS_LIMIT_DEFAULT_TZ (Task 27 fix 1, M9)', () => {
+  const saved = process.env.ACCESS_LIMIT_DEFAULT_TZ;
+  afterEach(() => {
+    if (saved === undefined) delete process.env.ACCESS_LIMIT_DEFAULT_TZ; else process.env.ACCESS_LIMIT_DEFAULT_TZ = saved;
+  });
+  const processZone = () => {
+    const z = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return isIanaZone(z) ? z : 'UTC';
+  };
+
+  it('a valid IANA name in ACCESS_LIMIT_DEFAULT_TZ is the default zone (and so the no-case-zone fallback)', () => {
+    process.env.ACCESS_LIMIT_DEFAULT_TZ = 'America/New_York';
+    expect(serverDefaultZone()).toBe('America/New_York');
+    expect(effectiveZone(null)).toBe('America/New_York');
+    expect(effectiveZone('Asia/Kolkata')).toBe('Asia/Kolkata');
+  });
+
+  it('unset, empty or not an IANA name: the process zone', () => {
+    for (const v of [undefined, '', 'Mars/Olympus', 'Europe/London; DROP']) {
+      if (v === undefined) delete process.env.ACCESS_LIMIT_DEFAULT_TZ; else process.env.ACCESS_LIMIT_DEFAULT_TZ = v;
+      expect(serverDefaultZone()).toBe(processZone());
+    }
+  });
+});

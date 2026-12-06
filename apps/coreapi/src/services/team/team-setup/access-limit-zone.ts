@@ -8,6 +8,11 @@
  * the server gives realtime sessions by default (the process zone, libs/feed-parse/src/timezone.ts serverTimezone),
  * else UTC.
  *
+ * DEPLOYMENT (fix round 1, M9): that fallback is coreapi's OWN process zone, while the ruling names the zone
+ * realtime-server gives sessions; they are separate processes and may differ. Either run coreapi with the same TZ as
+ * realtime-server, or set ACCESS_LIMIT_DEFAULT_TZ (an IANA name) on coreapi to the zone realtime-server uses. A value
+ * that is not a valid IANA name is ignored (the process zone is used).
+ *
  * A day whose next midnight does not exist (a DST gap at 00:00, e.g. America/Santiago, America/Havana, Asia/Beirut)
  * ends at the first valid instant after the gap. A midnight that happens twice (a fall-back at 00:00) ends at the
  * earlier one.
@@ -47,8 +52,13 @@ export function isIanaZone(z: unknown): z is string {
   }
 }
 
-/** The zone a realtime session gets when its case has none: the server process zone, else UTC. */
+/**
+ * The zone a realtime session gets when its case has none: ACCESS_LIMIT_DEFAULT_TZ when it is a valid IANA name (set it
+ * to realtime-server's zone), else the server process zone, else UTC.
+ */
 export function serverDefaultZone(): string {
+  const configured = process.env.ACCESS_LIMIT_DEFAULT_TZ;
+  if (isIanaZone(configured)) return configured;
   const z = Intl.DateTimeFormat().resolvedOptions().timeZone;
   return isIanaZone(z) ? z : 'UTC';
 }
