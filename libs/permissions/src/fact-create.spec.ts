@@ -132,3 +132,48 @@ describe('resolveFactCreateTarget / assertCanCreateFact', () => {
     expect(none.code).toBe('forbidden');
   });
 });
+
+describe('Task 31 fix round 2 (fix1-M1): a session assignee may create their own FACT on that session, and nothing else', () => {
+  const assignee = { userId: ME, isPlatformAdmin: false };
+  const assignedRow: FactCreateTargetRow = { ...ok, bMember: false, bAssignedSession: true };
+  const notAssignedRow: FactCreateTargetRow = { ...ok, bMember: false, bAssignedSession: false };
+
+  it('the text tests a live, marked assignment of the caller to the named session of that case', () => {
+    const t = FACT_CREATE_TARGET_SQL.replace(/\s+/g, ' ');
+    expect(t).toContain('"bAssignedSession"');
+    expect(t).toContain('d."nUserid" = $2::uuid AND d."dDelDt" IS NULL AND d."bAssigned" IS TRUE');
+    expect(t).toMatch(/\$4::uuid IS NOT NULL AND EXISTS \(SELECT 1 FROM "RSessionMaster" r JOIN "RSessionDetail" d ON d\."nSesid" = r\."nSesid" WHERE r\."nSesid" = \$4::uuid AND r\."nCaseid" = t\."nCaseid" AND r\."dDelDt" IS NULL/);
+  });
+
+  it('served: an assignee with no team row, a transcript fact on the assigned session, shared with nobody', async () => {
+    await expect(resolveFactCreateTarget(fakeDb([assignedRow]), assignee, { nCaseid: CASE, nSesid: SES })).resolves.toEqual({ nCaseid: CASE });
+    await expect(resolveFactCreateTarget(fakeDb([assignedRow]), assignee, { nCaseid: CASE, nSesid: SES, jUsers: '[]', jPrivateGroupids: [] })).resolves.toEqual({ nCaseid: CASE });
+  });
+
+  it('refused: not assigned to the named session', async () => {
+    expect((await caught(() => resolveFactCreateTarget(fakeDb([notAssignedRow]), assignee, { nCaseid: CASE, nSesid: SES }))).code).toBe('forbidden');
+  });
+
+  it('refused: no session named (a document fact is team work)', async () => {
+    expect((await caught(() => resolveFactCreateTarget(fakeDb([assignedRow]), assignee, { nCaseid: CASE, nBDid: DOC }))).code).toBe('forbidden');
+  });
+
+  it.each([
+    ['a share list', { jUsers: '[{"nUserid":"55555555-5555-4555-8555-555555555555"}]' }],
+    ['a share list given as an array', { jUsers: ['55555555-5555-4555-8555-555555555555'] }],
+    ['a private analysis group', { nPrivateGroupid: '66666666-6666-4666-8666-666666666666' }],
+    ['private analysis groups', { jPrivateGroupids: ['66666666-6666-4666-8666-666666666666'] }],
+  ])('refused: the assignee sends %s (own FACT only, no sharing)', async (_n, extra) => {
+    expect((await caught(() => resolveFactCreateTarget(fakeDb([assignedRow]), assignee, { nCaseid: CASE, nSesid: SES, ...extra } as any))).code).toBe('forbidden');
+  });
+
+  it('a member still shares as before (the assignee path is only for non-members)', async () => {
+    await expect(resolveFactCreateTarget(fakeDb([{ ...ok, bAssignedSession: false }]), member, { nCaseid: CASE, nSesid: SES, jUsers: '[{"nUserid":"55555555-5555-4555-8555-555555555555"}]' } as any)).resolves.toEqual({ nCaseid: CASE });
+  });
+
+  it('the session rule of the host is still asked for the assignee', async () => {
+    const sessionVisible = jest.fn(async () => false);
+    expect((await caught(() => resolveFactCreateTarget(fakeDb([assignedRow]), assignee, { nCaseid: CASE, nSesid: SES }, { sessionVisible }))).code).toBe('forbidden');
+    expect(sessionVisible).toHaveBeenCalledWith(SES);
+  });
+});

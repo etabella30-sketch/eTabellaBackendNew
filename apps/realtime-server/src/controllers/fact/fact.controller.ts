@@ -88,6 +88,7 @@ export class FactController {
   }
 
   @Post('insertquickfact')
+  @CaseAccessSessionRoute('session', 'own FACT on the assigned session: a person with no active team row may create only an unshared fact on a session they are assigned to (Task 31 fix round 2, fix1-M1; fact-create.ts)')
   @MarkWrite({ kind: 'F', op: 'insert', idFrom: 'reply.nFSid' })
   @UsePipes(new ValidationPipe({ transform: true }))
   async insertQuickfact(@Body() body: InsertQuickFact, @Req() req: RealtimeRequest): Promise<any> {
@@ -144,6 +145,7 @@ export class FactController {
   }
 
   @Post('insertfact')
+  @CaseAccessSessionRoute('session', 'own FACT on the assigned session: a person with no active team row may create only an unshared fact on a session they are assigned to (Task 31 fix round 2, fix1-M1; fact-create.ts)')
   @MarkWrite({ kind: 'F', op: 'insert', idFrom: 'reply.nFSid' })
   @UsePipes(new ValidationPipe({ transform: true }))
   async insertfact(@Body() body: InsertFact, @Req() req: RealtimeRequest): Promise<any> {

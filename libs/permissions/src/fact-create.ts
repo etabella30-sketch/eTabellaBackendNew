@@ -12,6 +12,10 @@
  *  - the session ($4, when sent, a transcript fact): in that case, not deleted, and (host option) visible to the
  *    caller under the session rule.
  * A request value `nMasterid`, when present, must be the caller (R4): a client cannot create a fact as someone else.
+ * Task 31 fix round 2 (fix1-M1): a person who is not an active member may still create their OWN fact on a session they
+ * are assigned to (B1 own work): the request names that session ($4), "bAssignedSession" is a live, marked
+ * ("bAssigned", 2026-12-07a) RSessionDetail row of the caller there, and the fact is shared with nobody (no jUsers, no
+ * private analysis group). Anything else from a non-member stays refused.
  *
  * Outcomes are DomainErrors the host envelope renders as its old statuses: 'forbidden' (403) on any refusal,
  * 'unavailable' (500) when the lookup failed. Ids that are present but not uuids are refused before the query (they
@@ -38,7 +42,10 @@ SELECT t."nCaseid"::text AS "nCaseid",
      WHERE bd."nBundledetailid" = $3::uuid AND s."nCaseid" = t."nCaseid")) AS "bDocInCase",
   ($4::uuid IS NULL OR EXISTS (
     SELECT 1 FROM "RSessionMaster" r
-     WHERE r."nSesid" = $4::uuid AND r."nCaseid" = t."nCaseid" AND r."dDelDt" IS NULL)) AS "bSessionInCase"
+     WHERE r."nSesid" = $4::uuid AND r."nCaseid" = t."nCaseid" AND r."dDelDt" IS NULL)) AS "bSessionInCase",
+  ($4::uuid IS NOT NULL AND EXISTS (SELECT 1 FROM "RSessionMaster" r JOIN "RSessionDetail" d ON d."nSesid" = r."nSesid"
+     WHERE r."nSesid" = $4::uuid AND r."nCaseid" = t."nCaseid" AND r."dDelDt" IS NULL
+       AND d."nUserid" = $2::uuid AND d."dDelDt" IS NULL AND d."bAssigned" IS TRUE)) AS "bAssignedSession"
 FROM target t`;
 
 /** A row FACT_CREATE_TARGET_SQL answers with. */
@@ -48,6 +55,8 @@ export interface FactCreateTargetRow {
   readonly bMember?: boolean;
   readonly bDocInCase?: boolean;
   readonly bSessionInCase?: boolean;
+  /** Task 31 fix round 2 (fix1-M1): the caller holds a live, marked assignment to the named session ($4) of that case. */
+  readonly bAssignedSession?: boolean;
 }
 
 /** The fields of an insertfact / insertquickfact body the rule reads (any host DTO). */
@@ -56,6 +65,10 @@ export interface FactCreateTarget {
   readonly nCaseid?: unknown;
   readonly nBDid?: unknown;
   readonly nSesid?: unknown;
+  /** Share fields: an assignee (no active team row) may not share (fix1-M1). */
+  readonly jUsers?: unknown;
+  readonly nPrivateGroupid?: unknown;
+  readonly jPrivateGroupids?: unknown;
 }
 
 /** The two facts about the actor the rule needs (a subset of the kernel Caller). */
@@ -83,6 +96,24 @@ function optionalId(value: unknown): string | null | typeof INVALID {
 }
 
 const refused = (): DomainError => new DomainError('forbidden', FACT_CREATE_REFUSED);
+
+/** Does the body share the new fact with anyone (a share list or a private analysis group)? Unreadable counts as yes. */
+function sharesWithAnyone(body: FactCreateTarget | null | undefined): boolean {
+  const filled = (v: unknown): boolean => {
+    if (v === undefined || v === null || v === '') return false;
+    if (Array.isArray(v)) return v.length > 0;
+    if (typeof v === 'string') {
+      try {
+        const parsed = JSON.parse(v);
+        return Array.isArray(parsed) ? parsed.length > 0 : parsed !== null && parsed !== '';
+      } catch {
+        return true;
+      }
+    }
+    return true;
+  };
+  return filled(body?.jUsers) || filled(body?.nPrivateGroupid) || filled(body?.jPrivateGroupids);
+}
 
 /**
  * Resolves and checks where the fact may go; answers the case id (lower-cased) so a v1 caller that named only the
@@ -116,7 +147,10 @@ export async function resolveFactCreateTarget(
   }
   const row = rows[0];
   if (!row || row.bCase !== true || row.bDocInCase !== true || row.bSessionInCase !== true) throw refused();
-  if (caller.isPlatformAdmin !== true && row.bMember !== true) throw refused();
+  if (caller.isPlatformAdmin !== true && row.bMember !== true) {
+    // fix1-M1: the session assignee's own, unshared fact on that session; nothing else.
+    if (nSesid === null || row.bAssignedSession !== true || sharesWithAnyone(body)) throw refused();
+  }
   if (nSesid !== null && opts.sessionVisible && !(await opts.sessionVisible(nSesid))) throw refused();
   // The case the fact is stored under: the row's resolved one, else the one the request named (a host fake may
   // answer the four tests without echoing the case).
