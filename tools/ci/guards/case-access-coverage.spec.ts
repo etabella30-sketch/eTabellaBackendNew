@@ -543,7 +543,7 @@ const SESSION_SCOPE: Record<string, string[]> = {
 const CASE_SCOPE: Record<string, string[]> = {
   coreapi: [
     'DELETE /comments/delete', 'GET /bundles/recentFile', 'GET /bundles/saved-search', 'GET /case/notifications', 'GET /case/syncnotifications',
-    'GET /comments/grid', 'GET /comments/users', 'GET /export/getexportdata', 'GET /ocrqueue/get_ocrfilelist', 'GET /ocrqueue/get_ocrlist',
+    'GET /comments/grid', 'GET /comments/users', 'GET /export/getexportdata',
     'GET /tag/taglist', 'GET /task/gettask', 'GET /task/gettaskdetail', 'GET /task/gettaskdetail/v2', 'GET /team-setup/highlight-prefs',
     'GET /team-setup/uimode', 'GET /ticket/tickets', 'GET /workspace/private-groups', 'GET /workspace/views',
     'POST /assign/assigntask', 'POST /assign/unassigntask', 'POST /bundles-creations/clearrecent', 'POST /bundles-creations/insert/recent',
