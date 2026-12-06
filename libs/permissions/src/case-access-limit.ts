@@ -166,3 +166,67 @@ export const CASE_ACCESS_CHECK_UNAVAILABLE_CODE = 'check_unavailable';
 /** Task 30 R1: the refusal of a person whose team rows in the case are all inactive (the socket servers' "revoked"). */
 export const CASE_ACCESS_REVOKED_CODE = 'case_access_revoked';
 export const CASE_ACCESS_REVOKED_MESSAGE = 'You do not have access to this case.';
+
+/**
+ * Task 31 (review C2, owner 2026-12-06 "fix before go-live"; controller rulings Q2 / Q3): a person with NO active team
+ * row in a case (no row at all, or only inactive rows) is refused every case-scoped request by the HTTP gate
+ * (verdict `no_access`), except on
+ *  - the routes of the assignment allow-list (@CaseAccessAssignmentRoute): the route's own rule decides; and
+ *  - the routes marked @CaseAccessSessionRoute, where an assignment to a realtime session lets the person through:
+ *      'session' (B1 + SESSION_ACCESS_SQL): every session the request names in that case is one the person is assigned
+ *                to (RSessionDetail."dDelDt" IS NULL, session not deleted); a request that names no session there is
+ *                refused. For the live-session reads.
+ *      'case'    (B2 own work): the person is assigned to a session of that case that is not deleted (the assignment
+ *                clause of CASES_LIST_AUDIENCE_SQL). For the routes that only return or change the caller's own rows.
+ * With the access limit on (CASE_ACCESS_ENFORCE) an assignment whose case access has ended does not count.
+ */
+export type CaseAccessSessionScope = 'session' | 'case';
+export const CASE_ACCESS_SESSION_ROUTE = 'etabella:case-access-session-route';
+
+export interface CaseAccessSessionRouteMeta { scope: CaseAccessSessionScope; reason: string }
+
+export function CaseAccessSessionRoute(scope: CaseAccessSessionScope, reason: string): MethodDecorator {
+  if (scope !== 'session' && scope !== 'case') throw new Error('CaseAccessSessionRoute needs a scope: session or case');
+  if (typeof reason !== 'string' || !reason.trim()) throw new Error('CaseAccessSessionRoute needs a reason');
+  return SetMetadata(CASE_ACCESS_SESSION_ROUTE, Object.freeze({ scope, reason: reason.trim() }));
+}
+
+/** The session-route marker a route handler carries, or null when it has none. */
+export function caseAccessSessionRouteOf(handler: unknown): CaseAccessSessionRouteMeta | null {
+  if (typeof handler !== 'function') return null;
+  const meta = Reflect.getMetadata(CASE_ACCESS_SESSION_ROUTE, handler);
+  return meta && (meta.scope === 'session' || meta.scope === 'case') && typeof meta.reason === 'string' ? meta : null;
+}
+
+/**
+ * $1 = nUserid, $2 = uuid[] of session ids. One row per element of $2, in its order: { nSesid, nCaseid, bAssigned,
+ * bEnded }. nCaseid is null when the session does not exist or is deleted. bAssigned: an undeleted RSessionDetail row
+ * of the person in that session (SESSION_ACCESS_SQL's assignment branch). bEnded: et_case_access_ended for the
+ * session's case (the limit-on text; CASE_ACCESS_SESSION_ASSIGNED_MEMBERSHIP_SQL has false there).
+ */
+export const CASE_ACCESS_SESSION_ASSIGNED_SQL =
+  'SELECT ids.id::text AS "nSesid", r."nCaseid"::text AS "nCaseid", ' +
+  'COALESCE(EXISTS (SELECT 1 FROM "RSessionDetail" d WHERE d."nSesid" = r."nSesid" AND d."nUserid" = $1::uuid AND d."dDelDt" IS NULL), false) AS "bAssigned", ' +
+  'COALESCE(public.et_case_access_ended($1::uuid, r."nCaseid"), false) AS "bEnded" ' +
+  'FROM unnest($2::uuid[]) WITH ORDINALITY AS ids(id, ord) ' +
+  'LEFT JOIN "RSessionMaster" r ON r."nSesid" = ids.id AND r."dDelDt" IS NULL ORDER BY ids.ord';
+
+/** CASE_ACCESS_SESSION_ASSIGNED_SQL with the switch off: bEnded is the constant false (no et_case_access_ended call). */
+export const CASE_ACCESS_SESSION_ASSIGNED_MEMBERSHIP_SQL = CASE_ACCESS_SESSION_ASSIGNED_SQL.replace(
+  'COALESCE(public.et_case_access_ended($1::uuid, r."nCaseid"), false) AS "bEnded"', 'false AS "bEnded"');
+
+/**
+ * $1 = nUserid, $2 = uuid[] of case ids. One row per element of $2, in its order: { nCaseid, bAssigned, bEnded }.
+ * bAssigned: the person is assigned (RSessionDetail not deleted) to a session of the case that is not deleted, the
+ * assignment clause of CASES_LIST_AUDIENCE_SQL. bEnded as above.
+ */
+export const CASE_ACCESS_CASE_ASSIGNED_SQL =
+  'SELECT ids.id::text AS "nCaseid", ' +
+  'EXISTS (SELECT 1 FROM "RSessionMaster" r JOIN "RSessionDetail" d ON d."nSesid" = r."nSesid" ' +
+  'WHERE r."nCaseid" = ids.id AND r."dDelDt" IS NULL AND d."nUserid" = $1::uuid AND d."dDelDt" IS NULL) AS "bAssigned", ' +
+  'public.et_case_access_ended($1::uuid, ids.id) AS "bEnded" ' +
+  'FROM unnest($2::uuid[]) WITH ORDINALITY AS ids(id, ord) ORDER BY ids.ord';
+
+/** CASE_ACCESS_CASE_ASSIGNED_SQL with the switch off. */
+export const CASE_ACCESS_CASE_ASSIGNED_MEMBERSHIP_SQL = CASE_ACCESS_CASE_ASSIGNED_SQL.replace(
+  'public.et_case_access_ended($1::uuid, ids.id) AS "bEnded"', 'false AS "bEnded"');

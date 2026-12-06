@@ -1,6 +1,11 @@
 import { Injectable, Logger } from '@nestjs/common';
 import {
+  CASE_ACCESS_CASE_ASSIGNED_MEMBERSHIP_SQL,
+  CASE_ACCESS_CASE_ASSIGNED_SQL,
   CASE_ACCESS_MEMBERSHIP_BATCH_SQL,
+  CASE_ACCESS_SESSION_ASSIGNED_MEMBERSHIP_SQL,
+  CASE_ACCESS_SESSION_ASSIGNED_SQL,
+  CaseAccessSessionScope,
   CASE_ACCESS_STATE_BATCH_SQL,
   CASE_OF_REFS_SQL,
   scanCaseRefs,
@@ -14,10 +19,25 @@ export type CaseAccessVerdict =
   | { kind: 'ended'; nCaseid: string }
   /** Task 30 R1: rows in the case, none active, no session assignment: refused whatever CASE_ACCESS_ENFORCE says. */
   | { kind: 'revoked'; nCaseid: string }
+  /** Task 31 (review C2): no team row in the case at all, asked for with `noAccess` (the HTTP gate) and not covered by an assignment. */
+  | { kind: 'no_access'; nCaseid: string }
   | { kind: 'unavailable' };
 
 /** `limit: false` reads membership only (the release switch is off): an ended limit then passes, a revoked person does not. */
-export interface CaseAccessCheckOptions { limit?: boolean }
+export interface CaseAccessCheckOptions {
+  limit?: boolean;
+  /**
+   * Task 31 (review C2): refuse a person with no team row in the case (`no_access`). Only the HTTP gate asks for it; the
+   * helpers that run after their own membership or assignment rule keep the old answer (a person with no row passes).
+   */
+  noAccess?: boolean;
+  /**
+   * Task 31 (rulings Q2 / Q3): with `noAccess`, a case where the person has no ACTIVE row (no row or inactive rows only)
+   * passes when an assignment covers it: 'session' = every session the request names in that case is assigned to the
+   * person; 'case' = the person is assigned to a session of the case. With the limit on, an ended assignment is `ended`.
+   */
+  assignment?: CaseAccessSessionScope;
+}
 
 export interface CaseAccessGateDeps {
   /** Rows on success, null when the query failed. */
@@ -181,6 +201,18 @@ export class CaseAccessGate {
     }
     const states = await this.statesOf(userId, [...reachable], limit);
 
+    // Task 31: the cases where the person has no active row, answered by an assignment when the route allows one.
+    let covered: Map<string, { bEnded: boolean }> | null = null;
+    if (options.noAccess === true && options.assignment) {
+      const outside = [...reachable].filter((nCaseid) => { const s = states.get(nCaseid); return s !== undefined && !s.bMember; });
+      if (outside.length) {
+        covered = options.assignment === 'session'
+          ? await this.sessionAssignedCases(userId, refs, caseOfRef, outside, limit)
+          : await this.caseAssignedCases(userId, outside, limit);
+        if (covered === null) return { kind: 'unavailable' };
+      }
+    }
+
     // The refs in their original order: the first failed look-up, revoked case or (limit on) ended case decides.
     const checkedCases = new Set<string>();
     for (const nCaseid of caseOfRef) {
@@ -190,10 +222,60 @@ export class CaseAccessGate {
 
       const state = states.get(nCaseid);
       if (state === undefined) return { kind: 'unavailable' };
+      if (!state.bMember && covered?.has(nCaseid)) {
+        if (limit && covered.get(nCaseid)!.bEnded) return { kind: 'ended', nCaseid };
+        continue;
+      }
       if (state.bRevoked) return { kind: 'revoked', nCaseid };
+      if (!state.bMember && options.noAccess === true) return { kind: 'no_access', nCaseid };
       if (limit && state.bMember && state.bEnded) return { kind: 'ended', nCaseid };
     }
     return { kind: 'pass' };
+  }
+
+  /**
+   * Task 31, scope 'session': of `outside` (cases where the person has no active row), those where the request names at
+   * least one session and every session it names there is one the person is assigned to (not deleted). null when the
+   * look-up failed or answered oddly. Never cached: the answer is the route's, not the person's.
+   */
+  private async sessionAssignedCases(
+    userId: string, refs: readonly CaseRef[], caseOfRef: readonly (string | null | undefined)[], outside: readonly string[], limit: boolean,
+  ): Promise<Map<string, { bEnded: boolean }> | null> {
+    const out = new Map<string, { bEnded: boolean }>();
+    const wanted = new Set(outside);
+    const sessions = refs.map((ref, i) => ({ ref, nCaseid: caseOfRef[i] }))
+      .filter(({ ref, nCaseid }) => ref.kind === 'session' && typeof nCaseid === 'string' && wanted.has(nCaseid));
+    if (!sessions.length) return out;
+    const ids = sessions.map(({ ref }) => ref.id);
+    const rows = await this.deps.query(limit ? CASE_ACCESS_SESSION_ASSIGNED_SQL : CASE_ACCESS_SESSION_ASSIGNED_MEMBERSHIP_SQL, [userId, ids]);
+    if (!Array.isArray(rows) || rows.length !== ids.length) return null;
+    const verdicts = new Map<string, { ok: boolean; bEnded: boolean }>();
+    for (let i = 0; i < ids.length; i++) {
+      const row = rows[i];
+      if (row === null || typeof row !== 'object' || !sameId(row.nSesid, ids[i])) return null;
+      if (typeof row.bAssigned !== 'boolean' || typeof row.bEnded !== 'boolean') return null;
+      const nCaseid = sessions[i].nCaseid as string;
+      // The session must still be in the case the gate resolved it to (not deleted meanwhile, not moved).
+      const ok = row.bAssigned && sameId(row.nCaseid, nCaseid);
+      const prior = verdicts.get(nCaseid) ?? { ok: true, bEnded: false };
+      verdicts.set(nCaseid, { ok: prior.ok && ok, bEnded: prior.bEnded || row.bEnded });
+    }
+    for (const [nCaseid, v] of verdicts) if (v.ok) out.set(nCaseid, { bEnded: v.bEnded });
+    return out;
+  }
+
+  /** Task 31, scope 'case': of `outside`, the cases with a session (not deleted) the person is assigned to. null on failure. */
+  private async caseAssignedCases(userId: string, outside: readonly string[], limit: boolean): Promise<Map<string, { bEnded: boolean }> | null> {
+    const rows = await this.deps.query(limit ? CASE_ACCESS_CASE_ASSIGNED_SQL : CASE_ACCESS_CASE_ASSIGNED_MEMBERSHIP_SQL, [userId, [...outside]]);
+    if (!Array.isArray(rows) || rows.length !== outside.length) return null;
+    const out = new Map<string, { bEnded: boolean }>();
+    for (let i = 0; i < outside.length; i++) {
+      const row = rows[i];
+      if (row === null || typeof row !== 'object' || !sameId(row.nCaseid, outside[i])) return null;
+      if (typeof row.bAssigned !== 'boolean' || typeof row.bEnded !== 'boolean') return null;
+      if (row.bAssigned) out.set(outside[i], { bEnded: row.bEnded });
+    }
+    return out;
   }
 
   /** Entries held per cache (read-only, for tests and diagnostics). */

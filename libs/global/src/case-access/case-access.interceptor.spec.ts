@@ -32,7 +32,8 @@ describe('CaseAccessInterceptor', () => {
     const req = jwtReq();
     const { gate, handle, result } = run(req);
     expect(await result).toBe('ok');
-    expect(gate.check).toHaveBeenCalledWith({ userId: U, isAdmin: false }, [req.query, req.body]);
+    // Task 31: the gate is always asked for no_access too.
+    expect(gate.check).toHaveBeenCalledWith({ userId: U, isAdmin: false }, [req.query, req.body], { noAccess: true });
     expect(handle).toHaveBeenCalledTimes(1);
   });
 
@@ -136,11 +137,11 @@ describe('CaseAccessInterceptor', () => {
     const req = jwtReq();
     const off = run(req, { kind: 'ended', nCaseid: C }, { enforced: () => false });
     expect(await off.result).toBe('ok');
-    expect(off.gate.check).toHaveBeenCalledWith({ userId: U, isAdmin: false }, [req.query, req.body], { limit: false });
+    expect(off.gate.check).toHaveBeenCalledWith({ userId: U, isAdmin: false }, [req.query, req.body], { noAccess: true, limit: false });
     const on = run(jwtReq());
     await on.result;
     expect(on.gate.check).toHaveBeenCalledTimes(1);
-    expect(on.gate.check.mock.calls[0]).toHaveLength(2);
+    expect(on.gate.check.mock.calls[0][2]).toEqual({ noAccess: true });
   });
 
   it('by default the switch reads CASE_ACCESS_ENFORCE === "true" per request', async () => {
@@ -150,12 +151,12 @@ describe('CaseAccessInterceptor', () => {
       delete process.env[CASE_ACCESS_ENFORCE_ENV];
       const off = run(jwtReq(), { kind: 'pass' }, null);
       await off.result;
-      expect(off.gate.check.mock.calls[0][2]).toEqual({ limit: false });
+      expect(off.gate.check.mock.calls[0][2]).toEqual({ noAccess: true, limit: false });
       process.env[CASE_ACCESS_ENFORCE_ENV] = 'true';
       const on = run(jwtReq(), { kind: 'pass' }, null);
       await on.result;
       expect(on.gate.check).toHaveBeenCalledTimes(1);
-      expect(on.gate.check.mock.calls[0]).toHaveLength(2);
+      expect(on.gate.check.mock.calls[0][2]).toEqual({ noAccess: true });
     } finally {
       if (saved === undefined) delete process.env[CASE_ACCESS_ENFORCE_ENV]; else process.env[CASE_ACCESS_ENFORCE_ENV] = saved;
     }

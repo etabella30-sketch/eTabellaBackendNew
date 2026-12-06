@@ -20,8 +20,9 @@ import {
   CASE_ACCESS_REVOKED_CODE,
   CASE_ACCESS_REVOKED_MESSAGE,
   caseAccessAssignmentRouteOf,
+  caseAccessSessionRouteOf,
 } from '@app/permissions';
-import { CaseAccessGateService, CaseAccessVerdict } from './case-access-gate';
+import { CaseAccessCheckOptions, CaseAccessGateService, CaseAccessVerdict } from './case-access-gate';
 
 /** Environment switch: the access LIMIT is enforced only when this is exactly 'true'; membership (Task 30) always is. */
 export const CASE_ACCESS_ENFORCE_ENV = 'CASE_ACCESS_ENFORCE';
@@ -33,7 +34,8 @@ export function isCaseAccessEnforced(): boolean {
 
 /** The refusal a verdict stands for (403 ended or revoked, 503 unavailable), or null for a pass. Shared by the interceptor and the helpers. */
 export function caseAccessException(verdict: CaseAccessVerdict): HttpException | null {
-  if (verdict.kind === 'revoked') {
+  // Task 31: a person with no team row gets the same body as an inactive one (the FE already reads that code).
+  if (verdict.kind === 'revoked' || verdict.kind === 'no_access') {
     return new ForbiddenException({
       message: CASE_ACCESS_REVOKED_MESSAGE,
       cCode: CASE_ACCESS_REVOKED_CODE,
@@ -123,9 +125,16 @@ export class CaseAccessInterceptor implements NestInterceptor {
     const userId: string = caller.userId;
     const isAdmin = req.isAdmin === true || caller.isPlatformAdmin === true;
 
-    const verdict$ = defer(() => (limit
-      ? this.gate.check({ userId, isAdmin }, [req.query, req.body])
-      : this.gate.check({ userId, isAdmin }, [req.query, req.body], { limit: false }))).pipe(
+    // Task 31 (review C2): a person with no active team row is refused (no_access) unless the route lets an assignment
+    // through (@CaseAccessSessionRoute) or its own rule decides (@CaseAccessAssignmentRoute, below).
+    const handler = context.getHandler?.();
+    const sessionRoute = caseAccessSessionRouteOf(handler);
+    const options: CaseAccessCheckOptions = {
+      noAccess: true,
+      ...(limit ? {} : { limit: false }),
+      ...(sessionRoute ? { assignment: sessionRoute.scope } : {}),
+    };
+    const verdict$ = defer(() => this.gate.check({ userId, isAdmin }, [req.query, req.body], options)).pipe(
       catchError(error => {
         this.logger.warn(`case access check failed: ${(error as Error)?.message ?? 'error'}`);
         return of({ kind: 'unavailable' } as CaseAccessVerdict);
@@ -137,7 +146,13 @@ export class CaseAccessInterceptor implements NestInterceptor {
         const verdict: CaseAccessVerdict = !limit && raw.kind === 'ended' ? { kind: 'pass' } : raw;
         // Task 30 fix round 1 (C1): on a route of the assignment allow-list (@CaseAccessAssignmentRoute) a person whose
         // rows in the case are all inactive gets what a person with no row gets: the route's own rule decides.
-        if (verdict.kind === 'revoked' && caseAccessAssignmentRouteOf(context.getHandler?.())) return next.handle();
+        if ((verdict.kind === 'revoked' || verdict.kind === 'no_access') && caseAccessAssignmentRouteOf(handler)) return next.handle();
+        // Task 31: a venue box edge token keeps today's answer for a person with no row (CaseScopeGuard checks its cases
+        // against the token: an active row or a session assignment); revoked is refused as before.
+        if (verdict.kind === 'no_access' && caller.family === 'edge-online') return next.handle();
+        if (verdict.kind === 'no_access') {
+          this.logger.warn(`case access refused (no active team row): user=${userId} case=${verdict.nCaseid} route=${typeof pattern === 'string' ? pattern : '-'}`);
+        }
         if (verdict.kind === 'revoked') {
           this.logger.warn(`case access revoked (inactive team row): user=${userId} case=${verdict.nCaseid} route=${typeof pattern === 'string' ? pattern : '-'}`);
         }
