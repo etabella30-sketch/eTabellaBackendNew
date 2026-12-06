@@ -26,9 +26,12 @@ export const ACCESS_LIMIT_LOG_KIND = 'case_access_limit';
 /** Set on the request by the controller once the service has written its entry; the middleware then writes none. */
 export const ACCESS_LIMIT_AUDITED = '__accessLimitAudited';
 
-/** $1 = nCaseid, $2 = nUserid: the person's current limit in the case, as et_case_accesslimit_list reads it. */
+/**
+ * $1 = nCaseid, $2 = nUserid: the person's current limit in the case, as et_case_accesslimit_list reads it (any row
+ * without an end = no limit, else the latest end). Not an ended test: it compares nothing with the clock.
+ */
 export const ACCESS_LIMIT_OLD_SQL =
-  'SELECT CASE WHEN bool_or(t."dAccessEnd" IS NULL) THEN NULL ELSE max(t."dAccessEnd") END AS "dOld", count(*)::int AS "nRows" ' +
+  'SELECT CASE WHEN count(t."dAccessEnd") < count(*) THEN NULL ELSE max(t."dAccessEnd") END AS "dOld", count(*)::int AS "nRows" ' +
   'FROM "TeamRelation" t WHERE t."nCaseid" = $1::uuid AND t."nUserid" = $2::uuid';
 
 /** The SP's refusal sentences (2026-12-05, 2026-12-06c/d) and the reason code each is logged with. */

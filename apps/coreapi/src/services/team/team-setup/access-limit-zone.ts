@@ -1,7 +1,7 @@
 /*
  * Task 27 R4: a per-case access limit chosen as a calendar day (YYYY-MM-DD) is valid through the END of that day in the
- * CASE time zone. The server stores the exclusive boundary, "dAccessEnd" = the first instant of the next day in that
- * zone, as UTC; the ended rule (et_case_access_ended: dAccessEnd <= now()) then ends access exactly at that instant.
+ * CASE time zone. The server stores the exclusive boundary in TeamRelation.dAccessEnd: the first instant of the next
+ * day in that zone, as UTC. The ended rule (et_case_access_ended) then ends access exactly at that instant.
  *
  * The case zone is CaseMaster."cHearingTimezone" (IANA). It is read through to_jsonb(c) so the query answers NULL, and
  * does not fail, on a database where the column does not exist yet. No case zone (or not a valid IANA name): the zone
