@@ -1,4 +1,5 @@
 import { DbService } from '@app/global/db/pg/db.service';
+import { effectiveZone, readCaseZones } from '../team/team-setup/access-limit-zone';
 import { ForbiddenException, Injectable, HttpException, HttpStatus } from '@nestjs/common';
 import { AdminUserListReq, CaseCountReq, CaseCountResponce, CaseListReq, CaseListResponce, RtSimSourceReq, RtSimSourceRes, RtSimSourceSetReq, archiveCaseReq, archiveCaseRes } from '../../interfaces/admin-dashboard.interface';
 
@@ -76,7 +77,28 @@ export class AdminDashboardService {
     /** Everyone with their cases and access ends (the SP re-checks that the caller is a super admin). */
     async getUsers(query: AdminUserListReq): Promise<any> {
         const res = await this.db.executeRef('admin_userlist', query);
-        return res.success && res.data?.[0]?.[0] ? res.data[0][0] : { msg: -1, value: 'Could not read the people list' };
+        const page = res.success ? res.data?.[0]?.[0] : undefined;
+        if (!page) return { msg: -1, value: 'Could not read the people list' };
+        return this.withCaseZones(page);
+    }
+
+    /**
+     * Task 27 R4: every case of every person gets cTimezone, the zone its access limit day is read in (the case zone,
+     * else the server default). One query for all the cases on the page; a failed read leaves the page unchanged.
+     */
+    private async withCaseZones(page: any): Promise<any> {
+        const rows: any[] = Array.isArray(page?.jRows) ? page.jRows : [];
+        const ids = [...new Set(rows.flatMap((u) => (Array.isArray(u?.jCases) ? u.jCases : []).map((c: any) => c?.nCaseid))
+            .filter((id: unknown): id is string => typeof id === 'string'))];
+        if (!ids.length) return page;
+        const zones = await readCaseZones(this.db, ids);
+        if (!zones) return page;
+        return {
+            ...page,
+            jRows: rows.map((u) => (Array.isArray(u?.jCases)
+                ? { ...u, jCases: u.jCases.map((c: any) => ({ ...c, cTimezone: effectiveZone(zones.get(String(c?.nCaseid).toLowerCase())) })) }
+                : u)),
+        };
     }
 
     private refuseNonAdmin(row: RtSimSourceRes | undefined): RtSimSourceRes | undefined {

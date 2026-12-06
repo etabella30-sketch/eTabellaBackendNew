@@ -351,10 +351,13 @@ export class AccessLimitListReq {
   nMasterid?: string;
 }
 
-/** A full ISO-8601 date-time with a time and an offset or Z (the SQL cast would also take words like 'now'). */
-const ACCESS_END_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
+/**
+ * Task 27 R4: the last valid day (YYYY-MM-DD, read in the case time zone by the server), or - kept for older clients -
+ * a full ISO-8601 date-time with a time and an offset or Z (the SQL cast would also take words like 'now').
+ */
+const ACCESS_END_RE = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2}))?$/;
 
-/** POST team-setup/accesslimit - set (date-time) or clear (null) a person's access end in a case. */
+/** POST team-setup/accesslimit - set (a day or a date-time) or clear (null) a person's access end in a case. */
 export class AccessLimitSetReq {
   @ApiProperty({ description: 'Case id', required: true })
   @IsUUID()
@@ -364,8 +367,11 @@ export class AccessLimitSetReq {
   @IsUUID()
   nUserid: string;
 
-  /** The key must always be sent: null clears the limit, otherwise a date-time with time and offset, e.g. 2027-01-14T23:59:59.000Z. */
-  @ApiProperty({ example: '2027-01-14T23:59:59.000Z', nullable: true, description: 'null clears; otherwise ISO-8601 date-time with offset or Z', required: true })
+  /**
+   * The key must always be sent: null clears the limit; a day (2027-01-14) is valid through the end of that day in the
+   * case time zone; a date-time with time and offset (2027-01-14T23:59:59.000Z) is stored as sent.
+   */
+  @ApiProperty({ example: '2027-01-14', nullable: true, description: 'null clears; YYYY-MM-DD = last valid day in the case time zone; or ISO-8601 date-time with offset or Z', required: true })
   @ValidateIf((o) => o.dAccessEnd !== null)
   @IsString()
   @Matches(ACCESS_END_RE)

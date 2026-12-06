@@ -117,13 +117,14 @@ describe('team-setup access limits', () => {
       validate(plainToInstance(AccessLimitSetReq, plain), { whitelist: true, forbidNonWhitelisted: true });
     const base = { nCaseid: CASE, nUserid: USER, nMasterid: ME };
 
-    it.each([null, '2027-01-14T23:59:59.000Z', '2027-01-14T23:59:59Z', '2027-01-14T23:59:59+05:30', '2027-01-14T23:59:59.5-08:00'])(
+    // Task 27 R4: a bare day (the last valid day in the case time zone) is now accepted; it was rejected before.
+    it.each([null, '2027-01-14', '2027-01-14T23:59:59.000Z', '2027-01-14T23:59:59Z', '2027-01-14T23:59:59+05:30', '2027-01-14T23:59:59.5-08:00'])(
       'accepts dAccessEnd %p', async (v) => {
         expect(await set({ ...base, dAccessEnd: v })).toHaveLength(0);
       });
 
     it.each([
-      ['a date without a time', '2027-01-14'],
+      ['an impossible day', '2027-02-30'],
       ['a date-time without an offset', '2027-01-14T23:59:59'],
       ['now', 'now'],
       ['today', 'today'],

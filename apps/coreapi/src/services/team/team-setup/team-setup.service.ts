@@ -9,6 +9,7 @@ import { CaseAccessGateService, announceCaseAccessChanged } from '@app/global/ca
 import { KafkaGlobalService } from '@app/global/utility/kafka/kafka.shared.service';
 import { EventLogService } from '@app/global/utility/event-log/event-log.service';
 import { ACCESS_LIMIT_OLD_SQL, ACCESS_LIMIT_REFUSAL_CODES, writeAccessLimitAudit } from './access-limit-audit';
+import { ACCESS_LIMIT_DATE_RE, effectiveZone, readCaseZones, startOfNextDayUtc } from './access-limit-zone';
 import { AccessLimitListReq, AccessLimitSetReq, HighlightPrefsQuery, HighlightPrefsReq, HighlightPrefsRes, UiModeQuery } from '../../../interfaces/team-setup.interface';
 import { caseUserRow, sameId } from '../team-access';
 import { isDeadlock, rolesBusy } from '../../permission/roles-busy';
@@ -208,20 +209,46 @@ export class TeamSetupService {
 
     async getAccessLimits(query: AccessLimitListReq): Promise<any> {
         const res = await this.db.executeRef('case_accesslimit_list', query);
-        if (res.success && res.data?.[0]?.[0]) return res.data[0][0];
-        return { msg: -1, value: 'Could not read the access limits' };
+        const row = res.success ? res.data?.[0]?.[0] : undefined;
+        if (!row) return { msg: -1, value: 'Could not read the access limits' };
+        if (Number(row.msg) === 1) {
+            // Task 27 R4: the zone the FE shows the last valid day in. A failed read leaves it out (the list still answers).
+            const zones = await readCaseZones(this.db, [query.nCaseid]);
+            if (zones) return { ...row, cTimezone: effectiveZone(zones.get(String(query.nCaseid).toLowerCase())) };
+        }
+        return row;
     }
 
     /**
      * Sets or clears one person's access end in a case; the gate's cached verdict for them is dropped at once on success.
      * Task 27 R3: every outcome (set, clear, refusal, failure) writes one audit entry with the old and new value. The
      * audit write never throws and never changes the answer (access-limit-audit.ts).
+     * Task 27 R4: a day (YYYY-MM-DD) is valid through the end of that day in the case time zone; the start of the next
+     * day there (UTC) is stored. A full date-time is stored as sent (older clients).
      */
     async setAccessLimit(body: AccessLimitSetReq): Promise<any> {
         const dOld = await this.readAccessLimit(body.nCaseid, body.nUserid);
-        const res = await this.db.executeRef('case_accesslimit_set', body);
+        const audit: any = { actor: body.nMasterid, nCaseid: body.nCaseid, nUserid: body.nUserid, dOld, dRequested: body.dAccessEnd };
+        let params: AccessLimitSetReq = body;
+        let day: { dAccessDate: string; cTimezone: string } | undefined;
+        if (typeof body.dAccessEnd === 'string' && ACCESS_LIMIT_DATE_RE.test(body.dAccessEnd)) {
+            const zones = await readCaseZones(this.db, [body.nCaseid]);
+            if (!zones) {
+                await writeAccessLimitAudit(this.eventLog, this.logger, { ...audit, dNew: dOld, cResult: 'failed', cCode: 'zone_error' });
+                return { msg: -1, value: 'Could not read the case time zone' };
+            }
+            const zone = effectiveZone(zones.get(String(body.nCaseid).toLowerCase()));
+            audit.cTimezone = zone;
+            const end = startOfNextDayUtc(body.dAccessEnd, zone);
+            if (!end) {
+                await writeAccessLimitAudit(this.eventLog, this.logger, { ...audit, dNew: dOld, cResult: 'refused', cCode: 'invalid_date' });
+                return { msg: -1, value: 'Invalid date' };
+            }
+            params = { ...body, dAccessEnd: end.toISOString() };
+            day = { dAccessDate: body.dAccessEnd, cTimezone: zone };
+        }
+        const res = await this.db.executeRef('case_accesslimit_set', params);
         const row = res.success ? res.data?.[0]?.[0] : undefined;
-        const audit = { actor: body.nMasterid, nCaseid: body.nCaseid, nUserid: body.nUserid, dOld, dRequested: body.dAccessEnd };
         if (!row) {
             await writeAccessLimitAudit(this.eventLog, this.logger, { ...audit, dNew: dOld, cResult: 'failed', cCode: 'db_error' });
             return { msg: -1, value: 'Could not save the access limit' };
@@ -233,6 +260,7 @@ export class TeamSetupService {
             await writeAccessLimitAudit(this.eventLog, this.logger, {
                 ...audit, dNew, cResult: 'updated', cCode: dNew === null || dNew === undefined ? 'cleared' : 'set',
             });
+            if (day) return { ...row, ...day };
         } else {
             const cCode = ACCESS_LIMIT_REFUSAL_CODES[String(row.value)] ?? 'refused';
             await writeAccessLimitAudit(this.eventLog, this.logger, { ...audit, dNew: dOld, cResult: 'refused', cCode });
