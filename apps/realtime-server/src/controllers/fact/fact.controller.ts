@@ -33,7 +33,7 @@ import { MarkWrite } from '../../interceptors/mark-write.interceptor';
 import { SaveTiming } from './save-timing';
 import { CaptureTiming } from '../../services/fact/live-qfact-timing';
 import { LiveQfactCaptureRequest, LiveQfactContextRequest } from '../../interfaces/live-qfact-capture.dto';
-import { CaseAccessAssignmentRoute } from '@app/permissions';
+import { CaseAccessAssignmentRoute, CaseAccessSessionRoute } from '@app/permissions';
 
 // @MarkWrite (live mark sync, user decision 2026-10-05): after a successful write, the people who can see the mark
 // are told that the marks of its session changed (interceptors/mark-write.interceptor.ts).
@@ -69,6 +69,7 @@ export class FactController {
   @Post('quickfactupdate')
   @MarkWrite({ kind: 'F', op: 'update', idFrom: 'body.nFSid' })
   @UsePipes(new ValidationPipe({ transform: true }))
+  @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
   async quickfactupdate(@Body() body: quickfactUpdate): Promise<any> {
     return this.factservice.quickfactUpdate(body);
   }

@@ -10,7 +10,7 @@ import { Caller, CallerGuard, CaseScopeGuard, DomainErrorFilter, MarkWrite, Rout
 
 import { FactsheetQuery, FactsheetSaveBody } from '../dto/factsheet.dto';
 import { FACTSHEET_OPS, FactsheetOperations } from '../factsheet.operations';
-import { CaseAccessAssignmentRoute } from '@app/permissions';
+import { CaseAccessAssignmentRoute, CaseAccessSessionRoute } from '@app/permissions';
 
 /** The manifest ids of the rows this controller serves (box and cloud). */
 export const FACTSHEET_BOX_ROUTE_IDS = Object.freeze([
@@ -78,6 +78,7 @@ export class FactsheetController {
   @Post('save')
   @RouteId('factsheet.save')
   @MarkWrite({ kind: 'F', op: 'update', idFrom: 'body.nFSid' })
+  @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
   save(@Caller() caller: Caller, @Body() body: FactsheetSaveBody): Promise<unknown> {
     return this.operations.save(caller, body);
   }
@@ -85,6 +86,7 @@ export class FactsheetController {
   @Post('delete')
   @RouteId('factsheet.delete')
   @MarkWrite({ kind: 'F', op: 'delete', idFrom: 'body.nFSid' })
+  @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
   remove(@Caller() caller: Caller, @Body() body: FactsheetQuery): Promise<unknown> {
     return this.operations.remove(caller, body);
   }

@@ -2,6 +2,7 @@ import { Body, Controller, Get, Post, Query, UseFilters, UseGuards, UsePipes, Va
 import { IsIn, IsOptional, IsString, IsUUID } from 'class-validator';
 import { Caller, CallerGuard, CaseScoped, CaseScopeGuard, DomainErrorFilter, RouteId, SHARED_VALIDATION } from '@app/api-kernel';
 import { DbService } from '@app/global/db/pg/db.service';
+import { CaseAccessSessionRoute } from '@app/permissions';
 
 export class CaseModeQuery {
   @IsUUID() nCaseid: string;
@@ -23,12 +24,14 @@ export class CaseModeController {
 
   @Get('uimode')
   @RouteId('core.uimode.get')
+  @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
   async get(@Caller() caller: Caller, @Query() query: CaseModeQuery): Promise<unknown> {
     return this.execute('user_case_uimode_get', caller, { nCaseid: query.nCaseid });
   }
 
   @Post('uimode')
   @RouteId('core.uimode.set')
+  @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
   async set(@Caller() caller: Caller, @Body() body: CaseModeBody): Promise<unknown> {
     return this.execute('user_case_uimode_set', caller, { nCaseid: body.nCaseid, cUIMode: body.cUIMode });
   }

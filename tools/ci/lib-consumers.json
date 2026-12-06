@@ -49,6 +49,7 @@
     "permissions": [
       "batchfile",
       "coreapi",
+      "export",
       "realtime-server",
       "socket-app",
       "upload"

@@ -4,7 +4,7 @@ import { ExportDataReq, ExportDeleteReq, FileDataReq, FileListResponce } from '.
 import { ExportService } from '../../services/export/export.service';
 import { DbService } from '@app/global/db/pg/db.service';
 import { assertCanReadCaseObjects, CaseAccessGateService } from '@app/global/case-access';
-import { pgArrayIdList } from '@app/permissions';
+import { pgArrayIdList, CaseAccessSessionRoute } from '@app/permissions';
 
 @ApiBearerAuth('JWT')
 @ApiTags('export')
@@ -35,6 +35,7 @@ export class ExportController {
 
     @Get('getexportdata')
     @UsePipes(new ValidationPipe({ transform: true }))
+    @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
     async getExportdata(@Query() query: ExportDataReq): Promise<any> {
         return await this.exportFileService.getExportdata(query);
     }
@@ -42,11 +43,13 @@ export class ExportController {
 
 
     @Post('clearall')
+    @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
     async getclearAll(@Body() body: ExportDataReq): Promise<any> {
         return await this.exportFileService.getclearAll(body);
     }
 
     @Post('deleteexport')
+    @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
     async delete(@Body() body: ExportDeleteReq): Promise<any> {
         return await this.exportFileService.delete(body);
     }

@@ -6,6 +6,7 @@ import { deleteRecentReq, deleteRecentRes, insertRecentReq, insertRecentRes, sha
 import { LogInterceptor } from '@app/global/interceptor/log.interceptor';
 import { ApiId } from '@app/global/decorator/apiid';
 import { RedisCacheService } from '../../services/redis-cache/redis-cache/redis-cache.service';
+import { CaseAccessSessionRoute } from '@app/permissions';
 
 @ApiBearerAuth('JWT')
 @ApiTags('bundles-creations')
@@ -113,6 +114,7 @@ export class BundleCreationController {
 
 
     @Post('clearrecent')
+    @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
     async clearRecent(@Body() body: deleteRecentReq): Promise<deleteRecentRes> {
         return await this.bundleService.clearRecent(body);
     }
@@ -131,6 +133,7 @@ export class BundleCreationController {
 
 
     @Post('insert/recent')
+    @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
     async insertRecent(@Body() body: insertRecentReq): Promise<insertRecentRes> {
         return await this.bundleService.insertRecent(body);
     }

@@ -7,6 +7,7 @@ import { assertCaseAccess, assertCaseWithinLimit } from 'apps/download/src/auth/
 import { CallerIsAdmin, CaseAccessGateService } from '@app/global/case-access';
 import { assertExportAllowed } from '@app/global/utility/module-permission/module-permission';
 import { assertCanReadDataExport, assertCanRerunDataExport, assertDataExportWithinLimit } from '../../auth/export-access';
+import { CaseAccessSessionRoute } from '@app/permissions';
 
 /**
  * Case-data export endpoints (Outputs page "Export Data" card).
@@ -53,12 +54,14 @@ export class DataExportController {
   }
 
   @Post('delete')
+  @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
   async delete(@Body() body: DataExportUrlReq, @CallerIsAdmin() isAdmin?: boolean): Promise<{ msg: number }> {
     await assertDataExportWithinLimit(this.gate, this.db, body.nMasterid, body.nExportid, isAdmin);
     return this.service.deleteExport(body);
   }
 
   @Get('list')
+  @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
   async list(@Query() query: DataExportListReq, @CallerIsAdmin() isAdmin?: boolean): Promise<any[]> {
     await assertCaseWithinLimit(this.gate, this.db, query.nMasterid, query.nCaseid, isAdmin);
     return this.service.list(query);

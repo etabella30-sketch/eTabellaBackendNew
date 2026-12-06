@@ -7,7 +7,7 @@ import { Ctx, KafkaContext, MessagePattern, Payload } from '@nestjs/microservice
 import { query, Request, Response } from 'express';
 import { FileproviderService } from '../../services/fileprovider/fileprovider.service';
 import type { RealtimeRequest } from '../../middleware/realtime-auth.middleware';
-import { CaseAccessAssignmentRoute } from '@app/permissions';
+import { CaseAccessAssignmentRoute, CaseAccessSessionRoute } from '@app/permissions';
 @ApiTags('session')
 @Controller('session')
 export class SessionController {
@@ -35,12 +35,14 @@ export class SessionController {
 
     @Get('sessiondata')
     @UsePipes(new ValidationPipe({ transform: true }))
+    @CaseAccessSessionRoute('session', 'live session: a person with no active team row is served only on a session they are assigned to (Task 31, B1 + SESSION_ACCESS_SQL)')
     async getSessiondata(@Query() query: SessionDataReq): Promise<any> {
         return await this.sessionService.getSessiondata(query);
     }
 
     @Get('SessionDataV2')
     @UsePipes(new ValidationPipe({ transform: true }))
+    @CaseAccessSessionRoute('session', 'live session: a person with no active team row is served only on a session they are assigned to (Task 31, B1 + SESSION_ACCESS_SQL)')
     async getSessionV2(@Query() query: SessionDataV2Req): Promise<any> {
         return await this.sessionService.getSessiondataV2(query);
     }
@@ -62,12 +64,14 @@ export class SessionController {
 
     @Get('getlivesessionbycaseid')
     @UsePipes(new ValidationPipe({ transform: true }))
+    @CaseAccessSessionRoute('case', 'own live session: the SP lists only the caller\'s assigned sessions; a person with no active team row needs an assignment in the case (Task 31)')
     async getlivesessionbycaseid(@Query() query: SessionByCaseIdReq): Promise<any> {
         return await this.sessionService.getlivesessionbycaseid(query);
     }
 
     @Get('getassigned')
     @UsePipes(new ValidationPipe({ transform: true }))
+    @CaseAccessSessionRoute('session', 'live session: a person with no active team row is served only on a session they are assigned to (Task 31, B1 + SESSION_ACCESS_SQL)')
     async getAssigned(@Query() query: sessionDertailReq): Promise<any> {
         return await this.sessionService.getAssignedusers(query);
     }

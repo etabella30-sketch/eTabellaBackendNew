@@ -46,6 +46,7 @@ const EXPECTED: readonly string[] = [
   'apps/realtime-server/src/controllers/session/session.controller.ts :: getRealtimeSessionData',
   'apps/realtime-server/src/controllers/session/session.controller.ts :: getSessionByCaseId',
   'apps/realtime-server/src/controllers/session/session.controller.ts :: joiningLog',
+  'apps/realtime-server/src/controllers/transcript/transcript.controller.ts :: sessionCombo',
   'libs/rt-features/src/doclink/http/doclink-live.controller.ts :: shared',
   'libs/rt-features/src/doclink/http/doclink.controller.ts :: detail',
   'libs/rt-features/src/doclink/http/doclink.controller.ts :: remove',

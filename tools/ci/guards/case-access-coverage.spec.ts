@@ -6,7 +6,7 @@ import { RouteParamtypes } from '@nestjs/common/enums/route-paramtypes.enum';
 import { getMetadataStorage } from 'class-validator';
 import { collectRouteHandlers } from '@app/global/utility/http-surface/route-inventory';
 import { isCaseAccessExempt } from '@app/global/case-access';
-import { CASE_REF_KEYS } from '@app/permissions';
+import { CASE_REF_KEYS, caseAccessAssignmentRouteOf, caseAccessSessionRouteOf } from '@app/permissions';
 import { CoreapiModule } from 'apps/coreapi/src/coreapi.module';
 import { RealtimeServerModule } from 'apps/realtime-server/src/realtime-server.module';
 import { IndexModule } from 'apps/indexapi/src/indexapi.module';
@@ -150,6 +150,14 @@ const EXPLICIT_CHECKS: Record<string, Record<string, [string, string, ...string[
     // Same: the case is inside cPath (a storage key); the handler runs the download app's helper itself. In download
     // and export the same CommonModule handler is credited by LIMIT_HELPERS (HELPER_APPS).
     'GET /email/getemailparse': ['apps/coreapi/src/controllers/email/email/email.controller.ts', 'assertKeyWithinLimit(this.gate'],
+    // Task 31 (review C2): getattechment ran no check; it now runs getemailparse's rule (download / export: LIMIT_HELPERS).
+    // Behaviour: email.access.spec.ts "GET /email/getattechment". Both handlers carry the same three calls, so the
+    // getattechment signature (it takes the admin answer only for them) is pinned as well.
+    'GET /email/getattechment': [
+      'apps/coreapi/src/controllers/email/email/email.controller.ts',
+      'async getattechment(@Query() query: EmailAttachment, @Res() res: Response, @CallerIsAdmin() isAdmin?: boolean): Promise<any> {',
+      'await assertKeyWithinLimit(this.gate, this.db, query.nMasterid, query.cPath, isAdmin);',
+    ],
     // Task 19: the request names the object only (a contact, an upload row, a document); the handler resolves its
     // case, checks membership and then runs assertCaseAccessLimit (case-object-change-gate.ts, weblink-create-gate.ts).
     'POST /contact/contactdelete': ['apps/coreapi/src/controllers/contact/contact.controller.ts', "assertCanChangeCaseObject(this.gate, this.db, 'contact'"],
@@ -292,6 +300,13 @@ const EXPLICIT_CHECKS: Record<string, Record<string, [string, string, ...string[
     // nothing, before the owner gate and the SP. Before: uncovered.
     'POST /fact/deleteHighlights': [REALTIME_FACT_SERVICE, QUICK_MARK_EXISTING_CALL, QUICK_MARK_DELETE_TEAM, QUICK_MARK_DELETE_CALL],
     'DELETE /issue/deleteHighlights': [REALTIME_FACT_SERVICE, QUICK_MARK_EXISTING_CALL, QUICK_MARK_DELETE_TEAM, QUICK_MARK_DELETE_CALL],
+    // Task 31 (review C2): deleteCategory names a claim only (nICid) and ran no check; the claim gate of updateCategory
+    // (an active member of the claim's case or a platform admin, the access limit included) runs before the SP.
+    'DELETE /issue/deleteCategory': [
+      'apps/realtime-server/src/services/issue/issue.service.ts',
+      "const nICid = objectIdOf(param?.nICid, 'A claim id is required');",
+      "await assertCallerCanChangeCaseObjects(this.db, caller, 'claim', [nICid], 'You are not permitted to change this claim');",
+    ],
     'POST /issue/removemultihighlights': [
       'apps/realtime-server/src/services/issue/issue.service.ts',
       'if (jHids.length) await this.facts.assertCanDeleteQuickMarksAsTeam(caller, jHids);',
@@ -492,5 +507,122 @@ describe('case access coverage: committed classification', () => {
   it('the shared team-read helpers keep the case check and the access limit in every branch (Task 20 fix round 3, B2)', () => {
     const source = fs.readFileSync(path.join(REPO, CASE_OBJECT_TEAM_READ), 'utf8');
     for (const text of CASE_OBJECT_TEAM_READ_LIMITS) expect({ text, found: source.includes(text) }).toEqual({ text, found: true });
+  });
+});
+
+/*
+ * Task 31 (review C2): a person with no active team row in a case is refused by the gate (verdict no_access) on every
+ * route where it sees a case key. PHASE_A_NO_CHECK is the phase-A inventory (task-31-report.md section 3): 201 routes
+ * that ran no membership test before. Each must now reach the gate (direct / resolved) or an explicit check.
+ * The routes where a realtime session assignment still lets a person without an active row through are pinned per
+ * scope ('session': the named session, B1 + SESSION_ACCESS_SQL; 'case': the caller's own rows, B2 own work).
+ */
+const PHASE_A_NO_CHECK: Record<string, string[]> = {
+  'realtime-server': ['DELETE /issue/deleteCategory', 'GET /bundles/bundledetail', 'GET /bundles/bundledetail-search', 'GET /bundles/filedata', 'GET /bundles/folder-search', 'GET /bundles/index', 'GET /bundles/sections', 'GET /bundles/usersections', 'GET /feed/annotations', 'GET /issue/GetHighlightList', 'GET /issue/all/facts/list', 'GET /issue/detail', 'GET /issue/getIssueAnnotationList', 'GET /issue/getIssueCategorylist', 'GET /issue/getIssueDetailByIssueId', 'GET /issue/issuedetail/annotations', 'GET /issue/issuelist', 'GET /issue/issuelist_V2', 'GET /issue/navigate/checkdata', 'GET /issue/qfacts/list', 'GET /issue/qmarks/list', 'GET /marknav/all', 'GET /marknav/doclinks', 'GET /marknav/factbycompany', 'GET /marknav/factcompanylist', 'GET /marknav/factlinklist', 'GET /marknav/factlist', 'GET /marknav/marknavteamusers', 'GET /marknav/quickmarklist', 'GET /session/SessionDataV2', 'GET /session/activesession', 'GET /session/getassigned', 'GET /session/getlivesessionbycaseid', 'GET /session/searchusers', 'GET /session/sessiondata', 'GET /session/teamsusers', 'POST /bundles/bundle', 'POST /case-tuple/updates', 'POST /issue/getIssueAnnot', 'POST /issue/getannotationofpages', 'POST /issue/qfact/claim/sequence', 'POST /issue/qfact/sequence', 'POST /issue/setdefault', 'POST /issue/updateHighlightIssueIds'],
+  'batchfile': ['GET /batch/filecolumns', 'GET /batch/getbatchlog', 'POST /batch/getbatchfile'],
+  'export': ['GET /common/getannotations', 'GET /common/getissuelist', 'GET /email/getattechment'],
+  'download': ['GET /common/getannotations', 'GET /common/getissuelist', 'GET /email/getattechment'],
+  'coreapi': ['GET /assign/checkassignbundleexists', 'GET /assign/viewcustombundle', 'GET /bundles/bundle_links', 'GET /bundles/bundledetail', 'GET /bundles/bundledetail-search', 'GET /bundles/bundlepermissions', 'GET /bundles/bundletab', 'GET /bundles/bundletag', 'GET /bundles/bundletypes', 'GET /bundles/checkissuetag', 'GET /bundles/download_selected_files', 'GET /bundles/download_update_serial', 'GET /bundles/file_links', 'GET /bundles/filedata', 'GET /bundles/folder-search', 'GET /bundles/getBundleparentids', 'GET /bundles/get_fileids', 'GET /bundles/get_filetypes', 'GET /bundles/getbundleshared', 'GET /bundles/getbundlesharedusers', 'GET /bundles/getdisplaycontact', 'GET /bundles/getdisplayfiles', 'GET /bundles/getdisplayissue', 'GET /bundles/getdisplaytag', 'GET /bundles/getoutgoingshared', 'GET /bundles/getshareduserby_bundleid', 'GET /bundles/index', 'GET /bundles/locationshare/users', 'GET /bundles/paginationdata', 'GET /bundles/searched-bundles', 'GET /bundles/sections', 'GET /bundles/teamsusers', 'GET /bundles/uploadsections', 'GET /bundles/usersections', 'GET /case/caseinfo', 'GET /caseactivity/downlaodscan_paginate', 'GET /caseactivity/getBundledata', 'GET /caseactivity/getBundlesizes', 'GET /caseactivity/getConnections', 'GET /caseactivity/getScandata', 'GET /caseactivity/getStoragedata', 'GET /caseactivity/getsessionls', 'GET /caseactivity/getuserlog', 'GET /caseactivity/getuserls', 'GET /caseactivity/scan_paginate', 'GET /common/getannotations', 'GET /common/getissuelist', 'GET /contact/contactfiles', 'GET /contact/getcompanylist', 'GET /contact/getcontact/caseroles', 'GET /contact/getcontact/companylist', 'GET /contact/getcontactlist', 'GET /contact/getcontactrole', 'GET /contact/mentiontag/exists', 'GET /email/getattechment', 'GET /individual/gethyperlinkfile', 'GET /individual/gettab', 'GET /individual/globannots', 'GET /individual/incomming/doclinks', 'GET /individual/incomming/factlinks', 'GET /individual/locationshare/sharedusers', 'GET /individual/outgoing/doclinks', 'GET /individual/outgoing/factlinks', 'GET /individual/toolbar/data', 'GET /marknav/all', 'GET /marknav/doclinks', 'GET /marknav/factbycompany', 'GET /marknav/factcompanylist', 'GET /marknav/factlinklist', 'GET /marknav/factlist', 'GET /marknav/quickmarklist', 'GET /navigation/all', 'GET /navigation/alllinks/list', 'GET /navigation/checknavigationdata', 'GET /navigation/doclinks', 'GET /navigation/factbycompany', 'GET /navigation/factcompanylist', 'GET /navigation/factlinklist', 'GET /navigation/factlist', 'GET /navigation/facttasks', 'GET /navigation/filetasks', 'GET /navigation/filter/destination', 'GET /navigation/filter/docinfo', 'GET /navigation/filter/incomming', 'GET /navigation/filter/outgoing', 'GET /navigation/filter/webinfo', 'GET /navigation/weblinks', 'GET /permission/permissionlist', 'GET /sidenav/contact/filecontacts', 'GET /sidenav/facts/issues', 'GET /sidenav/file/tasks', 'GET /sidenav/filetask/files', 'GET /sidenav/tasksbyissue', 'GET /team-data/assignedusers', 'GET /team-data/getuserdetail', 'GET /team-data/rolelist', 'GET /team-data/teamcolor', 'GET /team-data/teamcombo', 'GET /team-data/userlist', 'GET /upload/bundle', 'GET /upload/casedetail', 'GET /upload/sectiondetail', 'GET /upload/uploaddetail', 'GET /upload/uploadfilter', 'GET /upload/uploadsummary', 'GET /weblink/getwebData', 'GET /workspace/contacts', 'GET /workspace/doclinks/list', 'GET /workspace/facts/files', 'GET /workspace/facts/issues', 'GET /workspace/facts/list', 'GET /workspace/issues', 'GET /workspace/organize', 'GET /workspace/participants/companies', 'GET /workspace/participants/factlinks', 'GET /workspace/participants/list', 'GET /workspace/tasks/list', 'GET /workspace/tasks/users', 'POST /assign/bundlesassignment', 'POST /assign/bundlesunassignment', 'POST /assign/custombundlesassignment', 'POST /bundles-creations/bundlebuilder', 'POST /bundles-creations/copybundles', 'POST /bundles-creations/cutbundles', 'POST /bundles-creations/deletebundles', 'POST /bundles-creations/renamefile', 'POST /bundles-creations/sectionbuilder', 'POST /bundles-creations/setpermission', 'POST /bundles-creations/undobundles', 'POST /bundles-creations/updatebundledetail', 'POST /bundles-creations/updatetab', 'POST /bundles-creations/updatetag', 'POST /bundles/bundle', 'POST /case/casebuilder', 'POST /contact/case/contactbuilder', 'POST /contact/casecontact/rolebuilder', 'POST /contact/companybuilder', 'POST /contact/contactbuilder', 'POST /contact/contactrolebuilder', 'POST /fact/factdelete', 'POST /individual/updaterotation', 'POST /individual/updatesharelink', 'POST /upload/checkduplicacy', 'POST /workspace/tasks/factlink'],
+  'indexapi': ['GET /batch/filecolumns', 'GET /batch/getbatchlog', 'POST /batch/getbatchfile', 'POST /generateindex/indexdata'],
+};
+
+const SESSION_SCOPE: Record<string, string[]> = {
+  coreapi: ['GET /marknav/all', 'GET /marknav/quickmarklist'],
+  'realtime-server': [
+    'GET /feed/annotations',
+    'GET /issue/GetHighlightList', 'GET /issue/all/facts/list', 'GET /issue/detail', 'GET /issue/getIssueAnnotationList',
+    'GET /issue/getIssueDetailByIssueId', 'GET /issue/issuedetail/annotations', 'GET /issue/issuelist', 'GET /issue/issuelist_V2',
+    'GET /issue/navigate/checkdata', 'GET /issue/qfacts/list', 'GET /issue/qmarks/list',
+    'GET /marknav/all', 'GET /marknav/doclinks', 'GET /marknav/factbycompany', 'GET /marknav/factcompanylist',
+    'GET /marknav/factlinklist', 'GET /marknav/factlist', 'GET /marknav/marknavteamusers', 'GET /marknav/quickmarklist',
+    'GET /session/SessionDataV2', 'GET /session/getassigned', 'GET /session/sessiondata',
+    'POST /issue/getIssueAnnot', 'POST /issue/getannotationofpages', 'POST /issue/setdefault', 'POST /issue/updateHighlightIssueIds',
+  ],
+};
+
+const CASE_SCOPE: Record<string, string[]> = {
+  coreapi: [
+    'DELETE /comments/delete', 'GET /bundles/recentFile', 'GET /bundles/saved-search', 'GET /case/notifications', 'GET /case/syncnotifications',
+    'GET /comments/grid', 'GET /comments/users', 'GET /export/getexportdata', 'GET /ocrqueue/get_ocrfilelist', 'GET /ocrqueue/get_ocrlist',
+    'GET /tag/taglist', 'GET /task/gettask', 'GET /task/gettaskdetail', 'GET /task/gettaskdetail/v2', 'GET /team-setup/highlight-prefs',
+    'GET /team-setup/uimode', 'GET /ticket/tickets', 'GET /workspace/private-groups', 'GET /workspace/views',
+    'POST /assign/assigntask', 'POST /assign/unassigntask', 'POST /bundles-creations/clearrecent', 'POST /bundles-creations/insert/recent',
+    'POST /bundles/saved-search', 'POST /case/notification/delete', 'POST /comments/add', 'POST /export/clearall', 'POST /export/deleteexport',
+    'POST /fact/addhighlight', 'POST /fact/convertfact', 'POST /fact/deletehighlight', 'POST /fact/factupdate', 'POST /fact/quickfactupdate',
+    'POST /fact/update/factnote', 'POST /sidenav/task/status/update', 'POST /tag/tagBuilder', 'POST /task/facttaskdelete',
+    'POST /task/taskBuilder/updatestatus', 'POST /task/taskdelete', 'POST /task/updateTask', 'POST /task/updateTaskProgress',
+    'POST /team-setup/highlight-prefs', 'POST /team-setup/uimode', 'POST /ticket/clearticket', 'POST /ticket/ticketbuilder',
+    'POST /upload/clear-completed', 'POST /upload/uploadlog', 'POST /workspace/private-groups', 'POST /workspace/views', 'PUT /comments/edit',
+  ],
+  'realtime-server': [
+    'DELETE /marknav/history/delete', 'GET /comments/grid', 'GET /marknav/history/exist', 'GET /marknav/needs-review',
+    'GET /session/getlivesessionbycaseid', 'GET /team-setup/uimode', 'POST /comments/add', 'POST /fact/quickfactupdate',
+    'POST /factsheet/delete', 'POST /factsheet/save', 'POST /factsheet/unshare', 'POST /marknav/history/insert', 'POST /marknav/place',
+    'POST /team-setup/uimode',
+  ],
+  export: ['GET /data/list', 'POST /data/delete'],
+};
+
+describe('case access membership (Task 31, review C2)', () => {
+  const computed = buildCoverage();
+
+  it('every phase-A no-check route now reaches the gate or an explicit check (direct or resolved)', () => {
+    const open: string[] = [];
+    let count = 0;
+    for (const [app, routes] of Object.entries(PHASE_A_NO_CHECK)) {
+      for (const route of routes) {
+        count++;
+        const kind = computed[app]?.[route];
+        if (kind !== 'direct' && kind !== 'resolved') open.push(`${app}: ${route} (${kind})`);
+      }
+    }
+    expect(count).toBe(201);
+    expect(open).toEqual([]);
+  });
+
+  /** { app: { route: scope } } for every handler carrying @CaseAccessSessionRoute (a route served twice: every handler). */
+  function scopes(): Record<string, Record<string, string[]>> {
+    const out: Record<string, Record<string, string[]>> = {};
+    for (const [app, module] of Object.entries(APPS)) {
+      for (const { route, controller, handler } of collectRouteHandlers(module)) {
+        const meta = caseAccessSessionRouteOf((controller.prototype as any)[handler]);
+        if (!meta) continue;
+        ((out[meta.scope] ??= {})[app] ??= []).push(route);
+      }
+    }
+    for (const byApp of Object.values(out)) for (const app of Object.keys(byApp)) byApp[app] = [...new Set(byApp[app])].sort();
+    return out;
+  }
+  const sorted = (m: Record<string, string[]>) => Object.fromEntries(Object.entries(m).map(([a, r]) => [a, [...r].sort()]));
+
+  it("the 'session' scope is exactly the pinned list", () => {
+    expect(scopes()['session'] ?? {}).toEqual(sorted(SESSION_SCOPE));
+  });
+
+  it("the 'case' scope is exactly the pinned list", () => {
+    expect(scopes()['case'] ?? {}).toEqual(sorted(CASE_SCOPE));
+  });
+
+  it("every 'session' route names a session in its request (otherwise the scope could never let anyone through)", () => {
+    const missing: string[] = [];
+    for (const [app, module] of Object.entries(APPS)) {
+      for (const { route, controller, handler } of collectRouteHandlers(module)) {
+        if (caseAccessSessionRouteOf((controller.prototype as any)[handler])?.scope !== 'session') continue;
+        const keys = requestKeysOf(controller, handler);
+        if (!keys.some((k) => CASE_REF_KEYS[k] === 'session')) missing.push(`${app}: ${route}`);
+      }
+    }
+    expect(missing).toEqual([]);
+  });
+
+  it('no handler is on both the assignment allow-list and a session scope', () => {
+    const both: string[] = [];
+    for (const [app, module] of Object.entries(APPS)) {
+      for (const { route, controller, handler } of collectRouteHandlers(module)) {
+        const fn = (controller.prototype as any)[handler];
+        if (caseAccessSessionRouteOf(fn) && caseAccessAssignmentRouteOf(fn)) both.push(`${app}: ${route}`);
+      }
+    }
+    expect(both).toEqual([]);
   });
 });

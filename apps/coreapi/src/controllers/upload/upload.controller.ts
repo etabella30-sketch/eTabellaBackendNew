@@ -6,7 +6,7 @@ import { LogInterceptor } from '@app/global/interceptor/log.interceptor';
 import { ApiId } from '@app/global/decorator/apiid';
 import { DbService } from '@app/global/db/pg/db.service';
 import { assertCanChangeCaseObject, assertCanReadCaseObjects, CaseAccessGateService } from '@app/global/case-access';
-import { isObjectId } from '@app/permissions';
+import { isObjectId, CaseAccessSessionRoute } from '@app/permissions';
 
 
 @ApiBearerAuth('JWT')
@@ -44,6 +44,7 @@ export class UploadController {
     @Post('uploadlog')
     @UseInterceptors(LogInterceptor)
     @ApiId(51)
+    @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
     async uploadlog(@Body() body: uploadLogMDL): Promise<any> {
         return { msg: 1 };
     }
@@ -87,6 +88,7 @@ export class UploadController {
 
 
     @Post('clear-completed')
+    @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
     async clearcomplete(@Body() body: clearCompleteMDL): Promise<any> {
         return await this.uploadService.clearCompleted(body);
     }

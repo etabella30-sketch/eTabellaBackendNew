@@ -9,7 +9,7 @@ import { Caller, CallerGuard, CaseScopeGuard, DomainErrorFilter, MarkWrite, Rout
 
 import { FactsheetQuery } from '../dto/factsheet.dto';
 import { FACTSHEET_OPS, FactsheetOperations } from '../factsheet.operations';
-import { CaseAccessAssignmentRoute } from '@app/permissions';
+import { CaseAccessAssignmentRoute, CaseAccessSessionRoute } from '@app/permissions';
 
 /** The route ids of this controller (envelope keys; permissions and unshare have no manifest row). */
 export const FACTSHEET_LIVE_ROUTE_IDS = Object.freeze(['factsheet.permissions', 'factsheet.unshare', 'factsheet.annotation']);
@@ -34,6 +34,7 @@ export class FactsheetLiveController {
   @Post('unshare')
   @RouteId('factsheet.unshare')
   @MarkWrite({ kind: 'F', op: 'unshare', idFrom: 'body.nFSid' })
+  @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
   unshare(@Caller() caller: Caller, @Body() body: FactsheetQuery): Promise<unknown> {
     return this.operations.unshare(caller, body);
   }

@@ -85,7 +85,7 @@
     "GET /contact/mentiontag/exists": "direct",
     "GET /doclink/docdetail": "resolved",
     "GET /draft-recovery/keys/:draftId": "resolved",
-    "GET /email/getattechment": "uncovered",
+    "GET /email/getattechment": "resolved",
     "GET /email/getemailparse": "resolved",
     "GET /export/getexportdata": "direct",
     "GET /export/getfiledata": "resolved",
@@ -312,7 +312,7 @@
   },
   "realtime-server": {
     "DELETE /issue/delete/multi/issue": "uncovered",
-    "DELETE /issue/deleteCategory": "uncovered",
+    "DELETE /issue/deleteCategory": "resolved",
     "DELETE /issue/deleteClaim": "uncovered",
     "DELETE /issue/deleteHighlights": "resolved",
     "DELETE /issue/deleteIssue": "uncovered",
@@ -633,7 +633,7 @@
     "GET /download/downloadfile": "resolved",
     "GET /download/hyperlink/downloadfile": "resolved",
     "GET /download/ticket": "none",
-    "GET /email/getattechment": "uncovered",
+    "GET /email/getattechment": "resolved",
     "GET /email/getemailparse": "resolved"
   },
   "export": {
@@ -646,7 +646,7 @@
     "GET /data/url": "resolved",
     "GET /download": "resolved",
     "GET /download/ticket": "none",
-    "GET /email/getattechment": "uncovered",
+    "GET /email/getattechment": "resolved",
     "GET /email/getemailparse": "resolved",
     "GET /export-file/startexportfile": "resolved",
     "POST /data/delete": "resolved",

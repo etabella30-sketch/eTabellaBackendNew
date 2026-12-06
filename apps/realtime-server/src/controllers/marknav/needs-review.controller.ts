@@ -5,6 +5,7 @@ import { IsIn, IsInt, IsOptional, IsString, IsUUID, Max, Min } from 'class-valid
 import * as fs from 'node:fs/promises';
 import { Caller, CallerGuard, CaseScoped, CaseScopeGuard, DomainErrorFilter, SHARED_VALIDATION } from '@app/api-kernel';
 import { DbService } from '@app/global/db/pg/db.service';
+import { CaseAccessSessionRoute } from '@app/permissions';
 
 export class NeedsReviewQuery {
   @IsUUID() nCaseid: string;
@@ -50,6 +51,7 @@ export class MarkNavNeedsReviewController {
   constructor(private readonly db: DbService, private readonly config: ConfigService) {}
 
   @Get('needs-review')
+  @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
   async list(@Caller() caller: Caller, @Query() query: NeedsReviewQuery): Promise<unknown> {
     const res = await this.db.executeRef('marknav_needs_review',
       { nCaseid: query.nCaseid, nSesid: query.nSesid, nMasterid: caller.userId }, 'realtime');
@@ -57,6 +59,7 @@ export class MarkNavNeedsReviewController {
   }
 
   @Post('place')
+  @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
   async place(@Caller() caller: Caller, @Body() body: PlaceMarkBody): Promise<unknown> {
     let pages: unknown;
     try {

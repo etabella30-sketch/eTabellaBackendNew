@@ -7,7 +7,7 @@ import { FactService } from '../../services/fact/fact.service';
 import { addhighlight, factConvertMDL, factDetail, factDetailSingle, factNoteUpdateReq, factUpdate, highlightDelete, InsertFact, InsertFactV2, InsertQuickFact, InsertQuickFactV2, quickfactUpdate, resInsertFact } from '../../interfaces/fact.interface';
 import { LogInterceptor } from '@app/global/interceptor/log.interceptor';
 import { ApiId } from '@app/global/decorator/apiid';
-import { CaseAccessAssignmentRoute } from '@app/permissions';
+import { CaseAccessAssignmentRoute, CaseAccessSessionRoute } from '@app/permissions';
 
 @ApiBearerAuth('JWT')
 @ApiTags('fact')
@@ -63,6 +63,7 @@ export class FactController {
 
     @Post('factupdate')
     @UsePipes(new ValidationPipe({ transform: true }))
+    @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
     async factupdate(@Body() body: factUpdate): Promise<any> {
         try {
             const res = await this.factservice.factUpdate(body);
@@ -76,6 +77,7 @@ export class FactController {
 
     @Post('quickfactupdate')
     @UsePipes(new ValidationPipe({ transform: true }))
+    @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
     async quickfactupdate(@Body() body: quickfactUpdate): Promise<any> {
         try {
             const res = await this.factservice.quickfactUpdate(body);
@@ -190,6 +192,7 @@ export class FactController {
     
     @Post('deletehighlight')
     @UsePipes(new ValidationPipe({ transform: true }))
+    @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
     async deleteHighlight(@Body() body: highlightDelete): Promise<any> {
         try {
             const res = await this.factservice.deletehighlight(body);
@@ -204,6 +207,7 @@ export class FactController {
     
     @Post('addhighlight')
     @UsePipes(new ValidationPipe({ transform: true }))
+    @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
     async addhighlight(@Body() body: addhighlight): Promise<any> {
         try {
             const res = await this.factservice.addhighlight(body);
@@ -220,6 +224,7 @@ export class FactController {
 
     @Post('convertfact')
     @UsePipes(new ValidationPipe({ transform: true }))
+    @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
     async convertfact(@Body() body: factConvertMDL): Promise<any> {
         try {
             const res = await this.factservice.convertFact(body);
@@ -234,6 +239,7 @@ export class FactController {
 
     @Post('update/factnote')
     @UsePipes(new ValidationPipe({ transform: true }))
+    @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
     async updateFactNote(@Body() body: factNoteUpdateReq): Promise<any> {
         try {
             const res = await this.factservice.updateFactNote(body);

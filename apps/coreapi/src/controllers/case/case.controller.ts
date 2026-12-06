@@ -4,6 +4,7 @@ import { CaseCreationResonce, CaseDeleteReq, CaseDeleteRes, CaseDetailReq, CaseD
 import { ApiBearerAuth, ApiBody, ApiTags } from '@nestjs/swagger';
 import { LogInterceptor } from '@app/global/interceptor/log.interceptor';
 import { ApiId } from '@app/global/decorator/apiid';
+import { CaseAccessSessionRoute } from '@app/permissions';
 
 @ApiBearerAuth('JWT')
 @ApiTags('Case')
@@ -44,17 +45,20 @@ export class CaseController {
 
     @Get('notifications')
     @UsePipes(new ValidationPipe({ transform: true }))
+    @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
     async getNotificationList(@Query() query: NotificationReq): Promise<CaseDetailResponce> {
         return await this.caseService.getNotification(query);
     }
 
     @Get('syncnotifications')
     @UsePipes(new ValidationPipe({ transform: true }))
+    @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
     async syncNotificationList(@Query() query: NotificationReq): Promise<CaseDetailResponce> {
         return await this.caseService.syncNotification(query);
     }
 
     @Post('notification/delete')
+    @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
     async clearAllNotitfiactions(@Body() body: NotificationDelete): Promise<any> {
         return await this.caseService.clearAllNotitfiactions(body);
     }

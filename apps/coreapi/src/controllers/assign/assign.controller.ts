@@ -2,7 +2,7 @@ import { BadRequestException, Body, Controller, Get, InternalServerErrorExceptio
 import { AssignService } from '../../services/assign/assign.service';
 import { DbService } from '@app/global/db/pg/db.service';
 import { assertCanChangeCaseObjectsAsTeam, assertCanReadCaseObjects, CaseAccessGateService, TeamCaseObjects, teamCaseObjectIds } from '@app/global/case-access';
-import { DOCUMENT_SESSION_ASSIGNED_SQL, jsonIdList, TASKS_OWNED_SQL } from '@app/permissions';
+import { DOCUMENT_SESSION_ASSIGNED_SQL, jsonIdList, TASKS_OWNED_SQL, CaseAccessSessionRoute } from '@app/permissions';
 import { AssignBundlesReq, AssignBundlesRes, assigncontactReq, AssignCustomBundlesReq, assignTagReq, assignTaskReq, checkAssignBundleExistsReq, FileMetadataReq, unassignContactReq, unassignTagReq, unassignTaskReq, ViewBundlesReq, ViewContactReq, ViewTaskReq } from '../../interfaces/assign.interface';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { LogInterceptor } from '@app/global/interceptor/log.interceptor';
@@ -62,6 +62,7 @@ export class AssignController {
     @Post('assigntask')
     @UseInterceptors(LogInterceptor)
     @ApiId(84)
+    @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
     async assigntask(@Body() body: assignTaskReq): Promise<any> {
         return await this.assignService.assignTask(body);
     }
@@ -88,6 +89,7 @@ export class AssignController {
     @Post('unassigntask')
     @UseInterceptors(LogInterceptor)
     @ApiId(68)
+    @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
     async unassigtask(@Body() body: unassignTaskReq): Promise<any> {
         return await this.assignService.unassignTask(body);
     }

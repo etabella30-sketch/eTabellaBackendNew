@@ -17,6 +17,7 @@ import {
   QFactSequenceBody,
 } from '../dto/issues.dto';
 import { ISSUES_OPS, IssuesOperations } from '../issues.operations';
+import { CaseAccessSessionRoute } from '@app/permissions';
 
 /** The manifest ids of the rows this controller serves (box and cloud). */
 export const ISSUES_BOX_ROUTE_IDS = Object.freeze([
@@ -40,6 +41,7 @@ export class IssuesController {
 
   @Get('issuelist_V2')
   @RouteId('issue.list')
+  @CaseAccessSessionRoute('session', 'live session: a person with no active team row is served only on a session they are assigned to (Task 31, B1 + SESSION_ACCESS_SQL)')
   list(@Caller() caller: Caller, @Query() query: IssueListQuery): Promise<unknown> {
     return this.operations.list(caller, query);
   }

@@ -8,6 +8,7 @@ import { TeamBuilderReq, TeamBuilderRes, UserBuilderReq, UserBuilderRes, teamSet
 import { LogInterceptor } from '@app/global/interceptor/log.interceptor';
 import { ApiId } from '@app/global/decorator/apiid';
 import { ACCESS_LIMIT_AUDITED, ACCESS_LIMIT_FORBIDDEN_REFUSALS } from '../../services/team/team-setup/access-limit-audit';
+import { CaseAccessSessionRoute } from '@app/permissions';
 
 @ApiBearerAuth('JWT')
 @ApiTags('team-setup')
@@ -38,11 +39,13 @@ export class TeamSetupController {
      *  Logged (LogInterceptor) so "who activated which mode, when" is auditable. */
     @Post('uimode')
     @UseInterceptors(LogInterceptor)
+    @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
     async setUiMode(@Body() body: UiModeReq): Promise<UiModeRes> {
         return await this.teamService.setUiMode(body);
     }
 
     @Get('uimode')
+    @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
     async getUiMode(@Query() query: UiModeQuery): Promise<UiModeRes> {
         return this.teamService.getUiMode(query);
     }
@@ -50,11 +53,13 @@ export class TeamSetupController {
 
     /** The signed-in user's own highlight colour preferences for a case (owner 2026-11-23). */
     @Get('highlight-prefs')
+    @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
     async getHighlightPrefs(@Query() query: HighlightPrefsQuery): Promise<HighlightPrefsRes> {
         return this.teamService.getHighlightPrefs(query);
     }
 
     @Post('highlight-prefs')
+    @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
     async setHighlightPrefs(@Body() body: HighlightPrefsReq): Promise<HighlightPrefsRes> {
         return this.teamService.setHighlightPrefs(body);
     }

@@ -11,7 +11,7 @@ import { linkexplorerReq } from '../../interfaces/individual.interface';
 import { RedisCacheService } from '../../services/redis-cache/redis-cache/redis-cache.service';
 import { downloadChangeSerialReq, downloadSFileReq, downloadSFileRes } from '../../interfaces/bundle.management';
 import { SavedSearchDeleteReq, SavedSearchListReq, SavedSearchRes, SavedSearchSaveReq } from '../../interfaces/savedsearch.interface';
-import { CaseAccessAssignmentRoute } from '@app/permissions';
+import { CaseAccessAssignmentRoute, CaseAccessSessionRoute } from '@app/permissions';
 
 
 @ApiBearerAuth('JWT')
@@ -105,11 +105,13 @@ export class BundlesController {
 
     @Get('saved-search')
     @UsePipes(new ValidationPipe({ transform: true }))
+    @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
     async listSavedSearches(@Query() query: SavedSearchListReq): Promise<SavedSearchRes[]> {
         return await this.bundleService.listSavedSearches(query);
     }
 
     @Post('saved-search')
+    @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
     async saveSearch(@Body() body: SavedSearchSaveReq): Promise<SavedSearchRes> {
         return await this.bundleService.saveSearch(body);
     }
@@ -162,6 +164,7 @@ export class BundlesController {
 
     @Get('recentFile')
     @UsePipes(new ValidationPipe({ transform: true }))
+    @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
     async getrecentFile(@Query() query: recentFileReq): Promise<recentFileRes> {
         return await this.bundleService.getRecentFile(query);
     }

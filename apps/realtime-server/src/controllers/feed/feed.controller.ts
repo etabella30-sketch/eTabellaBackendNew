@@ -7,7 +7,7 @@ import { FeedService } from '../../feed/feed.service';
 import { MarksService } from '../../services/marks/marks.service';
 import { callerCanSeeSession } from '../../services/session/session-access-gate';
 import type { RealtimeRequest } from '../../middleware/realtime-auth.middleware';
-import { CaseAccessAssignmentRoute } from '@app/permissions';
+import { CaseAccessAssignmentRoute, CaseAccessSessionRoute } from '@app/permissions';
 
 
 @ApiTags('feed')
@@ -20,6 +20,7 @@ export class FeedController {
   }
 
   @Get('annotations')
+  @CaseAccessSessionRoute('session', 'live session: a person with no active team row is served only on a session they are assigned to (Task 31, B1 + SESSION_ACCESS_SQL)')
   async getAnnotations(@Query() query: AnnotMarks): Promise<any> {
     return await this.marksService.getMarks(query);
   }

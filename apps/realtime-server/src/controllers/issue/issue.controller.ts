@@ -3,7 +3,7 @@ import { CheckNavigatedata, DeleteIssueCategoryParam, DeleteIssueDetailParam, Ge
 import { IssueService } from '../../services/issue/issue.service';
 import { ApiTags } from '@nestjs/swagger';
 import { RealtimeRequest } from '../../middleware/realtime-auth.middleware';
-import { CaseAccessAssignmentRoute } from '@app/permissions';
+import { CaseAccessAssignmentRoute, CaseAccessSessionRoute } from '@app/permissions';
 
 /**
  * The acting user for the SPs that check ownership: the JWT user RealtimeAuthMiddleware put on the
@@ -36,12 +36,14 @@ export class IssueController {
   }
 
   @Post('getIssueAnnot')
+  @CaseAccessSessionRoute('session', 'live session: a person with no active team row is served only on a session they are assigned to (Task 31, B1 + SESSION_ACCESS_SQL)')
   async getIssueDetailsAnnot(@Body() body: GetIssueDetailsGroupedParam): Promise<any> {
     return this.issu.getIssueDetailsAnnot(body);
   }
 
   @Get('issuelist')
   @UsePipes(new ValidationPipe({ transform: true }))
+  @CaseAccessSessionRoute('session', 'live session: a person with no active team row is served only on a session they are assigned to (Task 31, B1 + SESSION_ACCESS_SQL)')
   async getIssueList(@Query() query: IssueListParam): Promise<any> {
     return this.issu.getIssueList(query);
   }
@@ -86,6 +88,7 @@ export class IssueController {
 
   @Get('GetHighlightList')
   @UsePipes(new ValidationPipe({ transform: true }))
+  @CaseAccessSessionRoute('session', 'live session: a person with no active team row is served only on a session they are assigned to (Task 31, B1 + SESSION_ACCESS_SQL)')
   async GetHighlightList(@Query() query: HighlightListParam): Promise<any> {
     return this.issu.GetHighlightLists(query);
   }
@@ -104,12 +107,14 @@ export class IssueController {
 
   @Get('getIssueDetailByIssueId')
   @UsePipes(new ValidationPipe({ transform: true }))
+  @CaseAccessSessionRoute('session', 'live session: a person with no active team row is served only on a session they are assigned to (Task 31, B1 + SESSION_ACCESS_SQL)')
   async getIssueDetailbyIsuseid(@Query() query: issuedetaillist_by_issueidBody): Promise<any> {
     return this.issu.getIssueDetailby_issue_id(query);
   }
 
   @Get('getIssueAnnotationList')
   @UsePipes(new ValidationPipe({ transform: true }))
+  @CaseAccessSessionRoute('session', 'live session: a person with no active team row is served only on a session they are assigned to (Task 31, B1 + SESSION_ACCESS_SQL)')
   async getIssueAnnotationList(@Query() query: getIssueAnnotationListBody): Promise<any> {
     return this.issu.getIssueAnnotationList(query);
   }
@@ -124,6 +129,7 @@ export class IssueController {
   // (@app/rt-features/code-tables RealtimeCodeTableController over CodeTableService, mounted in realtime-server.module.ts).
 
   @Post('updateHighlightIssueIds')
+  @CaseAccessSessionRoute('session', 'live session: a person with no active team row is served only on a session they are assigned to (Task 31, B1 + SESSION_ACCESS_SQL)')
   async updateHighlightIssueIds(@Body() body: updateHighlightIssueIdsReq, @Req() req: RealtimeRequest): Promise<any> {
     console.log('insertIssueDetail', body)
     return this.issu.updateHighlightIssueIds(body, callerOf(req));
@@ -142,6 +148,7 @@ export class IssueController {
   }
 
   @Post('getannotationofpages')
+  @CaseAccessSessionRoute('session', 'live session: a person with no active team row is served only on a session they are assigned to (Task 31, B1 + SESSION_ACCESS_SQL)')
   async getAnnotationOfPages(@Body() body: getIssueAnnotationListBody): Promise<any> {
     return this.issu.getAnnotationOfPages(body);
   }
@@ -154,6 +161,7 @@ export class IssueController {
   }
 
   @Post('setdefault')
+  @CaseAccessSessionRoute('session', 'live session: a person with no active team row is served only on a session they are assigned to (Task 31, B1 + SESSION_ACCESS_SQL)')
   async serverBuilder(@Body() body: defaultSetupReq): Promise<any> {
     try {
       return await this.issu.updateIssueDetail(body);;
@@ -176,36 +184,42 @@ export class IssueController {
   }
 
   @Get('issuedetail/annotations')
+  @CaseAccessSessionRoute('session', 'live session: a person with no active team row is served only on a session they are assigned to (Task 31, B1 + SESSION_ACCESS_SQL)')
   async getIssueAnnots(@Query() query: annotationsReq): Promise<any> {
     return this.issu.getIssueDetail(query);
   }
 
   @Get('qfacts/list')
   @UsePipes(new ValidationPipe({ transform: true }))
+  @CaseAccessSessionRoute('session', 'live session: a person with no active team row is served only on a session they are assigned to (Task 31, B1 + SESSION_ACCESS_SQL)')
   async getQfactList(@Query() query: GetQfactList): Promise<any> {
     return await this.issu.getQfactList(query);
   }
 
   @Get('qmarks/list')
   @UsePipes(new ValidationPipe({ transform: true }))
+  @CaseAccessSessionRoute('session', 'live session: a person with no active team row is served only on a session they are assigned to (Task 31, B1 + SESSION_ACCESS_SQL)')
   async getQmarkList(@Query() query: GetQmarkList): Promise<any> {
     return await this.issu.getQmarkList(query);
   }
 
   @Get('all/facts/list')
   @UsePipes(new ValidationPipe({ transform: true }))
+  @CaseAccessSessionRoute('session', 'live session: a person with no active team row is served only on a session they are assigned to (Task 31, B1 + SESSION_ACCESS_SQL)')
   async getAllFactList(@Query() query: GetAllFactList): Promise<any> {
     return await this.issu.getAllFactList(query);
   }
 
   @Get('navigate/checkdata')
   @UsePipes(new ValidationPipe({ transform: true }))
+  @CaseAccessSessionRoute('session', 'live session: a person with no active team row is served only on a session they are assigned to (Task 31, B1 + SESSION_ACCESS_SQL)')
   async checkNavigatedata(@Query() query: CheckNavigatedata): Promise<any> {
     return this.issu.checkNavigatedata(query);
   }
 
   @Get('detail')
   @UsePipes(new ValidationPipe({ transform: true }))
+  @CaseAccessSessionRoute('session', 'live session: a person with no active team row is served only on a session they are assigned to (Task 31, B1 + SESSION_ACCESS_SQL)')
   async getIssuebyid(@Query() query: IssueByidParam): Promise<any> {
     return this.issu.getIssuebyid(query);
   }
