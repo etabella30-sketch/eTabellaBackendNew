@@ -119,6 +119,29 @@ describe('production TeamSetupModule access control', () => {
         { nCaseid: CASE, jUsers: [{ u: MEMBER, t: TEAM, r: ROLE }, { u: TARGET, t: TEAM }], nMasterid: USER });
     });
 
+    // Task 27 I2: the controller hands the request to the service, so a Case Admin (not a super admin) who leaves
+    // another Case Admin out of jUsers is refused before et_admin_case_teamsetup runs; a super admin is not.
+    it('refuses a case admin who removes another case admin, before any write (Task 27 I2)', async () => {
+      asCaseAdmin();
+      db.rowQuery.mockResolvedValueOnce({ success: true, data: [{ nUserid: TARGET }] } as never);
+      const res = await post([{ u: MEMBER, t: TEAM }]);
+      expect(res.status).toBe(403);
+      expect(res.body).toEqual({ msg: -1, value: 'A case admin cannot change or remove another case admin' });
+      expect(db.executeRef).not.toHaveBeenCalled();
+    });
+
+    it('lets a super admin remove a case admin (Task 27 I2)', async () => {
+      admin = true;
+      db.rowQuery.mockResolvedValue({ success: true, data: [{ nUserid: TARGET }] } as never);
+      try {
+        const res = await post([{ u: MEMBER, t: TEAM }]);
+        expect(res.status).toBe(201);
+        expect(db.executeRef).toHaveBeenCalledWith('admin_case_teamsetup', expect.objectContaining({ nCaseid: CASE }));
+      } finally {
+        db.rowQuery.mockResolvedValue({ success: true, data: [] } as never);
+      }
+    });
+
     it('refuses an item whose r is not a UUID with a 400, before the database', async () => {
       asCaseAdmin();
       const res = await post([{ u: MEMBER, t: TEAM, r: 'case-admin' }]);

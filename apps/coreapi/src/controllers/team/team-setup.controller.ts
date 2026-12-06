@@ -25,8 +25,8 @@ export class TeamSetupController {
 
 
     @Post('teamdelete')
-    async teamdelete(@Body() body: TeamDeleteReq): Promise<TeamDeleteRes> {
-        return await this.teamService.deleteTeam(body);
+    async teamdelete(@Body() body: TeamDeleteReq, @Req() req: Request): Promise<TeamDeleteRes> {
+        return await this.teamService.deleteTeam(body, req);
     }
 
     @Post('userbuilder')
@@ -76,8 +76,8 @@ export class TeamSetupController {
     @Post('assignteam')
     @UseInterceptors(LogInterceptor)
     @ApiId(12)
-    async assignTeam(@Body() body: teamSetup): Promise<teamSetupRes> {
-        return await this.teamService.teamAssignment(body);
+    async assignTeam(@Body() body: teamSetup, @Req() req: Request): Promise<teamSetupRes> {
+        return await this.teamService.teamAssignment(body, req);
     }
     @Post('userdelete')
     async deleteUser(@Body() body: UserDeleteReq, @Req() req: Request): Promise<UserDeleteRes> {

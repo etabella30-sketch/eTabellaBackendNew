@@ -68,6 +68,41 @@ describe('production PermissionModule access control', () => {
     expect(db.executeRef).toHaveBeenCalledWith('pm_reset_permission', expect.objectContaining({ nCaseid: CASE, nMasterid: USER }));
   });
 
+  // Task 27 I2: the controller hands the request to the service, so only a super admin deactivates another Case Admin.
+  describe('POST permission/usermanage and rolestatus on a Case Admin (Task 27 I2)', () => {
+    const CASE_ADMIN_ROLE = '8632ee5c-e854-411c-b83d-c21656ad39ac';
+    const REFUSAL = { msg: -1, value: 'A case admin cannot change or remove another case admin' };
+    const post = (path: string, body: object) => request(app.getHttpServer()).post(path)
+      .set('Cookie', `access_token=${token()}`).send({ nCaseid: CASE, nMasterid: FORGED, ...body });
+    const targetIsCaseAdmin = () => {
+      db.rowQuery.mockResolvedValueOnce({ success: true, data: [{ '?column?': 1 }] } as never); // CaseAdminMiddleware
+      db.rowQuery.mockResolvedValueOnce({ success: true, data: [{ nUserid: TARGET }] } as never); // the I2 lookup
+    };
+
+    it('refuses a case admin who deactivates another case admin, before any write', async () => {
+      targetIsCaseAdmin();
+      const res = await post('/permission/usermanage', { nUserid: TARGET, cStatus: 'I' });
+      expect(res.status).toBe(403);
+      expect(res.body).toEqual(REFUSAL);
+      expect(db.executeRef).not.toHaveBeenCalled();
+    });
+
+    it('refuses a case admin who deactivates the Case Admin role while another case admin holds it', async () => {
+      targetIsCaseAdmin();
+      const res = await post('/permission/rolestatus', { nRoleid: CASE_ADMIN_ROLE, cStatus: 'I' });
+      expect(res.status).toBe(403);
+      expect(res.body).toEqual(REFUSAL);
+      expect(db.executeRef).not.toHaveBeenCalled();
+    });
+
+    it('lets a super admin deactivate a case admin', async () => {
+      superAdmin = true;
+      const res = await post('/permission/usermanage', { nUserid: TARGET, cStatus: 'I' });
+      expect(res.status).toBe(201);
+      expect(db.executeRef).toHaveBeenCalledWith('pm_user_statusmanage', expect.objectContaining({ nUserid: TARGET, nMasterid: USER }));
+    });
+  });
+
   it('lets a signed-in non-admin read their own case permissions', async () => {
     const res = await request(app.getHttpServer()).get('/permission/casepermission')
       .query({ nCaseid: CASE, nMasterid: FORGED }).set('Cookie', `access_token=${token()}`);

@@ -1,9 +1,13 @@
 import { DbService } from '@app/global/db/pg/db.service';
 import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
 import { Injectable, Optional } from '@nestjs/common';
+import { Request } from 'express';
 import { KafkaGlobalService } from '@app/global/utility/kafka/kafka.shared.service';
 import { announceCaseAccessChanged } from '@app/global/case-access';
 import { isDeadlock, isRolesBusy, rolesBusy } from '../roles-busy';
+import { CASE_ADMIN_ROLE_ID } from '@app/permissions';
+import { CASE_ADMINS_WITH_ROLE_SQL, caseAdminIds, caseAdminsOfCase, isSuperAdminRequest, refuseCaseAdminTargets } from '../../team/case-admin-target';
+import { sameId } from '../../team/team-access';
 import { enforcementListReq, enforcementRow, enforcementSetReq, enforcementSetRes, globalRoleApplyCheckedReq, globalRoleApplyReq, globalRoleApplyRes, globalRoleBuilderReq, globalRoleBuilderRes, globalRoleListReq, globalRoleRefusal, globalRoleRow, globalRoleTemplateReq, globalRoleTemplateRes, globalUserRoleSetReq, globalUserRoleSetRes, globalUserRolesReq, globalUserRolesRes, roleBuilderReq, roleBuilderRes, roleModuleReq, roleModuleRes, roleModuleResetReq, roleModuleUpdateReq, roleModuleUpdateRes, rolePermissionReq, roleStatusReq, roleStatusRes, userModuleReq, userPermissionListReq, userPermissionReq, userQuotaReq, userQuotaRes, userStatusReq, userStatusRes } from 'apps/coreapi/src/interfaces/permissions.interface';
 
 /** Global roles: what the client gets when the database call fails. Never the database's own text. */
@@ -38,7 +42,12 @@ export class PermissionService {
     }
 
 
-    async updateStatus(body: roleStatusReq): Promise<roleStatusRes> {
+    async updateStatus(body: roleStatusReq, req?: Request): Promise<roleStatusRes> {
+        // Task 27 I2: a status other than 'A' deactivates every holder of the role in the case; only a super admin may
+        // deactivate another Case Admin that way (a missing request is not a super admin).
+        if (!isSuperAdminRequest(req) && body.cStatus !== 'A') {
+            refuseCaseAdminTargets(await caseAdminIds(this.db, CASE_ADMINS_WITH_ROLE_SQL, [body.nCaseid, CASE_ADMIN_ROLE_ID, body.nRoleid]), body.nMasterid);
+        }
         let res = await this.db.executeRef('pm_role_statusmanage', body);
         if (res.success) {
             void announceCaseAccessChanged(this.kafka, body.nCaseid, []);
@@ -105,7 +114,12 @@ export class PermissionService {
         }
     }
 
-    async updateUserStatus(body: userStatusReq): Promise<userStatusRes> {
+    async updateUserStatus(body: userStatusReq, req?: Request): Promise<userStatusRes> {
+        // Task 27 I2: only a super admin may deactivate another Case Admin (a missing request is not a super admin).
+        if (!isSuperAdminRequest(req) && body.cStatus !== 'A') {
+            const admins = await caseAdminsOfCase(this.db, body.nCaseid);
+            refuseCaseAdminTargets(admins && admins.filter((id) => sameId(id, body.nUserid)), body.nMasterid);
+        }
         let res = await this.db.executeRef('pm_user_statusmanage', body);
         if (res.success) {
             void announceCaseAccessChanged(this.kafka, body.nCaseid, [body.nUserid]);

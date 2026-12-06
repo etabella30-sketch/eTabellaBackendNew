@@ -1,4 +1,5 @@
-import { Body, Controller, Get, Post, Query, UseInterceptors, UsePipes, ValidationPipe } from '@nestjs/common';
+import { Body, Controller, Get, Post, Query, Req, UseInterceptors, UsePipes, ValidationPipe } from '@nestjs/common';
+import { Request } from 'express';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { PermissionService } from '../../services/permission/permission/permission.service';
 import { enforcementListReq, enforcementRow, enforcementSetReq, enforcementSetRes, globalRoleApplyCheckedReq, globalRoleApplyReq, globalRoleApplyRes, globalRoleBuilderReq, globalRoleBuilderRes, globalRoleListReq, globalRoleRefusal, globalRoleRow, globalRoleTemplateReq, globalRoleTemplateRes, globalUserRoleSetReq, globalUserRoleSetRes, globalUserRolesReq, globalUserRolesRes, roleBuilderReq, roleBuilderRes, roleModuleReq, roleModuleRes, roleModuleResetReq, roleModuleUpdateReq, roleModuleUpdateRes, rolePermissionReq, roleStatusReq, roleStatusRes, userModuleReq, userModuleRes, userPermissionListReq, userPermissionReq, userQuotaReq, userQuotaRes, userStatusReq, userStatusRes } from '../../interfaces/permissions.interface';
@@ -26,8 +27,8 @@ export class PermissionController {
     @Post('rolestatus')
     @UseInterceptors(LogInterceptor)
     @ApiId(56)
-    async deleteCase(@Body() body: roleStatusReq): Promise<roleStatusRes> {
-        return await this.permissionService.updateStatus(body);
+    async deleteCase(@Body() body: roleStatusReq, @Req() req: Request): Promise<roleStatusRes> {
+        return await this.permissionService.updateStatus(body, req);
     }
 
     @Get('rolemodules')
@@ -60,8 +61,8 @@ export class PermissionController {
     @Post('usermanage')
     @UseInterceptors(LogInterceptor)
     @ApiId(41)
-    async userStatusManage(@Body() body: userStatusReq): Promise<userStatusRes> {
-        return await this.permissionService.updateUserStatus(body);
+    async userStatusManage(@Body() body: userStatusReq, @Req() req: Request): Promise<userStatusRes> {
+        return await this.permissionService.updateUserStatus(body, req);
     }
 
 

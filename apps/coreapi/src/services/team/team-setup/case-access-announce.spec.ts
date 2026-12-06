@@ -25,13 +25,16 @@ function announced(kafka: any) {
   return kafka.sendMessage.mock.calls.filter((c: any[]) => c[0] === CASE_ACCESS_CHANGED_TOPIC).map((c: any[]) => c[1]);
 }
 
+// Task 27 I2: the Case Admin target lookup (rowQuery) finds no Case Admin, so these writes run as before.
+const noCaseAdmins = () => jest.fn(async () => ({ success: true, data: [] }));
+
 function team(executeRef: jest.Mock, kafka?: any) {
   const gate = { forget: jest.fn() };
-  return new TeamSetupService({ executeRef, rowQuery: jest.fn() } as any, { hashPassword: jest.fn(async (p: string) => `h:${p}`) } as any,
+  return new TeamSetupService({ executeRef, rowQuery: noCaseAdmins() } as any, { hashPassword: jest.fn(async (p: string) => `h:${p}`) } as any,
     { deleteValue: jest.fn() } as any, gate as any, kafka);
 }
 function perm(executeRef: jest.Mock, kafka?: any) {
-  return new PermissionService({ executeRef } as any, {} as any, kafka);
+  return new PermissionService({ executeRef, rowQuery: noCaseAdmins() } as any, {} as any, kafka);
 }
 
 beforeAll(() => jest.spyOn(console, 'log').mockImplementation(() => { }));

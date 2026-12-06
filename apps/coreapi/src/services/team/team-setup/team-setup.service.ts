@@ -12,6 +12,8 @@ import { ACCESS_LIMIT_OLD_SQL, ACCESS_LIMIT_REFUSAL_CODES, writeAccessLimitAudit
 import { ACCESS_LIMIT_DATE_RE, effectiveZone, readCaseZones, startOfNextDayUtc } from './access-limit-zone';
 import { AccessLimitListReq, AccessLimitSetReq, HighlightPrefsQuery, HighlightPrefsReq, HighlightPrefsRes, UiModeQuery } from '../../../interfaces/team-setup.interface';
 import { caseUserRow, sameId } from '../team-access';
+import { CASE_ADMIN_ROLE_ID } from '@app/permissions';
+import { CASE_ADMINS_ON_TEAM_SQL, assignedUserIds, caseAdminIds, caseAdminsOfCase, isSuperAdminRequest, refuseCaseAdminTargets } from '../case-admin-target';
 import { isDeadlock, rolesBusy } from '../../permission/roles-busy';
 import { TeamBuilderReq, TeamBuilderRes, UserBuilderReq, UserBuilderRes, teamSetup, teamSetupRes, UserDeleteReq, UserDeleteRes, TeamDeleteReq, TeamDeleteRes, UiModeReq, UiModeRes } from 'apps/coreapi/src/interfaces/team-setup.interface';
 
@@ -40,7 +42,12 @@ export class TeamSetupService {
     }
 
 
-    async deleteTeam(body: TeamDeleteReq): Promise<TeamDeleteRes> {
+    async deleteTeam(body: TeamDeleteReq, req?: Request): Promise<TeamDeleteRes> {
+        // Task 27 I2: et_teambuilder 'D' removes every TeamRelation row of the team; only a super admin may remove
+        // another Case Admin that way (a missing request is not a super admin).
+        if (!isSuperAdminRequest(req)) {
+            refuseCaseAdminTargets(await caseAdminIds(this.db, CASE_ADMINS_ON_TEAM_SQL, [body.nTeamid, CASE_ADMIN_ROLE_ID]), body.nMasterid);
+        }
         body.permission = 'D';
         let res = await this.db.executeRef('teambuilder', body);
         if (res.success) {
@@ -142,6 +149,12 @@ export class TeamSetupService {
     private async caseAdminTeamUpdate(body: UserBuilderReq, target: any): Promise<UserBuilderRes> {
         const { nUserid, nTeamid, nCaseid, nMasterid } = body;
         const nRoleid = body.nRoleid || target?.nRoleid || undefined;
+        // Task 27 I2: a role other than Case Admin for someone who holds Case Admin in the case is a demotion: only a
+        // super admin may do that (this path is never one). Keeping or re-sending the Case Admin role is a team move.
+        if (!sameId(nRoleid, CASE_ADMIN_ROLE_ID)) {
+            const admins = await caseAdminsOfCase(this.db, nCaseid);
+            refuseCaseAdminTargets(admins && admins.filter((id) => sameId(id, nUserid)), nMasterid);
+        }
         const res = await this.db.executeRef('user_team_management', { nUserid, nTeamid, nRoleid, nCaseid, nMasterid });
         if (res.success) {
             void announceCaseAccessChanged(this.kafka, nCaseid, [nUserid]);
@@ -155,7 +168,14 @@ export class TeamSetupService {
     }
 
 
-    async teamAssignment(body: teamSetup): Promise<teamSetupRes> {
+    async teamAssignment(body: teamSetup, req?: Request): Promise<teamSetupRes> {
+        // Task 27 I2: et_admin_case_teamsetup removes every member missing from jUsers (a move keeps the role). Only a
+        // super admin may leave another Case Admin out (a missing request is not a super admin).
+        if (!isSuperAdminRequest(req)) {
+            const kept = assignedUserIds(body.jUsers);
+            const admins = await caseAdminsOfCase(this.db, body.nCaseid);
+            refuseCaseAdminTargets(admins && kept && admins.filter((id) => !kept.some((k) => sameId(k, id))), body.nMasterid);
+        }
         try {
             let res = await this.db.executeRef('admin_case_teamsetup', body);
             if (res.success) {
