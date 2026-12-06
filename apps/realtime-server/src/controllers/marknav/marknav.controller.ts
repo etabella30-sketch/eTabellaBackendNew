@@ -1,8 +1,12 @@
-import { Body, Controller, Delete, Get, Post, Query, UsePipes, ValidationPipe } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Post, Query, Req, UsePipes, ValidationPipe } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { MarknavService } from '../../services/marknav/marknav.service';
 import { AllListReq, CompanyParams, DocListReq, FactCompParams, FactLinkListReq, FactListReq, HistoryDeleteReq, HistoryExistReq, HistoryInsertReq, MarknavUserlistReq, MarknavUserlistRes, quickMarkParams } from '../../interfaces/marknav.interface';
-import { CaseAccessSessionRoute } from '@app/permissions';
+import { CaseAccessSessionRoute, requestIsAssignedOnly } from '@app/permissions';
+import type { RealtimeRequest } from '../../middleware/realtime-auth.middleware';
+
+/** Task 31 fix round 2 (out of scope 4): a caller here only through a session assignment gets their own rows only. */
+const ownRows = (req: RealtimeRequest) => ({ ownOnly: requestIsAssignedOnly(req), callerId: req?.user?.userId });
 
 @ApiTags('Marknav')
 @Controller('marknav')
@@ -19,29 +23,29 @@ export class MarknavController {
     @Get('factlist')
     @UsePipes(new ValidationPipe({ transform: true }))
     @CaseAccessSessionRoute('session', 'live session: a person with no active team row is served only on a session they are assigned to (Task 31, B1 + SESSION_ACCESS_SQL)')
-    async getFactlist(@Query() query: FactListReq): Promise<any> {
-        return this.markNavService.getFactlist(query);
+    async getFactlist(@Query() query: FactListReq, @Req() req: RealtimeRequest): Promise<any> {
+        return this.markNavService.getFactlist(query, ownRows(req));
     }
 
     @Get('factcompanylist')
     @UsePipes(new ValidationPipe({ transform: true }))
     @CaseAccessSessionRoute('session', 'live session: a person with no active team row is served only on a session they are assigned to (Task 31, B1 + SESSION_ACCESS_SQL)')
-    async getCompanylist(@Query() query: CompanyParams): Promise<any> {
-        return this.markNavService.getCompanylist(query);
+    async getCompanylist(@Query() query: CompanyParams, @Req() req: RealtimeRequest): Promise<any> {
+        return this.markNavService.getCompanylist(query, ownRows(req));
     }
 
     @Get('factbycompany')
     @UsePipes(new ValidationPipe({ transform: true }))
     @CaseAccessSessionRoute('session', 'live session: a person with no active team row is served only on a session they are assigned to (Task 31, B1 + SESSION_ACCESS_SQL)')
-    async getFactByCompany(@Query() query: FactCompParams): Promise<any> {
-        return this.markNavService.getFactByCompany(query);
+    async getFactByCompany(@Query() query: FactCompParams, @Req() req: RealtimeRequest): Promise<any> {
+        return this.markNavService.getFactByCompany(query, ownRows(req));
     }
 
     @Get('factlinklist')
     @UsePipes(new ValidationPipe({ transform: true }))
     @CaseAccessSessionRoute('session', 'live session: a person with no active team row is served only on a session they are assigned to (Task 31, B1 + SESSION_ACCESS_SQL)')
-    async getFactlinks(@Query() query: FactLinkListReq): Promise<any> {
-        return this.markNavService.getFactlinks(query);
+    async getFactlinks(@Query() query: FactLinkListReq, @Req() req: RealtimeRequest): Promise<any> {
+        return this.markNavService.getFactlinks(query, ownRows(req));
     }
 
     @Get('doclinks')

@@ -27,3 +27,4 @@ export * from './qfact-privacy';
 export * from './case-access-limit';
 export * from './module-permission';
 export * from './case-object-change';
+export * from './own-rows-only';

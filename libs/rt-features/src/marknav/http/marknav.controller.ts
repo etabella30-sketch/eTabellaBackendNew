@@ -4,12 +4,12 @@
  * MarkNavigatorService, the box over its relay adapter. Each handler carries its manifest id as @RouteId. The rest of
  * each host's marknav/* routes (fact lists, companies, history, team users) stay in the host's own controller.
  */
-import { Controller, Get, Inject, Query, UseFilters, UseGuards, UsePipes, ValidationPipe } from '@nestjs/common';
+import { Controller, Get, Inject, Query, Req, UseFilters, UseGuards, UsePipes, ValidationPipe } from '@nestjs/common';
 import { Caller, CallerGuard, CaseScopeGuard, DomainErrorFilter, RouteId, SHARED_VALIDATION } from '@app/api-kernel';
 
 import { MarkNavigatorAllQuery, MarkNavigatorQuickMarksQuery } from '../dto/marknav.dto';
 import { MARK_NAVIGATOR_OPS, MarkNavigatorOperations } from '../marknav.operations';
-import { CaseAccessSessionRoute } from '@app/permissions';
+import { CaseAccessSessionRoute, ownMarkCursors, requestIsAssignedOnly } from '@app/permissions';
 
 /** The manifest ids of the rows this controller serves (box and cloud). */
 export const MARK_NAVIGATOR_BOX_ROUTE_IDS = Object.freeze(['marknav.all', 'marknav.quickmarks']);
@@ -24,8 +24,11 @@ export class MarkNavigatorController {
   @Get('all')
   @RouteId('marknav.all')
   @CaseAccessSessionRoute('session', 'live session: a person with no active team row is served only on a session they are assigned to (Task 31, B1 + SESSION_ACCESS_SQL)')
-  all(@Caller() caller: Caller, @Query() query: MarkNavigatorAllQuery): Promise<unknown> {
-    return this.operations.all(caller, query);
+  async all(@Caller() caller: Caller, @Query() query: MarkNavigatorAllQuery, @Req() req?: unknown): Promise<unknown> {
+    const res = await this.operations.all(caller, query);
+    // Task 31 fix round 2 (out of scope 4): a caller here only through a session assignment (the cloud interceptor's
+    // mark; the box sets none) gets their own marks, doc links and facts only, not those shared with them.
+    return requestIsAssignedOnly(req) ? ownMarkCursors(res, caller.userId) : res;
   }
 
   @Get('quickmarklist')
