@@ -31,9 +31,16 @@ export class EmailController {
     }
 
 
+    /**
+     * Task 31 (review C2): the attachment of a .msg by its storage key. Before, anyone signed in read any key; now the
+     * rule of getemailparse above runs first (case document key else 400, reader of its case else 403, the limit).
+     */
     @Get('getattechment')
     @UsePipes(new ValidationPipe({ transform: true }))
-    async getattechment(@Query() query: EmailAttachment, @Res() res: Response): Promise<any> {
+    async getattechment(@Query() query: EmailAttachment, @Res() res: Response, @CallerIsAdmin() isAdmin?: boolean): Promise<any> {
+        if (!parseDocumentKey(query.cPath)) throw new BadRequestException({ msg: -1, value: 'Invalid file path' });
+        await assertCanReadObject(this.db, query.nMasterid, query.cPath);
+        await assertKeyWithinLimit(this.gate, this.db, query.nMasterid, query.cPath, isAdmin);
         return await this.emailService.downloadAttachment(query, res);
     }
 

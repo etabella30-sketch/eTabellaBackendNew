@@ -106,7 +106,7 @@ const NO_DB_TEXT = /ECONNREFUSED|secret_table|select|et_realtime|realtime_/i;
 
 describe('realtime issue updates and ordering: only a member of the object\'s case (a mark: its author) or a platform admin changes it', () => {
   let app: INestApplication;
-  const call = (verb: 'put' | 'post', path: string, user: string, body: Record<string, unknown>) =>
+  const call = (verb: 'put' | 'post' | 'delete', path: string, user: string, body: Record<string, unknown>) =>
     request(app.getHttpServer())[verb](`/issue/${path}`).set(bearer(user)).send(body);
   const writes = () => db.executeRef.mock.calls;
 
@@ -445,6 +445,33 @@ describe('realtime issue updates and ordering: only a member of the object\'s ca
       expect((await update(MEMBER, { nICid: C_A, nUserid: STRANGER })).status).toBe(200);
       expect(world.lookups()).toEqual([['claim', STRANGER, [C_A]], ['claim', MEMBER, [C_A]]]);
       expect(writes()).toEqual([['realtime_handle_issue_category', args(C_A, MEMBER)]]);
+    });
+  });
+
+  describe('DELETE issue/deleteCategory (Task 31: the claim gate, as updateCategory; before: no check at all)', () => {
+    const remove = (user: string, body: Record<string, unknown>) => call('delete', 'deleteCategory', user, body);
+
+    it('refuses a member of another case, an inactive team row, an ended member and an unknown claim: 403, nothing written', async () => {
+      for (const [user, nICid] of [[STRANGER, C_A], [INACTIVE, C_A], [ENDED, C_A], [MEMBER, C_B], [MEMBER, C_UNKNOWN]]) {
+        const res = await remove(user, { nICid });
+        expect({ user, nICid, status: res.status, text: textOf(res) }).toEqual({ user, nICid, status: 403, text: 'You are not permitted to change this claim' });
+      }
+      expect(writes()).toEqual([]);
+    });
+
+    it('deletes for an active member (or a platform admin on any case) with the same SP arguments as before', async () => {
+      expect((await remove(MEMBER, { nICid: C_A })).status).toBe(200);
+      expect((await remove(ADMIN, { nICid: C_B })).status).toBe(200);
+      expect(writes()).toEqual([
+        ['realtime_handle_issue_category', { nICid: C_A, cICtype: 'D', nUserid: MEMBER, nMasterid: MEMBER }],
+        ['realtime_handle_issue_category', { nICid: C_B, cICtype: 'D', nUserid: ADMIN, nMasterid: ADMIN }],
+      ]);
+    });
+
+    it('answers 400 for a malformed or missing claim id and looks nothing up', async () => {
+      for (const nICid of ['not-a-uuid', undefined]) expect([nICid, (await remove(MEMBER, { nICid })).status]).toEqual([nICid, 400]);
+      expect(world.lookups()).toEqual([]);
+      expect(writes()).toEqual([]);
     });
   });
 });

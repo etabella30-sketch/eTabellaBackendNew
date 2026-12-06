@@ -336,12 +336,12 @@ describe('realtime issue deletes: only a member of the object\'s case (a mark: i
 
   describe('DELETE issue/deleteCategory is not open (evidence, unchanged by Task 19)', () => {
     it('the SP\'s delete needs "nCaseid" = the parameter\'s nCaseid, which this route never sends: the DTO refuses one (400)', async () => {
+      // Task 31 (review C2): the route now runs the claim gate first, so a stranger never reaches the SP (403).
       const res = await call('delete', 'deleteCategory', STRANGER, { nICid: C_A });
-      expect(res.status).toBe(200);
-      expect(writes()).toEqual([['realtime_handle_issue_category', { nICid: C_A, cICtype: 'D', nUserid: STRANGER, nMasterid: STRANGER }]]);
-      expect(writes()[0][1]).not.toHaveProperty('nCaseid');
+      expect(res.status).toBe(403);
+      expect(writes()).toEqual([]);
       expect((await call('delete', 'deleteCategory', STRANGER, { nICid: C_A, nCaseid: CASE_A })).status).toBe(400);
-      expect(writes()).toHaveLength(1);
+      expect(writes()).toHaveLength(0);
     });
   });
 });

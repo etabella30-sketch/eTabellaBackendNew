@@ -260,3 +260,47 @@ describe('GET /email/getemailparse is the same guarded handler in coreapi, downl
         expect(Reflect.getMetadata('controllers', CommonModule)).toContain(EmailController);
     });
 });
+
+/*
+ * Task 31 (review C2): GET /email/getattechment read any .msg attachment by the storage key the client names, with no
+ * check (phase-A inventory: coreapi, download and export, all through CommonModule). It now runs getemailparse's rule.
+ * Over HTTP the route's DTO (nId @IsNumber, read from the query as text) answers 400 to every call today (pre-existing,
+ * pinned below), so the rule is tested on the handler itself, as Nest calls it after the pipes.
+ */
+describe('GET /email/getattechment: the same rule as getemailparse (Task 31)', () => {
+    const saved = process.env.CASE_ACCESS_ENFORCE;
+    const controller = new EmailController(email as any, db as any, gate as any);
+    const res = { status: () => ({ json: () => undefined }) } as any;
+    const call = (user: string, cPath: string, isAdmin?: boolean) =>
+        controller.getattechment({ cPath, nId: 0, nMasterid: user } as any, res, isAdmin);
+    const status = async (p: Promise<unknown>) => p.then(() => 200, (e: any) => e?.getStatus?.() ?? 500);
+
+    beforeEach(() => { jest.clearAllMocks(); rowQuery.mockImplementation(rowQueryImpl); process.env.CASE_ACCESS_ENFORCE = 'true'; });
+    afterAll(() => { if (saved === undefined) delete process.env.CASE_ACCESS_ENFORCE; else process.env.CASE_ACCESS_ENFORCE = saved; });
+
+    it('refuses a non-member with 403 and reads nothing from storage', async () => {
+        for (const cPath of [KEY_A, 'doc/case1131/dc_3.msg']) expect({ cPath, status: await status(call(STRANGER, cPath, false)) }).toEqual({ cPath, status: 403 });
+        expect(email.downloadAttachment).not.toHaveBeenCalled();
+    });
+
+    it("serves a member of the key's case and a platform admin", async () => {
+        expect(await status(call(MEMBER, KEY_A, false))).toBe(200);
+        expect(await status(call(ADMIN, KEY_B, true))).toBe(200);
+        expect(email.downloadAttachment).toHaveBeenCalledTimes(2);
+    });
+
+    it('refuses an ended member while the limit is on; serves them with it off', async () => {
+        expect(await status(call(ENDED, KEY_A, false))).toBe(403);
+        delete process.env.CASE_ACCESS_ENFORCE;
+        expect(await status(call(ENDED, KEY_A, false))).toBe(200);
+        expect(email.downloadAttachment).toHaveBeenCalledTimes(1);
+    });
+
+    it('answers 400 for a key that is not a case document and looks nothing up', async () => {
+        for (const cPath of ['', 'export/x.msg', `doc/case${CASE_A}/../case${CASE_B}/dc_2.msg`]) {
+            expect({ cPath, status: await status(call(ADMIN, cPath, true)) }).toEqual({ cPath, status: 400 });
+        }
+        expect(rowQuery).not.toHaveBeenCalled();
+        expect(email.downloadAttachment).not.toHaveBeenCalled();
+    });
+});

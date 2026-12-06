@@ -180,6 +180,9 @@ export class IssueService {
 
   async deleteIssueCategory(param: DeleteIssueCategoryParam, caller: string | undefined): Promise<any> {
     if (!caller) return missingCaller();
+    // Task 31 (review C2): deleteCategory ran no check at all; it now runs the claim gate of updateCategory first.
+    const nICid = objectIdOf(param?.nICid, 'A claim id is required');
+    await assertCallerCanChangeCaseObjects(this.db, caller, 'claim', [nICid], 'You are not permitted to change this claim');
     const parameter = { ...param, cICtype: 'D', nUserid: caller, nMasterid: caller };
     console.log('deleteIssueCategory', parameter);
     const res = await this.db.executeRef(
