@@ -59,13 +59,3 @@ export function refuseCaseAdminTargets(targets: readonly string[] | null, caller
         throw new ForbiddenException({ msg: -1, value: CASE_ADMIN_TARGET_REFUSAL });
     }
 }
-
-/** The user ids of an assignteam jUsers value: an array, or the JSON text et_admin_case_teamsetup also accepts. */
-export function assignedUserIds(jUsers: unknown): string[] | null {
-    let list: unknown = jUsers;
-    if (typeof list === 'string') {
-        try { list = JSON.parse(list); } catch { return null; }
-    }
-    if (!Array.isArray(list)) return null;
-    return list.map((p: any) => (typeof p?.u === 'string' ? p.u : '')).filter(Boolean);
-}

@@ -19,8 +19,8 @@ export class TeamSetupController {
 
 
     @Post('teambuilder')
-    async caseBuilder(@Body() body: TeamBuilderReq): Promise<TeamBuilderRes> {
-        return await this.teamService.caseBuilder(body);
+    async caseBuilder(@Body() body: TeamBuilderReq, @Req() req: Request): Promise<TeamBuilderRes> {
+        return await this.teamService.caseBuilder(body, req);
     }
 
 

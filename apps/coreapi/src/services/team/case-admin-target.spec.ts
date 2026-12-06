@@ -5,6 +5,7 @@ import { PermissionService } from '../permission/permission/permission.service';
 import {
     CASE_ADMINS_OF_CASE_SQL, CASE_ADMINS_ON_TEAM_SQL, CASE_ADMINS_WITH_ROLE_SQL, CASE_ADMIN_TARGET_REFUSAL,
 } from './case-admin-target';
+import { CASE_TEAMS_SQL, TEAM_CASE_SQL } from './team-case-scope';
 
 /*
  * Task 27 fix round 2, I2 (owner 2026-12-06, "Yes, block it"): only a super admin may demote, deactivate or remove a
@@ -72,6 +73,9 @@ describe('Task 27 I2: only a super admin may demote, deactivate or remove a Case
                 if (sql === CASE_ADMINS_WITH_ROLE_SQL) us = us.filter(([, , r]) => r === params[2]);
                 return { success: true, data: [...new Set(us.map(([u]) => u))].map((nUserid) => ({ nUserid })) };
             }
+            // Task 27 fix 3 (C1): TEAM and TEAM_B are the teams of CASE
+            if (sql === TEAM_CASE_SQL) return { success: true, data: [TEAM, TEAM_B].includes(params[0]) ? [{ nCaseid: CASE }] : [] };
+            if (sql === CASE_TEAMS_SQL) return { success: true, data: params[0] === CASE ? [{ nTeamid: TEAM }, { nTeamid: TEAM_B }] : [] };
             // isCaseAdmin(): CALLER is a Case Admin of CASE
             const [nCaseid, nUserid] = params;
             return { success: true, data: nCaseid === CASE && nUserid === CALLER ? [{ '?column?': 1 }] : [] };
@@ -155,8 +159,10 @@ describe('Task 27 I2: only a super admin may demote, deactivate or remove a Case
             expect(spCalls('admin_case_teamsetup')).toHaveLength(1);
         });
 
-        it('compares ids case-insensitively, and reads a jUsers string as the SP does', async () => {
-            const jUsers = JSON.stringify(all.map((p) => ({ ...p, u: p.u.toUpperCase() })));
+        // Fix 3 (I1): ids are no longer compared case-insensitively (the SP matches them as text); that case is in
+        // team-case-scope.spec.ts. These ids have no hex letters, so the old toUpperCase() changed nothing.
+        it('reads a jUsers string as the SP does', async () => {
+            const jUsers = JSON.stringify(all);
             await expect(team.teamAssignment({ nCaseid: CASE, jUsers, nMasterid: CALLER } as any, asCaseAdmin)).resolves.toMatchObject({ msg: 1 });
             await refused(team.teamAssignment({ nCaseid: CASE, jUsers: JSON.stringify(without(OTHER_CA)), nMasterid: CALLER } as any, asCaseAdmin));
         });

@@ -1,6 +1,7 @@
 import { CASE_ACCESS_CHANGED_TOPIC } from '@app/global/case-access';
 import { TeamSetupService } from './team-setup.service';
 import { PermissionService } from '../../permission/permission/permission.service';
+import { TEAM_CASE_SQL } from '../team-case-scope';
 
 /*
  * Task 24: every coreapi write that can take a person's case access away tells the socket servers to re-check that
@@ -26,7 +27,9 @@ function announced(kafka: any) {
 }
 
 // Task 27 I2: the Case Admin target lookup (rowQuery) finds no Case Admin, so these writes run as before.
-const noCaseAdmins = () => jest.fn(async () => ({ success: true, data: [] }));
+// Task 27 fix 3 (C1): TEAM is a team of CASE (teamdelete looks up the team's case).
+const noCaseAdmins = () => jest.fn(async (sql: string) =>
+  (sql === TEAM_CASE_SQL ? { success: true, data: [{ nCaseid: CASE }] } : { success: true, data: [] }));
 
 function team(executeRef: jest.Mock, kafka?: any) {
   const gate = { forget: jest.fn() };

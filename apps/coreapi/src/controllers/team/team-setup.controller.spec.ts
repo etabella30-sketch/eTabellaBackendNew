@@ -113,6 +113,8 @@ describe('production TeamSetupModule access control', () => {
 
     it('passes items with and without r to et_admin_case_teamsetup, for the signed-in actor', async () => {
       asCaseAdmin();
+      db.rowQuery.mockResolvedValueOnce({ success: true, data: [] } as never); // no other Case Admin (Task 27 I2)
+      db.rowQuery.mockResolvedValueOnce({ success: true, data: [{ nTeamid: TEAM }] } as never); // TEAM is a team of CASE (fix 3, C1)
       const res = await post([{ u: MEMBER, t: TEAM, r: ROLE }, { u: TARGET, t: TEAM }]);
       expect(res.status).toBe(201);
       expect(db.executeRef).toHaveBeenCalledWith('admin_case_teamsetup',
@@ -132,7 +134,7 @@ describe('production TeamSetupModule access control', () => {
 
     it('lets a super admin remove a case admin (Task 27 I2)', async () => {
       admin = true;
-      db.rowQuery.mockResolvedValue({ success: true, data: [{ nUserid: TARGET }] } as never);
+      db.rowQuery.mockResolvedValueOnce({ success: true, data: [{ nTeamid: TEAM }] } as never); // TEAM is a team of CASE (fix 3, C1)
       try {
         const res = await post([{ u: MEMBER, t: TEAM }]);
         expect(res.status).toBe(201);
@@ -147,6 +149,39 @@ describe('production TeamSetupModule access control', () => {
       const res = await post([{ u: MEMBER, t: TEAM, r: 'case-admin' }]);
       expect(res.status).toBe(400);
       expect(db.executeRef).not.toHaveBeenCalled();
+    });
+  });
+
+  // Task 27 fix 3 (C1): teambuilder is case-admin gated on body.nCaseid, but et_teambuilder 'E' / 'D' act on the team
+  // id alone. 'D' is refused by the request DTO; 'E' needs a team of body.nCaseid.
+  describe('teambuilder stays in the request case (Task 27 fix 3, C1)', () => {
+    const TEAM_X = '66666666-6666-4666-8666-666666666666';
+    const post = (body: object) => request(app.getHttpServer()).post('/team-setup/teambuilder')
+      .set('Cookie', `access_token=${token()}`).send({ nCaseid: CASE, cTeamname: 'A', cClr: 'red', nMasterid: FORGED, ...body });
+    const asCaseAdmin = () => db.rowQuery.mockResolvedValueOnce({ success: true, data: [{ '?column?': 1 }] } as never);
+
+    it("refuses 'D' from a case admin with a 400, before any SP", async () => {
+      asCaseAdmin();
+      const res = await post({ nTeamid: TEAM_X, permission: 'D' });
+      expect(res.status).toBe(400);
+      expect(db.executeRef).not.toHaveBeenCalled();
+    });
+
+    it("refuses 'E' on a team of another case with a 403, before any SP", async () => {
+      asCaseAdmin();
+      db.rowQuery.mockResolvedValueOnce({ success: true, data: [{ nCaseid: '99999999-9999-4999-8999-999999999999' }] } as never);
+      const res = await post({ nTeamid: TEAM_X, permission: 'E' });
+      expect(res.status).toBe(403);
+      expect(res.body).toEqual({ msg: -1, value: 'Team not found' });
+      expect(db.executeRef).not.toHaveBeenCalled();
+    });
+
+    it("runs 'E' on a team of the request case, for the signed-in actor", async () => {
+      asCaseAdmin();
+      db.rowQuery.mockResolvedValueOnce({ success: true, data: [{ nCaseid: CASE }] } as never);
+      const res = await post({ nTeamid: TEAM_X, permission: 'E' });
+      expect(res.status).toBe(201);
+      expect(db.executeRef).toHaveBeenCalledWith('teambuilder', expect.objectContaining({ nCaseid: CASE, nTeamid: TEAM_X, permission: 'E', nMasterid: USER }));
     });
   });
 

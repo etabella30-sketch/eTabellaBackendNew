@@ -27,9 +27,11 @@ export class TeamBuilderReq {
   @IsNotEmpty()
   nCaseid: string;
 
-  @ApiProperty({ example: '', description: 'Permission', required: true })
+  /** 'N' create, 'E' rename / recolour: what the 3.0 FE sends (admin-team-api.service.ts saveTeam). Task 27 fix 3 (C1):
+   *  'D' is refused here; a team is deleted through team-setup/teamdelete, which runs with the team's own case. */
+  @ApiProperty({ example: 'N', description: 'Permission: N (create) or E (edit)', required: true })
   @IsString()
-  @IsNotEmpty()
+  @IsIn(['N', 'E'])
   permission: string;
 
   @IsItUUID()

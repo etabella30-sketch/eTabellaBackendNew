@@ -97,6 +97,13 @@ CREATE FUNCTION pg_temp.ts(actor int, leave_out int, moved int) RETURNS jsonb LA
     'jUsers', (SELECT jsonb_agg(DISTINCT jsonb_build_object('u', r."nUserid",
                                   't', CASE WHEN r."nUserid" = pg_temp.u(moved) THEN pg_temp.t(4) ELSE r."nTeamid" END))::text
                  FROM public."TeamRelation" r WHERE r."nCaseid" = pg_temp.c(2) AND r."nUserid" IS DISTINCT FROM pg_temp.u(leave_out)))) $$;
+-- et_admin_case_teamsetup on case 2: jUsers = every member of case 2, the id "who" written in UPPERCASE (m5).
+CREATE FUNCTION pg_temp.ts_upper(actor int, who uuid) RETURNS jsonb LANGUAGE sql AS $$
+  SELECT pg_temp.call('et_admin_case_teamsetup', jsonb_build_object('nMasterid', pg_temp.u(actor), 'nCaseid', pg_temp.c(2),
+    'jUsers', (SELECT jsonb_agg(DISTINCT jsonb_build_object(
+                                  'u', CASE WHEN r."nUserid" = who THEN upper(r."nUserid"::text) ELSE r."nUserid"::text END,
+                                  't', r."nTeamid"))::text
+                 FROM public."TeamRelation" r WHERE r."nCaseid" = pg_temp.c(2)))) $$;
 CREATE FUNCTION pg_temp.roles(target int, cs int) RETURNS text LANGUAGE sql AS $$
   SELECT string_agg(DISTINCT rm."cRole", ',' ORDER BY rm."cRole") FROM public."TeamRelation" t
     JOIN public."RoleMaster" rm ON rm."nRoleid" = t."nRoleid" WHERE t."nUserid" = pg_temp.u(target) AND t."nCaseid" = pg_temp.c(cs) $$;
@@ -106,6 +113,7 @@ CREATE FUNCTION pg_temp.member(target int, cs int) RETURNS boolean LANGUAGE sql 
 \set CA '''8632ee5c-e854-411c-b83d-c21656ad39ac'''
 \set MEMBER '''40000000-0000-4000-8000-000000000002'''
 \set WITNESS '''40000000-0000-4000-8000-000000000003'''
+\set UB '''abcdef00-0000-4000-8000-0000000000ab'''
 \set REFUSED '''{"msg": -1, "value": "A case admin cannot change or remove another case admin"}'''
 
 -- Roles: Case Admin (nSrno 1), Default User (2, "Member" here), Witness (3).
@@ -134,6 +142,10 @@ INSERT INTO public."TeamRelation" ("nCaseid", "nTeamid", "nUserid", "nRoleid", "
   (pg_temp.c(2), pg_temp.t(3), pg_temp.u(5), :CA, 'I'),
   (pg_temp.c(2), pg_temp.t(3), pg_temp.u(2), :MEMBER, 'A'),
   (pg_temp.c(2), pg_temp.t(3), pg_temp.u(8), :MEMBER, 'A');
+-- m5 (fix round 3): a Case Admin of case 2 whose id has hex letters, so an UPPERCASE copy of it differs as text.
+INSERT INTO public."UserMaster" ("nUserid", "cFname", "isAdmin") VALUES (:UB, 'Ivy', false);
+INSERT INTO public."TeamRelation" ("nCaseid", "nTeamid", "nUserid", "nRoleid", "cStatus") VALUES
+  (pg_temp.c(2), pg_temp.t(3), :UB, :CA, 'A');
 
 SELECT set_config('etabella.expected_database', current_database(), false) AS expected_database;
 
@@ -186,9 +198,11 @@ SELECT pg_temp.check('R6 case admin leaves another case admin out of jUsers: ref
   pg_temp.ts(1, 3, NULL) = :REFUSED::jsonb AND pg_temp.snap() = (SELECT h FROM s0), pg_temp.ts(1, 3, NULL)::text);
 SELECT pg_temp.check('R7 case admin leaves an INACTIVE case admin out: refused',
   pg_temp.ts(1, 5, NULL) = :REFUSED::jsonb AND pg_temp.snap() = (SELECT h FROM s0), pg_temp.ts(1, 5, NULL)::text);
+SELECT pg_temp.check('R7b case admin sends another case admin''s id in UPPERCASE: refused (the SP matches ids as text)',
+  pg_temp.ts_upper(1, :UB) = :REFUSED::jsonb AND pg_temp.snap() = (SELECT h FROM s0), pg_temp.ts_upper(1, :UB)::text);
 
 -- R8 the refusals above wrote nothing (a statement of its own, so it sees every write the calls could have made)
-SELECT pg_temp.check('R8 TeamRelation, UserPermission and UserSetting unchanged after R1-R7', pg_temp.snap() = (SELECT h FROM s0), 'changed');
+SELECT pg_temp.check('R8 TeamRelation, UserPermission and UserSetting unchanged after R1-R7b', pg_temp.snap() = (SELECT h FROM s0), 'changed');
 
 -- Allowed, unchanged behaviour. Each call runs in its own statement (pg_temp.keep stores its reply); the check is the next
 -- statement, so it sees what the call wrote.

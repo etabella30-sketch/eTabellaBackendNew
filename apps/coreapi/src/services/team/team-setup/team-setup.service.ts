@@ -13,9 +13,29 @@ import { ACCESS_LIMIT_DATE_RE, effectiveZone, readCaseZones, startOfNextDayUtc }
 import { AccessLimitListReq, AccessLimitSetReq, HighlightPrefsQuery, HighlightPrefsReq, HighlightPrefsRes, UiModeQuery } from '../../../interfaces/team-setup.interface';
 import { caseUserRow, sameId } from '../team-access';
 import { CASE_ADMIN_ROLE_ID } from '@app/permissions';
-import { CASE_ADMINS_ON_TEAM_SQL, assignedUserIds, caseAdminIds, caseAdminsOfCase, isSuperAdminRequest, refuseCaseAdminTargets } from '../case-admin-target';
+import { CASE_ADMINS_ON_TEAM_SQL, CASE_ADMIN_TARGET_REFUSAL, caseAdminIds, caseAdminsOfCase, isSuperAdminRequest, refuseCaseAdminTargets } from '../case-admin-target';
+import { caseOfTeam, refuseTeam, teamInCase, teamsOfCase } from '../team-case-scope';
 import { isDeadlock, rolesBusy } from '../../permission/roles-busy';
 import { TeamBuilderReq, TeamBuilderRes, UserBuilderReq, UserBuilderRes, teamSetup, teamSetupRes, UserDeleteReq, UserDeleteRes, TeamDeleteReq, TeamDeleteRes, UiModeReq, UiModeRes } from 'apps/coreapi/src/interfaces/team-setup.interface';
+
+/** The jUsers items of an assignteam request (an array, or the JSON text the SP also accepts); null when malformed. */
+function assignedItems(jUsers: unknown): Array<{ u: string; t?: unknown; r?: unknown }> | null {
+    let list: unknown = jUsers;
+    if (typeof list === 'string') {
+        try { list = JSON.parse(list); } catch { return null; }
+    }
+    if (!Array.isArray(list) || list.some((p) => !p || typeof p !== 'object' || typeof (p as any).u !== 'string')) return null;
+    return list as Array<{ u: string; t?: unknown; r?: unknown }>;
+}
+
+/** Task 27 fix 3 (I1): u, t and r in lowercase, as et_admin_case_teamsetup compares them as text. */
+function lowerItem(p: { u: string; t?: unknown; r?: unknown }): { u: string; t?: unknown; r?: unknown } {
+    const low = (v: unknown) => (typeof v === 'string' ? v.toLowerCase() : v);
+    const out: { u: string; t?: unknown; r?: unknown } = { ...p, u: p.u.toLowerCase() };
+    if ('t' in p) out.t = low(p.t);
+    if ('r' in p) out.r = low(p.r);
+    return out;
+}
 
 /** What a userbuilder caller may do; null = nothing. */
 export type UserBuilderAccess = 'admin' | 'self' | 'case-admin' | null;
@@ -32,7 +52,12 @@ export class TeamSetupService {
     ) { }
 
 
-    async caseBuilder(body: TeamBuilderReq): Promise<TeamBuilderRes> {
+    async caseBuilder(body: TeamBuilderReq, req?: Request): Promise<TeamBuilderRes> {
+        // Task 27 fix 3 (C1): only 'N' (create, under body.nCaseid) and 'E' (a team of body.nCaseid) run here, for every
+        // caller. et_teambuilder 'E' / 'D' act on the team id alone; 'D' goes through teamdelete. The request DTO already
+        // refuses 'D'; this covers a direct caller.
+        if (body.permission !== 'N' && body.permission !== 'E') refuseTeam();
+        if (body.permission === 'E' && !(await teamInCase(this.db, body.nTeamid, body.nCaseid))) refuseTeam();
         let res = await this.db.executeRef('teambuilder', body);
         if (res.success) {
             return res.data[0][0];
@@ -43,13 +68,17 @@ export class TeamSetupService {
 
 
     async deleteTeam(body: TeamDeleteReq, req?: Request): Promise<TeamDeleteRes> {
+        // Task 27 fix 3 (C1): the request names no case; et_teambuilder 'D' runs with the team's own case (2026-12-06f
+        // scopes the delete to it). An unknown team, or a failed lookup, is refused before the SP.
+        const nCaseid = await caseOfTeam(this.db, body.nTeamid);
+        if (!nCaseid) refuseTeam();
         // Task 27 I2: et_teambuilder 'D' removes every TeamRelation row of the team; only a super admin may remove
         // another Case Admin that way (a missing request is not a super admin).
         if (!isSuperAdminRequest(req)) {
             refuseCaseAdminTargets(await caseAdminIds(this.db, CASE_ADMINS_ON_TEAM_SQL, [body.nTeamid, CASE_ADMIN_ROLE_ID]), body.nMasterid);
         }
         body.permission = 'D';
-        let res = await this.db.executeRef('teambuilder', body);
+        let res = await this.db.executeRef('teambuilder', { ...body, nCaseid });
         if (res.success) {
             // the request names no case: every case, everyone
             void announceCaseAccessChanged(this.kafka, null, []);
@@ -171,11 +200,20 @@ export class TeamSetupService {
     async teamAssignment(body: teamSetup, req?: Request): Promise<teamSetupRes> {
         // Task 27 I2: et_admin_case_teamsetup removes every member missing from jUsers (a move keeps the role). Only a
         // super admin may leave another Case Admin out (a missing request is not a super admin).
+        // Task 27 fix 3 (I1): et_admin_case_teamsetup matches jUsers as text against the lowercase uuid, so a Case Admin
+        // counts as kept only when sent exactly that way; every id then reaches the SP in lowercase.
+        // A malformed jUsers is refused for every caller (the request DTO already requires an array).
+        const items = assignedItems(body.jUsers);
+        if (!items) throw new ForbiddenException({ msg: -1, value: CASE_ADMIN_TARGET_REFUSAL });
         if (!isSuperAdminRequest(req)) {
-            const kept = assignedUserIds(body.jUsers);
             const admins = await caseAdminsOfCase(this.db, body.nCaseid);
-            refuseCaseAdminTargets(admins && kept && admins.filter((id) => !kept.some((k) => sameId(k, id))), body.nMasterid);
+            const kept = items.map((p) => p.u);
+            refuseCaseAdminTargets(admins && admins.filter((id) => !kept.includes(String(id).toLowerCase())), body.nMasterid);
         }
+        // Task 27 fix 3 (C1): every team id must be a team of body.nCaseid (et_admin_case_teamsetup writes it as given).
+        const caseTeams = await teamsOfCase(this.db, body.nCaseid);
+        if (!caseTeams || items.some((p) => !caseTeams.includes(String(p.t ?? '').toLowerCase()))) refuseTeam();
+        body.jUsers = items.map(lowerItem) as any;
         try {
             let res = await this.db.executeRef('admin_case_teamsetup', body);
             if (res.success) {
