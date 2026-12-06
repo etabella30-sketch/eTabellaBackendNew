@@ -1,5 +1,5 @@
 import { ForbiddenException } from '@nestjs/common';
-import { IssueService } from './issue.service';
+import { HIGHLIGHT_IDS_OWNED_SQL, IssueService } from './issue.service';
 import { FactService } from '../fact/fact.service';
 import { assertCanAddQuickMark } from '../session/quick-mark-gate';
 import { ISSUE_DETAIL_SCOPE_SQL, MARK_INSERT_TARGET_SQL } from '../session/session-access-gate';
@@ -35,6 +35,8 @@ function gateRows(sql: string, params: any[]): any[] {
   if (sql === ISSUE_DETAIL_SCOPE_SQL) return [{ nSesid: SES, nCaseid: CASE, nOwner: ME, bOwnerOpen: true }];
   // Task 20 Addendum 12 (refusals: controllers/issue/issue.mark-write.access.spec.ts): SES is a live session of CASE, ME on its team.
   if (sql === MARK_INSERT_TARGET_SQL) return [{ bAdmin: false, bPath: params[0] === ME, bEnded: false }];
+  // Task 31 fix round 2 (B; refusals: issue.highlight-ids.access.spec.ts): every jHids id is ME's own mark on SES.
+  if (sql === HIGHLIGHT_IDS_OWNED_SQL) return [{ n: params[1] === ME && params[2] === SES ? params[0].length : 0 }];
   return [];
 }
 
@@ -78,7 +80,7 @@ const CASES: Case[] = [
   { name: 'insertHighlights', sp: 'qmark_handler', schema: 'realtime', keys: ['nUserid', 'nMasterid'], extra: { permission: 'I' }, run: (s, b, c) => s.insertHighlights(b, 'I', c ? { userId: c, isAdmin: false } : (c as any)) },
   { name: 'deleteHighlights', sp: 'qmark_handler', schema: 'realtime', keys: ['nMasterid'], extra: { permission: 'D' }, run: (s, b, c) => s.deleteHighlights(b, 'D', c ? { userId: c, isAdmin: false } : (c as any)) },
   { name: 'removemultihighlights', sp: 'realtime_delete_multiple_rhighlights', keys: ['nUserid'], run: (s, b, c) => s.removemultihighlights(b, c ? { userId: c, isAdmin: false } : (c as any)) },
-  { name: 'updateHighlightIssueIds', sp: 'realtime_update_default_h_issue', keys: ['nUserid', 'nMasterid'], run: (s, b, c) => s.updateHighlightIssueIds(b, c) },
+  { name: 'updateHighlightIssueIds', sp: 'realtime_update_default_h_issue', keys: ['nUserid', 'nMasterid'], run: (s, b, c) => s.updateHighlightIssueIds({ ...b, nSessionid: SES }, c) },
   { name: 'updateIssueDetailNote', sp: 'realtime_issue_detail_note', keys: ['nUserid', 'nMasterid'], run: (s, b, c) => s.updateIssueDetailNote(b, c) },
   { name: 'deleteClaim', sp: 'realtime_handle_claim_delete', schema: 'realtime', keys: ['nMasterid'], extra: { cPermission: 'SD' }, run: (s, b, c) => s.deleteClaim(b, c) },
 ];

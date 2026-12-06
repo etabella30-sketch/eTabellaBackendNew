@@ -6,7 +6,7 @@ import * as request from 'supertest';
 import { DbService } from '@app/global/db/pg/db.service';
 import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
 import { IssueController } from './issue.controller';
-import { IssueService } from '../../services/issue/issue.service';
+import { HIGHLIGHT_IDS_OWNED_SQL, IssueService } from '../../services/issue/issue.service';
 import { ExportService } from '../../services/export/export.service';
 import { FactService } from '../../services/fact/fact.service';
 import { UtilityService } from '../../services/utility/utility.service';
@@ -118,6 +118,8 @@ describe('issue routes pass the JWT user to ownership-checking SPs', () => {
       if (sql === ISSUE_DETAIL_SCOPE_SQL) return { success: true, data: [{ nSesid: SES, nCaseid: CASE, nOwner: ME, bOwnerOpen: true }] };
       // Task 20 Addendum 12 (refusals: issue.mark-write.access.spec.ts): SES is a live session of CASE, ME on its team.
       if (sql === MARK_INSERT_TARGET_SQL) return { success: true, data: [{ bAdmin: false, bPath: params[0] === ME, bEnded: false }] };
+      // Task 31 fix round 2 (B; refusals: services/issue/issue.highlight-ids.access.spec.ts): every jHids id is ME's mark on SES.
+      if (sql === HIGHLIGHT_IDS_OWNED_SQL) return { success: true, data: [{ n: params[1] === ME && params[2] === SES ? params[0].length : 0 }] };
       return { success: true, data: [{ '?column?': 1 }] };
     });
   });

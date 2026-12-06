@@ -1,5 +1,5 @@
 import { DbService } from '@app/global/db/pg/db.service';
-import { Injectable, Logger } from '@nestjs/common';
+import { ForbiddenException, Injectable, Logger } from '@nestjs/common';
 import { isRefusedUnassignedYellowChange, isReservedUnassignedColor, RESERVED_UNASSIGNED_COLOR_MESSAGE } from '@app/api-kernel';
 import { FactService } from '../fact/fact.service';
 import { assertCanDeleteQuickMark } from '../session/quick-mark-gate';
@@ -60,6 +60,13 @@ import type { RealtimeUser } from '../../middleware/realtime-auth.middleware';
  * nUserid / nMasterid can never win. The key goes into the SP parameter, never into the validated
  * DTO, so forbidNonWhitelisted is not involved. Without a caller nothing reaches the DB.
  */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Task 31 fix round 2 (B): how many of the ids in $1 are marks of user $2 on session $3 (issue/updateHighlightIssueIds). */
+export const HIGHLIGHT_IDS_OWNED_SQL = `SELECT count(DISTINCT h."nHid")::int AS n
+  FROM "RHighlights" h
+ WHERE h."nHid" = ANY($1::uuid[]) AND h."nUserid" = $2::uuid AND h."nSessionId" = $3::uuid`;
+
 function missingCaller() {
   return { msg: -1, value: 'A token is required for authentication', error: 'Missing user' };
 }
@@ -465,11 +472,31 @@ export class IssueService {
 
   // getcCodeMaster (combo_codemaster) moved to @app/rt-features/code-tables CodeTableService (Phase 10).
 
+  /**
+   * Task 31 fix round 2 (B): et_realtime_update_default_h_issue rewrites RHighlightMapid and RHighlights."nLID" for every
+   * id in jHids with no owner or session test, so before it runs every id must be the caller's own mark on the named
+   * session (any caller; no admin bypass). Anything else (foreign, unknown, other session, malformed, no session, failed
+   * look-up) is 403 and the SP is not called. An empty jHids (the preference path) needs no look-up.
+   */
+  private async assertOwnHighlightsOnSession(body: updateHighlightIssueIdsReq, caller: string): Promise<void> {
+    const raw: unknown[] = Array.isArray(body?.jHids) ? body.jHids : [];
+    if (!raw.length) return;
+    const refuse = () => new ForbiddenException('A mark in this request is not yours on this session');
+    if (!raw.every((id) => typeof id === 'string' && UUID_RE.test(id)) || typeof body?.nSessionid !== 'string' || !UUID_RE.test(body.nSessionid)) {
+      throw refuse();
+    }
+    const ids = [...new Set((raw as string[]).map((id) => id.toLowerCase()))];
+    const res = await this.db.rowQuery(HIGHLIGHT_IDS_OWNED_SQL, [ids, caller, body.nSessionid]);
+    const owned = res?.success ? Number(res.data?.[0]?.n ?? 0) : -1;
+    if (owned !== ids.length) throw refuse();
+  }
+
   async updateHighlightIssueIds(
     body: updateHighlightIssueIdsReq,
     caller: string | undefined,
   ): Promise<any> {
     if (!caller) return missingCaller();
+    await this.assertOwnHighlightsOnSession(body, caller);
     const res = await this.db.executeRef(
       'realtime_update_default_h_issue',
       { ...body, nUserid: caller, nMasterid: caller },
