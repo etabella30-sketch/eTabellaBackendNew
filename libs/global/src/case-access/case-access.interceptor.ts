@@ -17,10 +17,12 @@ import {
   CASE_ACCESS_CHECK_UNAVAILABLE_CODE,
   CASE_ACCESS_ENDED_CODE,
   CASE_ACCESS_ENDED_MESSAGE,
+  CASE_ACCESS_REVOKED_CODE,
+  CASE_ACCESS_REVOKED_MESSAGE,
 } from '@app/permissions';
 import { CaseAccessGateService, CaseAccessVerdict } from './case-access-gate';
 
-/** Environment switch: the interceptor enforces only when this is exactly 'true' (ships dark until the migration is in). */
+/** Environment switch: the access LIMIT is enforced only when this is exactly 'true'; membership (Task 30) always is. */
 export const CASE_ACCESS_ENFORCE_ENV = 'CASE_ACCESS_ENFORCE';
 
 /** The release switch: true only for the exact text 'true'. The interceptor and the download / export / upload helpers share it. */
@@ -28,8 +30,15 @@ export function isCaseAccessEnforced(): boolean {
   return process.env[CASE_ACCESS_ENFORCE_ENV] === 'true';
 }
 
-/** The refusal a verdict stands for (403 ended, 503 unavailable), or null for a pass. Shared by the interceptor and the helpers. */
+/** The refusal a verdict stands for (403 ended or revoked, 503 unavailable), or null for a pass. Shared by the interceptor and the helpers. */
 export function caseAccessException(verdict: CaseAccessVerdict): HttpException | null {
+  if (verdict.kind === 'revoked') {
+    return new ForbiddenException({
+      message: CASE_ACCESS_REVOKED_MESSAGE,
+      cCode: CASE_ACCESS_REVOKED_CODE,
+      nCaseid: verdict.nCaseid,
+    });
+  }
   if (verdict.kind === 'ended') {
     return new ForbiddenException({
       message: CASE_ACCESS_ENDED_MESSAGE,
@@ -99,7 +108,9 @@ export class CaseAccessInterceptor implements NestInterceptor {
 
   intercept(context: ExecutionContext, next: CallHandler): Observable<any> {
     if (context.getType() !== 'http') return next.handle();
-    if (!this.enforced()) return next.handle();
+    // Task 30 R1: with the switch off the gate still runs, for membership only (an inactive team row is no access);
+    // the access limit waits for the switch.
+    const limit = this.enforced();
     const req = context.switchToHttp().getRequest();
     if (!req) return next.handle();
     const pattern = req.route?.path;
@@ -111,14 +122,21 @@ export class CaseAccessInterceptor implements NestInterceptor {
     const userId: string = caller.userId;
     const isAdmin = req.isAdmin === true || caller.isPlatformAdmin === true;
 
-    const verdict$ = defer(() => this.gate.check({ userId, isAdmin }, [req.query, req.body])).pipe(
+    const verdict$ = defer(() => (limit
+      ? this.gate.check({ userId, isAdmin }, [req.query, req.body])
+      : this.gate.check({ userId, isAdmin }, [req.query, req.body], { limit: false }))).pipe(
       catchError(error => {
         this.logger.warn(`case access check failed: ${(error as Error)?.message ?? 'error'}`);
         return of({ kind: 'unavailable' } as CaseAccessVerdict);
       }),
     );
     return verdict$.pipe(
-      mergeMap(verdict => {
+      mergeMap(raw => {
+        // An ended answer never refuses while the switch is off, whatever the gate said.
+        const verdict: CaseAccessVerdict = !limit && raw.kind === 'ended' ? { kind: 'pass' } : raw;
+        if (verdict.kind === 'revoked') {
+          this.logger.warn(`case access revoked (inactive team row): user=${userId} case=${verdict.nCaseid} route=${typeof pattern === 'string' ? pattern : '-'}`);
+        }
         if (verdict.kind === 'ended') {
           this.logger.warn(`case access ended: user=${userId} case=${verdict.nCaseid} route=${typeof pattern === 'string' ? pattern : '-'}`);
         }

@@ -198,7 +198,8 @@ describe('the access-limit clause in the session access SQL', () => {
   });
 
   it('CASE_MEMBER_SQL', () => {
-    expect(norm(CASE_MEMBER_SQL)).toBe(norm(`SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = $1 AND t."nUserid" = $2
+    // Task 30 R1: the active test is part of the membership rule now (an inactive row is no membership).
+    expect(norm(CASE_MEMBER_SQL)).toBe(norm(`SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = $1 AND t."nUserid" = $2 AND t."cStatus" = 'A'
  AND NOT public.et_case_access_ended($2, $1) LIMIT 1`));
   });
 });

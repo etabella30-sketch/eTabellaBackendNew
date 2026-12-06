@@ -4,6 +4,7 @@ import { activityFeedReq, dashInfoReq, endedCasesReq, userCaseListReq } from '..
 import { ACTIVITY_FEED, ACTIVITY_PAGE_DEFAULT, ACTIVITY_PAGE_MAX, ACTIVITY_WINDOW_DAYS } from './activity-feed.query';
 import { visibleDashSessions } from './dash-sessions-access';
 import { effectiveZone, readCaseZones } from '../team/team-setup/access-limit-zone';
+import { isCaseAccessEnforced } from '@app/global/case-access/case-access.interceptor';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CURSOR_ID = /^[a-z]+:[0-9A-Za-z:-]{1,150}$/;
@@ -62,8 +63,12 @@ export class UserDashboardService {
     }
 
 
-    /** The cases where the caller's access has ended (the notice page lists them). */
+    /**
+     * The cases where the caller's access has ended (the notice page lists them). Task 30 R2: with the release switch
+     * off the limit is not enforced, so no case is reported as ended (read on every call; the database is not asked).
+     */
     async getEndedCases(query: endedCasesReq): Promise<any> {
+        if (!isCaseAccessEnforced()) return { msg: 1, jRows: [] };
         const res = await this.db.executeRef('user_endedcases', query);
         const page = res.success ? res.data?.[0]?.[0] : undefined;
         if (!page) return { msg: -1, value: 'Could not read the ended cases' };

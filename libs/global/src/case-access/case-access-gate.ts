@@ -11,7 +11,12 @@ import { DbService } from '../db/pg/db.service';
 export type CaseAccessVerdict =
   | { kind: 'pass' }
   | { kind: 'ended'; nCaseid: string }
+  /** Task 30 R1: rows in the case, none active, no session assignment: refused whatever CASE_ACCESS_ENFORCE says. */
+  | { kind: 'revoked'; nCaseid: string }
   | { kind: 'unavailable' };
+
+/** `limit: false` reads membership only (the release switch is off): an ended limit then passes, a revoked person does not. */
+export interface CaseAccessCheckOptions { limit?: boolean }
 
 export interface CaseAccessGateDeps {
   /** Rows on success, null when the query failed. */
@@ -34,7 +39,7 @@ export const CASE_ACCESS_MAX_REFS = 200;
 
 /** One cached answer: stored at atMs, trusted for its own ttlMs. */
 interface Entry<T> { value: T; atMs: number; ttlMs: number }
-interface CaseState { bMember: boolean; bEnded: boolean }
+interface CaseState { bMember: boolean; bEnded: boolean; bRevoked: boolean }
 type ChildKind = Exclude<CaseRef['kind'], 'case'>;
 type Row = Readonly<Record<string, unknown>>;
 
@@ -70,7 +75,7 @@ function readChildRows(rows: readonly Row[] | null, ids: readonly string[]): (st
 /**
  * Row i answers ids[i]. The whole batch is null (every case in it unavailable, nothing cached) when the query failed or
  * any row is odd: a row count other than the id count, a row that is not an object, an echoed nCaseid for another case,
- * or a bMember / bEnded that is not a boolean.
+ * or a bMember / bEnded / bRevoked that is not a boolean.
  */
 function readStateRows(rows: readonly Row[] | null, ids: readonly string[]): CaseState[] | null {
   if (!Array.isArray(rows) || rows.length !== ids.length) return null;
@@ -79,9 +84,9 @@ function readStateRows(rows: readonly Row[] | null, ids: readonly string[]): Cas
     const row = rows[i];
     if (row === null || typeof row !== 'object') return null;
     if (hasOwn(row, 'nCaseid') && !sameId(row.nCaseid, ids[i])) return null;
-    const { bMember, bEnded } = row;
-    if (typeof bMember !== 'boolean' || typeof bEnded !== 'boolean') return null;
-    out.push({ bMember, bEnded });
+    const { bMember, bEnded, bRevoked } = row;
+    if (typeof bMember !== 'boolean' || typeof bEnded !== 'boolean' || typeof bRevoked !== 'boolean') return null;
+    out.push({ bMember, bEnded, bRevoked });
   }
   return out;
 }
@@ -129,8 +134,10 @@ export class CaseAccessGate {
   async check(
     caller: { userId: string | null; isAdmin: boolean },
     sources: readonly unknown[],
+    options: CaseAccessCheckOptions = {},
   ): Promise<CaseAccessVerdict> {
     if (!caller || caller.isAdmin || !caller.userId) return { kind: 'pass' };
+    const limit = options.limit !== false;
     const userId = String(caller.userId).toLowerCase();
 
     const refs: CaseRef[] = [];
@@ -160,7 +167,7 @@ export class CaseAccessGate {
     }
     const states = await this.statesOf(userId, [...reachable]);
 
-    // The refs in their original order: the first failed look-up or ended case decides.
+    // The refs in their original order: the first failed look-up, revoked case or (limit on) ended case decides.
     const checkedCases = new Set<string>();
     for (const nCaseid of caseOfRef) {
       if (nCaseid === undefined) return { kind: 'unavailable' };
@@ -169,7 +176,8 @@ export class CaseAccessGate {
 
       const state = states.get(nCaseid);
       if (state === undefined) return { kind: 'unavailable' };
-      if (state.bMember && state.bEnded) return { kind: 'ended', nCaseid };
+      if (state.bRevoked) return { kind: 'revoked', nCaseid };
+      if (limit && state.bMember && state.bEnded) return { kind: 'ended', nCaseid };
     }
     return { kind: 'pass' };
   }
@@ -182,6 +190,12 @@ export class CaseAccessGate {
   /** Forget the cached answer for one person and case. */
   forget(nUserid: string, nCaseid: string): void {
     this.stateCache.delete(`${String(nUserid).toLowerCase()}:${String(nCaseid).toLowerCase()}`);
+  }
+
+  /** Forget every cached answer for one case, for every person (Task 30: a role's status changed for all its holders). */
+  forgetCase(nCaseid: string): void {
+    const suffix = `:${String(nCaseid).toLowerCase()}`;
+    for (const key of [...this.stateCache.keys()]) if (key.endsWith(suffix)) this.stateCache.delete(key);
   }
 
   /**
@@ -221,9 +235,9 @@ export class CaseAccessGate {
   /**
    * The person's state in each case, keyed by case id. The uncached cases are asked in one query, as one bound array.
    * A case whose batch failed or answered oddly has no entry (unavailable), and nothing from that batch is cached.
-   * Only a member's answer is cached, a pass for CASE_ACCESS_STATE_CACHE_MS and an ended one for
-   * CASE_ACCESS_ENDED_TTL_MS: a not-a-member answer is asked again next time, so case ids anyone can make up never
-   * push real answers out of the cache.
+   * Only a member's or a revoked person's answer is cached, a pass for CASE_ACCESS_STATE_CACHE_MS and an ended or
+   * revoked one for CASE_ACCESS_ENDED_TTL_MS (reactivated, the person is served again within 5 s): a not-a-member
+   * answer is asked again next time, so case ids anyone can make up never push real answers out of the cache.
    */
   private async statesOf(userId: string, cases: readonly string[]): Promise<Map<string, CaseState>> {
     const out = new Map<string, CaseState>();
@@ -240,8 +254,9 @@ export class CaseAccessGate {
     missing.forEach((nCaseid, i) => {
       const state = found[i];
       out.set(nCaseid, state);
-      if (!state.bMember) return;
-      remember(this.stateCache, `${userId}:${nCaseid}`, state, now, state.bEnded ? CASE_ACCESS_ENDED_TTL_MS : CASE_ACCESS_STATE_CACHE_MS);
+      if (!state.bMember && !state.bRevoked) return;
+      const short = state.bRevoked || state.bEnded;
+      remember(this.stateCache, `${userId}:${nCaseid}`, state, now, short ? CASE_ACCESS_ENDED_TTL_MS : CASE_ACCESS_STATE_CACHE_MS);
     });
     return out;
   }

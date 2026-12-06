@@ -3,6 +3,8 @@ import {
   CASE_ACCESS_ENDED_CODE,
   CASE_ACCESS_ENDED_MESSAGE,
   CASE_ACCESS_STATE_BATCH_SQL,
+  CASE_ACCESS_REVOKED_CODE,
+  CASE_ACCESS_REVOKED_MESSAGE,
   CASE_OF_REF_SQL,
   CASE_OF_REFS_SQL,
   CASE_REF_KEYS,
@@ -110,9 +112,18 @@ describe('CASE_REF_KEYS and SQL constants', () => {
       expect(sql).toContain('FROM unnest($2::uuid[]) WITH ORDINALITY AS ids(id, ord)');
       expect(sql).toMatch(/ORDER BY ids\.ord$/);
       expect(sql).toContain('ids.id::text AS "nCaseid"');
-      // The same member / ended rule as the one-case query had, per element.
-      expect(sql).toContain('EXISTS (SELECT 1 FROM "TeamRelation" tr WHERE tr."nUserid" = $1::uuid AND tr."nCaseid" = ids.id) AS "bMember"');
+      // Task 30 R1 (owner 2026-12-06 "Yes, block all"): only an ACTIVE row is a membership.
+      expect(sql).toContain(`EXISTS (SELECT 1 FROM "TeamRelation" tr WHERE tr."nUserid" = $1::uuid AND tr."nCaseid" = ids.id AND tr."cStatus" = 'A') AS "bMember"`);
       expect(sql).toContain('public.et_case_access_ended($1::uuid, ids.id) AS "bEnded"');
+    });
+
+    it('Task 30 R1: bRevoked = rows in the case, none active, and no session assignment there (what an absent row allows stays allowed)', () => {
+      const sql = CASE_ACCESS_STATE_BATCH_SQL;
+      expect(sql).toContain(
+        '(EXISTS (SELECT 1 FROM "TeamRelation" tr WHERE tr."nUserid" = $1::uuid AND tr."nCaseid" = ids.id) ' +
+        `AND NOT EXISTS (SELECT 1 FROM "TeamRelation" tr WHERE tr."nUserid" = $1::uuid AND tr."nCaseid" = ids.id AND tr."cStatus" = 'A') ` +
+        'AND NOT EXISTS (SELECT 1 FROM "RSessionMaster" r JOIN "RSessionDetail" d ON d."nSesid" = r."nSesid" ' +
+        'WHERE r."nCaseid" = ids.id AND r."dDelDt" IS NULL AND d."nUserid" = $1::uuid)) AS "bRevoked"');
     });
 
     it('a child batch per kind runs that kind\'s CASE_OF_REF_SQL unchanged for each element of $1 (LATERAL), one row per element in its order', () => {
@@ -135,6 +146,8 @@ describe('CASE_REF_KEYS and SQL constants', () => {
     expect(CASE_ACCESS_ENDED_CODE).toBe('case_access_ended');
     expect(CASE_ACCESS_ENDED_MESSAGE).toBe('Your access to this case has ended.');
     expect(CASE_ACCESS_CHECK_UNAVAILABLE_CODE).toBe('check_unavailable');
+    expect(CASE_ACCESS_REVOKED_CODE).toBe('case_access_revoked');
+    expect(CASE_ACCESS_REVOKED_MESSAGE).toBe('You do not have access to this case.');
   });
 });
 

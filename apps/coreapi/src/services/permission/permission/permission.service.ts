@@ -3,7 +3,7 @@ import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
 import { Injectable, Optional } from '@nestjs/common';
 import { Request } from 'express';
 import { KafkaGlobalService } from '@app/global/utility/kafka/kafka.shared.service';
-import { announceCaseAccessChanged } from '@app/global/case-access';
+import { announceCaseAccessChanged, CaseAccessGateService } from '@app/global/case-access';
 import { isDeadlock, isRolesBusy, rolesBusy } from '../roles-busy';
 import { CASE_ADMIN_ROLE_ID } from '@app/permissions';
 import { CASE_ADMINS_WITH_ROLE_SQL, caseAdminIds, caseAdminsOfCase, isSuperAdminRequest, refuseCaseAdminTargets } from '../../team/case-admin-target';
@@ -26,8 +26,13 @@ const versionAsText = (row: globalRoleApplyRes): globalRoleApplyRes =>
 @Injectable()
 export class PermissionService {
 
-    /** kafka (Task 24): CASE-ACCESS-CHANGED after a status change, so open live rooms are re-checked at once. */
-    constructor(private db: DbService, public rds: RedisDbService, @Optional() private readonly kafka?: KafkaGlobalService) {
+    /**
+     * kafka (Task 24): CASE-ACCESS-CHANGED after a status change, so open live rooms are re-checked at once.
+     * gate (Task 30 R1): this process forgets its cached case-access answers for the changed case at once (an inactive
+     * team row is no access); other processes follow within the gate's pass TTL.
+     */
+    constructor(private db: DbService, public rds: RedisDbService, @Optional() private readonly kafka?: KafkaGlobalService,
+        @Optional() private readonly gate?: CaseAccessGateService) {
 
     }
 
@@ -50,6 +55,7 @@ export class PermissionService {
         }
         let res = await this.db.executeRef('pm_role_statusmanage', body);
         if (res.success) {
+            if (typeof body.nCaseid === 'string') this.gate?.forgetCase(body.nCaseid);
             void announceCaseAccessChanged(this.kafka, body.nCaseid, []);
             try {
                 // if (body.cStatus != 'A' && res.data[0][0]["users"] && res.data[0][0]["users"].length) {
@@ -122,6 +128,7 @@ export class PermissionService {
         }
         let res = await this.db.executeRef('pm_user_statusmanage', body);
         if (res.success) {
+            if (typeof body.nCaseid === 'string' && typeof body.nUserid === 'string') this.gate?.forget(body.nUserid, body.nCaseid);
             void announceCaseAccessChanged(this.kafka, body.nCaseid, [body.nUserid]);
             try {
                 // if (body.cStatus != 'A') {

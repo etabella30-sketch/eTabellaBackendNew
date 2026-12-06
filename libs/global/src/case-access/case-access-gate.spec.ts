@@ -7,7 +7,7 @@ const C2 = '20000000-0000-4000-8000-000000000002';
 const SESSION = '30000000-0000-4000-8000-000000000001';
 const uuid = (n: number) => `40000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 
-function make(state: Record<string, { bMember: boolean; bEnded: boolean } | null> = {}, children: Record<string, string | null> = {}) {
+function make(state: Record<string, { bMember: boolean; bEnded: boolean; bRevoked?: boolean } | null> = {}, children: Record<string, string | null> = {}) {
   const calls: { sql: string; params: readonly unknown[] }[] = [];
   let t = 1_000_000;
   const gate = new CaseAccessGate({
@@ -21,7 +21,7 @@ function make(state: Record<string, { bMember: boolean; bEnded: boolean } | null
         for (const id of params[1] as string[]) {
           const s = id in state ? state[id] : { bMember: true, bEnded: false };
           if (s === null) return null;
-          rows.push({ nCaseid: id, ...s });
+          rows.push({ nCaseid: id, bRevoked: false, ...s });
         }
         return rows;
       }
@@ -331,7 +331,7 @@ describe('CaseAccessGate', () => {
       const gate = new CaseAccessGate({ now: () => 1_000_000, query: async (sql, params) => { calls.push({ sql, params }); return answer(sql, params); } });
       return { gate, calls };
     }
-    const row = (nCaseid: string, bMember: unknown = true, bEnded: unknown = false) => ({ nCaseid, bMember, bEnded });
+    const row = (nCaseid: string, bMember: unknown = true, bEnded: unknown = false, bRevoked: unknown = false) => ({ nCaseid, bMember, bEnded, bRevoked });
 
     it('200 distinct uncached case ids: exactly one query, the ids as one bound array', async () => {
       const m = make();
@@ -363,6 +363,8 @@ describe('CaseAccessGate', () => {
       ['a non-boolean bMember', [row(C1), row(C2, 'true')]],
       ['a non-boolean bEnded', [row(C1), row(C2, true, null)]],
       ['a missing flag', [row(C1), { nCaseid: C2, bMember: true }]],
+      ['a non-boolean bRevoked (Task 30)', [row(C1), row(C2, false, false, 'true')]],
+      ['a missing bRevoked (Task 30)', [row(C1), { nCaseid: C2, bMember: true, bEnded: false }]],
     ])('%s: every ref of the batch is unavailable and nothing is cached (the whole batch: the stricter choice)', async (_name, rows) => {
       const s = scripted(() => rows);
       expect(await s.gate.check(user, [{ jCaseids: [C1, C2] }])).toEqual({ kind: 'unavailable' });
@@ -371,7 +373,7 @@ describe('CaseAccessGate', () => {
     });
 
     it('a row without nCaseid is read by its position', async () => {
-      const s = scripted(() => [{ bMember: true, bEnded: true }]);
+      const s = scripted(() => [{ bMember: true, bEnded: true, bRevoked: false }]);
       expect(await s.gate.check(user, [{ nCaseid: C1 }])).toEqual({ kind: 'ended', nCaseid: C1 });
     });
 
@@ -425,5 +427,77 @@ describe('CaseAccessGate', () => {
       const c = make({ [C1]: { bMember: true, bEnded: true } }, { [SESSION]: null });
       expect(await c.gate.check(user, [{ nCaseid: C1, nSesid: SESSION }])).toEqual({ kind: 'ended', nCaseid: C1 });
     });
+  });
+});
+
+describe('CaseAccessGate: an inactive team row is no membership (Task 30 R1, owner 2026-12-06 "Yes, block all")', () => {
+  const REVOKED = { bMember: false, bEnded: false, bRevoked: true };
+
+  it('a revoked person (rows in the case, none active, no assignment) is refused, with the limit on and off', async () => {
+    const m = make({ [C1]: REVOKED });
+    expect(await m.gate.check(user, [{ nCaseid: C1 }])).toEqual({ kind: 'revoked', nCaseid: C1 });
+    expect(await m.gate.check(user, [{ nCaseid: C1 }], { limit: false })).toEqual({ kind: 'revoked', nCaseid: C1 });
+  });
+
+  it('a revoked person is refused through a child id too (document, session ...)', async () => {
+    const m = make({ [C1]: REVOKED }, { [SESSION]: C1 });
+    expect(await m.gate.check(user, [{ nSesid: SESSION }], { limit: false })).toEqual({ kind: 'revoked', nCaseid: C1 });
+  });
+
+  it('with the limit off an ended member passes; a revoked one does not', async () => {
+    const m = make({ [C1]: { bMember: true, bEnded: true }, [C2]: REVOKED });
+    expect(await m.gate.check(user, [{ nCaseid: C1 }], { limit: false })).toEqual({ kind: 'pass' });
+    expect(await m.gate.check(user, [{ jCaseids: [C1, C2] }], { limit: false })).toEqual({ kind: 'revoked', nCaseid: C2 });
+  });
+
+  it('an active member, a never-member and an assignment-only person (bRevoked false) pass, as before', async () => {
+    const m = make({ [C1]: { bMember: true, bEnded: false }, [C2]: { bMember: false, bEnded: false } });
+    expect(await m.gate.check(user, [{ jCaseids: [C1, C2] }])).toEqual({ kind: 'pass' });
+    expect(await m.gate.check(user, [{ jCaseids: [C1, C2] }], { limit: false })).toEqual({ kind: 'pass' });
+  });
+
+  it('a platform admin passes with no query', async () => {
+    const m = make({ [C1]: REVOKED });
+    expect(await m.gate.check({ userId: U, isAdmin: true }, [{ nCaseid: C1 }], { limit: false })).toEqual({ kind: 'pass' });
+    expect(m.calls).toHaveLength(0);
+  });
+
+  it('ref order decides between an ended and a revoked case (limit on)', async () => {
+    const m = make({ [C1]: { bMember: true, bEnded: true }, [C2]: REVOKED });
+    expect(await m.gate.check(user, [{ jCaseids: [C2, C1] }])).toEqual({ kind: 'revoked', nCaseid: C2 });
+    expect(await m.gate.check(user, [{ jCaseids: [C1, C2] }])).toEqual({ kind: 'ended', nCaseid: C1 });
+  });
+
+  it('a revoked answer is kept only 5 000 ms: reactivated, the person is served again within 5 s', async () => {
+    const m = make({ [C1]: REVOKED });
+    expect(await m.gate.check(user, [{ nCaseid: C1 }], { limit: false })).toEqual({ kind: 'revoked', nCaseid: C1 });
+    m.state[C1] = { bMember: true, bEnded: false };
+    m.advance(CASE_ACCESS_ENDED_TTL_MS - 1);
+    expect(await m.gate.check(user, [{ nCaseid: C1 }], { limit: false })).toEqual({ kind: 'revoked', nCaseid: C1 });
+    m.advance(1);
+    expect(await m.gate.check(user, [{ nCaseid: C1 }], { limit: false })).toEqual({ kind: 'pass' });
+  });
+
+  it('forget drops a cached pass at once: made inactive, the next request is refused', async () => {
+    const m = make({ [C1]: { bMember: true, bEnded: false } });
+    expect(await m.gate.check(user, [{ nCaseid: C1 }], { limit: false })).toEqual({ kind: 'pass' });
+    m.state[C1] = REVOKED;
+    m.gate.forget(U, C1);
+    expect(await m.gate.check(user, [{ nCaseid: C1 }], { limit: false })).toEqual({ kind: 'revoked', nCaseid: C1 });
+  });
+});
+
+describe('CaseAccessGate.forgetCase (Task 30 R1: a role status change touches every holder in the case)', () => {
+  it('drops every cached answer of that case, for every user, and keeps the other cases', async () => {
+    const m = make();
+    const other = '10000000-0000-4000-8000-000000000009';
+    await m.gate.check(user, [{ jCaseids: [C1, C2] }]);
+    await m.gate.check({ userId: other, isAdmin: false }, [{ nCaseid: C1 }]);
+    expect(m.gate.size.state).toBe(3);
+    m.gate.forgetCase(C1.toUpperCase());
+    expect(m.gate.size.state).toBe(1);
+    const before = stateCalls(m.calls);
+    await m.gate.check(user, [{ nCaseid: C2 }]);
+    expect(stateCalls(m.calls)).toBe(before);
   });
 });

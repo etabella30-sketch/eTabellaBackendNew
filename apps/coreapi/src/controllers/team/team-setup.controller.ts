@@ -1,13 +1,13 @@
 /* eslint-disable prettier/prettier */
-import { Body, Controller, Get, Query, Post, Req, UseInterceptors } from '@nestjs/common';
+import { Body, Controller, Get, HttpStatus, Query, Post, Req, Res, UseInterceptors } from '@nestjs/common';
 import { AccessLimitListReq, AccessLimitSetReq, HighlightPrefsQuery, HighlightPrefsReq, HighlightPrefsRes, UiModeQuery } from '../../interfaces/team-setup.interface';
-import { Request } from 'express';
+import { Request, Response } from 'express';
 import { TeamSetupService } from '../../services/team/team-setup/team-setup.service';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { TeamBuilderReq, TeamBuilderRes, UserBuilderReq, UserBuilderRes, teamSetup, teamSetupRes,UserDeleteReq,UserDeleteRes, TeamDeleteReq, TeamDeleteRes, UiModeReq, UiModeRes } from '../../interfaces/team-setup.interface';
 import { LogInterceptor } from '@app/global/interceptor/log.interceptor';
 import { ApiId } from '@app/global/decorator/apiid';
-import { ACCESS_LIMIT_AUDITED } from '../../services/team/team-setup/access-limit-audit';
+import { ACCESS_LIMIT_AUDITED, ACCESS_LIMIT_FORBIDDEN_REFUSALS } from '../../services/team/team-setup/access-limit-audit';
 
 @ApiBearerAuth('JWT')
 @ApiTags('team-setup')
@@ -66,10 +66,13 @@ export class TeamSetupController {
     }
 
     @Post('accesslimit')
-    async setAccessLimit(@Body() body: AccessLimitSetReq, @Req() req?: Request): Promise<any> {
+    async setAccessLimit(@Body() body: AccessLimitSetReq, @Req() req?: Request, @Res({ passthrough: true }) res?: Response): Promise<any> {
         const out = await this.teamService.setAccessLimit(body);
         // Task 27 R3: the service wrote the audit entry; AccessLimitAuditMiddleware writes none for this request.
         if (req) (req as any)[ACCESS_LIMIT_AUDITED] = true;
+        // Task 30 R3: a refusal of rights is HTTP 403 with the same body ({ msg: -1, value }); set here, not thrown, so
+        // HttpErrorFilter does not rewrap the body the screens read.
+        if (res && Number(out?.msg) === -1 && ACCESS_LIMIT_FORBIDDEN_REFUSALS.has(String(out?.value))) res.status(HttpStatus.FORBIDDEN);
         return out;
     }
 

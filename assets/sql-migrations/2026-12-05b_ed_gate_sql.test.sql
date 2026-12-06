@@ -31,7 +31,7 @@ END $guard$;
 CREATE SCHEMA IF NOT EXISTS download;
 CREATE TABLE public."UserMaster" ("nUserid" uuid PRIMARY KEY, "isAdmin" boolean DEFAULT false);
 CREATE TABLE public."CaseMaster" ("nCaseid" uuid PRIMARY KEY, "ZnCaseid" integer);
-CREATE TABLE public."TeamRelation" ("nTRid" uuid DEFAULT gen_random_uuid() PRIMARY KEY, "nCaseid" uuid, "nUserid" uuid);
+CREATE TABLE public."TeamRelation" ("nTRid" uuid DEFAULT gen_random_uuid() PRIMARY KEY, "nCaseid" uuid, "nUserid" uuid, "cStatus" character(1) DEFAULT 'A');
 CREATE TABLE public."SectionMaster" ("nSectionid" uuid PRIMARY KEY, "nCaseid" uuid);
 CREATE TABLE public."BundleMaster" ("nBundleid" uuid PRIMARY KEY, "nSectionid" uuid);
 CREATE TABLE public."BundleDetail" ("nBundledetailid" uuid PRIMARY KEY, "nSectionid" uuid, "nBundleid" uuid, "cPath" text);
@@ -41,10 +41,13 @@ CREATE TABLE public."ExportDetail" ("nEDid" uuid DEFAULT gen_random_uuid() PRIMA
 CREATE TABLE public."OutputDataExport" ("nExportid" uuid PRIMARY KEY, "nCaseid" uuid, "nCreateId" uuid);
 
 -- Users: 11111111-1111-4111-8111-111111111111 member of A (two TeamRelation rows) and C; 22222222-2222-4222-8222-222222222222 global admin on no team; 33333333-3333-4333-8333-333333333333 member of B.
-INSERT INTO public."UserMaster" VALUES ('11111111-1111-4111-8111-111111111111', false), ('22222222-2222-4222-8222-222222222222', true), ('33333333-3333-4333-8333-333333333333', false);
+INSERT INTO public."UserMaster" VALUES ('11111111-1111-4111-8111-111111111111', false), ('22222222-2222-4222-8222-222222222222', true), ('33333333-3333-4333-8333-333333333333', false),
+  ('44444444-4444-4444-8444-444444444444', false);
 INSERT INTO public."CaseMaster" VALUES ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 1131), ('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', 1085), ('cccccccc-cccc-4ccc-8ccc-cccccccccccc', 1200);
 INSERT INTO public."TeamRelation" ("nCaseid", "nUserid") VALUES ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', '11111111-1111-4111-8111-111111111111'), ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', '11111111-1111-4111-8111-111111111111'), ('cccccccc-cccc-4ccc-8ccc-cccccccccccc', '11111111-1111-4111-8111-111111111111'),
   ('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', '33333333-3333-4333-8333-333333333333');
+-- Task 30 R1: 44444444-4444-4444-8444-444444444444 has only an INACTIVE row in A (made inactive): no membership.
+INSERT INTO public."TeamRelation" ("nCaseid", "nUserid", "cStatus") VALUES ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', '44444444-4444-4444-8444-444444444444', 'I');
 INSERT INTO public."SectionMaster" VALUES ('a5a5a5a5-a5a5-4a5a-8a5a-a5a5a5a5a5a5', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
 -- A document of case A whose file sits under the folder of a case that does not exist (dev: case 1131 -> case1154).
 INSERT INTO public."BundleDetail" VALUES ('d0c0a0a0-a0a0-4a0a-8a0a-a0a0a0a0a0a0', 'a5a5a5a5-a5a5-4a5a-8a5a-a5a5a5a5a5a5', NULL, 'doc/case1154/dc_77.pdf');
@@ -63,7 +66,7 @@ INSERT INTO ed_gate_sql VALUES ('KEY_CASE_ACCESS_SQL', $sql$
 WITH m AS (
     SELECT DISTINCT c."nCaseid"::text AS "nCaseid"
     FROM "CaseMaster" c
-    JOIN "TeamRelation" tr ON tr."nCaseid" = c."nCaseid" AND tr."nUserid" = $1::uuid
+    JOIN "TeamRelation" tr ON tr."nCaseid" = c."nCaseid" AND tr."nUserid" = $1::uuid AND tr."cStatus" = 'A'
     WHERE c."nCaseid" = $2::uuid OR c."ZnCaseid" = $3::int
 ), a AS (
     SELECT EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."isAdmin" = true AND u."nUserid" = $1::uuid) AS b
@@ -81,7 +84,7 @@ FROM (
         SELECT DISTINCT s."nCaseid"::text
         FROM "BundleDetail" bd
         JOIN "SectionMaster" s ON s."nSectionid" = bd."nSectionid"
-        JOIN "TeamRelation" tr ON tr."nCaseid" = s."nCaseid" AND tr."nUserid" = $1::uuid
+        JOIN "TeamRelation" tr ON tr."nCaseid" = s."nCaseid" AND tr."nUserid" = $1::uuid AND tr."cStatus" = 'A'
         WHERE bd."cPath" = $2
     ) AS "aCases"
 ) x
@@ -94,7 +97,7 @@ SELECT (
     OR EXISTS (
         SELECT 1
         FROM download."ProcessMaster" p
-        JOIN "TeamRelation" tr ON tr."nCaseid" = p."nCaseid" AND tr."nUserid" = $1::uuid
+        JOIN "TeamRelation" tr ON tr."nCaseid" = p."nCaseid" AND tr."nUserid" = $1::uuid AND tr."cStatus" = 'A'
         WHERE p."nDPid" = $2::uuid
     )
 ) AS "bAllowed",
@@ -116,13 +119,13 @@ SELECT EXISTS (
     SELECT 1
     FROM x
     WHERE EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true)
-       OR EXISTS (SELECT 1 FROM "TeamRelation" tr WHERE tr."nCaseid" = x."nCaseid" AND tr."nUserid" = $1::uuid)
+       OR EXISTS (SELECT 1 FROM "TeamRelation" tr WHERE tr."nCaseid" = x."nCaseid" AND tr."nUserid" = $1::uuid AND tr."cStatus" = 'A')
 ) AS "bAllowed",
 EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true) AS "bAdmin",
 ARRAY(
     SELECT DISTINCT x."nCaseid"::text
     FROM x
-    WHERE EXISTS (SELECT 1 FROM "TeamRelation" tr WHERE tr."nCaseid" = x."nCaseid" AND tr."nUserid" = $1::uuid)
+    WHERE EXISTS (SELECT 1 FROM "TeamRelation" tr WHERE tr."nCaseid" = x."nCaseid" AND tr."nUserid" = $1::uuid AND tr."cStatus" = 'A')
 ) AS "aCases"
 $sql$);
 
@@ -135,7 +138,7 @@ SELECT EXISTS (
       AND em."nUserid" = $1::uuid
       AND (
         EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true)
-        OR EXISTS (SELECT 1 FROM "TeamRelation" tr WHERE tr."nCaseid" = em."nCaseid" AND tr."nUserid" = $1::uuid)
+        OR EXISTS (SELECT 1 FROM "TeamRelation" tr WHERE tr."nCaseid" = em."nCaseid" AND tr."nUserid" = $1::uuid AND tr."cStatus" = 'A')
       )
 ) AS "bAllowed",
 EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true) AS "bAdmin",
@@ -151,7 +154,7 @@ SELECT EXISTS (
       AND o."nCreateId" = $1::uuid
       AND (
         EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true)
-        OR EXISTS (SELECT 1 FROM "TeamRelation" tr WHERE tr."nCaseid" = o."nCaseid" AND tr."nUserid" = $1::uuid)
+        OR EXISTS (SELECT 1 FROM "TeamRelation" tr WHERE tr."nCaseid" = o."nCaseid" AND tr."nUserid" = $1::uuid AND tr."cStatus" = 'A')
       )
 ) AS "bAllowed",
 EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true) AS "bAdmin",
@@ -166,12 +169,44 @@ SELECT EXISTS (
     WHERE o."nExportid" = $2::uuid
       AND (
         EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true)
-        OR EXISTS (SELECT 1 FROM "TeamRelation" tr WHERE tr."nCaseid" = o."nCaseid" AND tr."nUserid" = $1::uuid)
+        OR EXISTS (SELECT 1 FROM "TeamRelation" tr WHERE tr."nCaseid" = o."nCaseid" AND tr."nUserid" = $1::uuid AND tr."cStatus" = 'A')
       )
 ) AS "bAllowed",
 EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true) AS "bAdmin",
 (SELECT o."nCaseid"::text FROM "OutputDataExport" o WHERE o."nExportid" = $2::uuid) AS "nCaseid"
 $sql$);
+
+-- SI1 KEY_CASE_ACCESS_SQL: inactive member (Task 30)
+DO $t$ DECLARE got jsonb; BEGIN
+  EXECUTE 'SELECT to_jsonb(r) FROM (' || (SELECT sql FROM ed_gate_sql WHERE name = 'KEY_CASE_ACCESS_SQL') || ') r' INTO got USING '44444444-4444-4444-8444-444444444444'::text, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'::text, NULL::int;
+  IF got ? 'aCases' THEN got := jsonb_set(got, '{aCases}', COALESCE((SELECT jsonb_agg(v ORDER BY v) FROM jsonb_array_elements_text(got->'aCases') v), '[]'::jsonb)); END IF;
+  IF got IS DISTINCT FROM '{"bAllowed":false,"bAdmin":false,"aCases":[]}'::jsonb THEN RAISE EXCEPTION 'SI1 KEY_CASE_ACCESS_SQL (inactive member (Task 30)): got %', got; END IF;
+  RAISE NOTICE 'SI1 ok';
+END $t$;
+
+-- SI2 JOB_ACCESS_SQL: inactive member (Task 30)
+DO $t$ DECLARE got jsonb; BEGIN
+  EXECUTE 'SELECT to_jsonb(r) FROM (' || (SELECT sql FROM ed_gate_sql WHERE name = 'JOB_ACCESS_SQL') || ') r' INTO got USING '44444444-4444-4444-8444-444444444444'::text, 'c0c0a0a0-a0a0-4a0a-8a0a-a0a0a0a0a0a0'::text;
+  IF got ? 'aCases' THEN got := jsonb_set(got, '{aCases}', COALESCE((SELECT jsonb_agg(v ORDER BY v) FROM jsonb_array_elements_text(got->'aCases') v), '[]'::jsonb)); END IF;
+  IF got IS DISTINCT FROM '{"bAllowed":false,"bAdmin":false,"nCaseid":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}'::jsonb THEN RAISE EXCEPTION 'SI2 JOB_ACCESS_SQL (inactive member (Task 30)): got %', got; END IF;
+  RAISE NOTICE 'SI2 ok';
+END $t$;
+
+-- SI3 EXPORT_KEY_ACCESS_SQL: inactive member (Task 30)
+DO $t$ DECLARE got jsonb; BEGIN
+  EXECUTE 'SELECT to_jsonb(r) FROM (' || (SELECT sql FROM ed_gate_sql WHERE name = 'EXPORT_KEY_ACCESS_SQL') || ') r' INTO got USING '44444444-4444-4444-8444-444444444444'::text, 'export/ex1234/final.pdf'::text;
+  IF got ? 'aCases' THEN got := jsonb_set(got, '{aCases}', COALESCE((SELECT jsonb_agg(v ORDER BY v) FROM jsonb_array_elements_text(got->'aCases') v), '[]'::jsonb)); END IF;
+  IF got IS DISTINCT FROM '{"bAllowed":false,"bAdmin":false,"aCases":[]}'::jsonb THEN RAISE EXCEPTION 'SI3 EXPORT_KEY_ACCESS_SQL (inactive member (Task 30)): got %', got; END IF;
+  RAISE NOTICE 'SI3 ok';
+END $t$;
+
+-- SI4 DATA_EXPORT_READ_ACCESS_SQL: inactive member (Task 30)
+DO $t$ DECLARE got jsonb; BEGIN
+  EXECUTE 'SELECT to_jsonb(r) FROM (' || (SELECT sql FROM ed_gate_sql WHERE name = 'DATA_EXPORT_READ_ACCESS_SQL') || ') r' INTO got USING '44444444-4444-4444-8444-444444444444'::text, 'da0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a'::text;
+  IF got ? 'aCases' THEN got := jsonb_set(got, '{aCases}', COALESCE((SELECT jsonb_agg(v ORDER BY v) FROM jsonb_array_elements_text(got->'aCases') v), '[]'::jsonb)); END IF;
+  IF got IS DISTINCT FROM '{"bAllowed":false,"bAdmin":false,"nCaseid":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}'::jsonb THEN RAISE EXCEPTION 'SI4 DATA_EXPORT_READ_ACCESS_SQL (inactive member (Task 30)): got %', got; END IF;
+  RAISE NOTICE 'SI4 ok';
+END $t$;
 
 -- S01 KEY_CASE_ACCESS_SQL: member, uuid key
 DO $t$ DECLARE got jsonb; BEGIN

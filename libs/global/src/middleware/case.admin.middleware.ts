@@ -6,11 +6,14 @@ import { DbService } from '../db/pg/db.service';
 /** RoleMaster id of the per-case "Case Admin" role: defined once in @app/permissions, re-exported for today's importers. */
 export { CASE_ADMIN_ROLE_ID };
 
-/** True when nUserid holds the Case Admin role in nCaseid; false on a missing id or a DB error. */
+/**
+ * True when nUserid holds the Case Admin role on an ACTIVE row in nCaseid; false on a missing id or a DB error.
+ * Task 30 R1 (owner 2026-12-06): an inactive row grants nothing, the Case Admin role included.
+ */
 export async function isCaseAdmin(db: DbService, nCaseid: string, nUserid: string): Promise<boolean> {
   if (!nCaseid || !nUserid) return false;
   const lng: any = await db.rowQuery(
-    `SELECT 1 FROM "TeamRelation" where "nCaseid" = $1 and "nUserid" = $2 and "nRoleid" = $3`,
+    `SELECT 1 FROM "TeamRelation" where "nCaseid" = $1 and "nUserid" = $2 and "nRoleid" = $3 and "cStatus" = 'A'`,
     [nCaseid, nUserid, CASE_ADMIN_ROLE_ID],
   );
   return !!(lng?.success && lng?.data?.length);

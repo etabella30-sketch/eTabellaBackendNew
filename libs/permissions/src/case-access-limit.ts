@@ -109,15 +109,28 @@ export const CASE_OF_REFS_SQL: Readonly<Record<Exclude<CaseRefKind, 'case'>, str
 
 /**
  * $1 = nUserid, $2 = uuid[] of case ids. One row per element of $2, in its order (WITH ORDINALITY):
- * { nCaseid, bMember, bEnded }: bMember = the person has a TeamRelation row in the case, bEnded = their limit there has
- * passed (et_case_access_ended). One query for every case a request names.
+ * { nCaseid, bMember, bEnded, bRevoked }. One query for every case a request names.
+ *  - bMember: the person has an ACTIVE TeamRelation row in the case (cStatus 'A'). Task 30 R1 (owner 2026-12-06,
+ *    "Yes, block all"): a row with any other status counts as no membership anywhere case access is decided.
+ *  - bEnded: their limit there has passed (et_case_access_ended); read only while CASE_ACCESS_ENFORCE is on.
+ *  - bRevoked: they have rows in the case but none is active, and no session assignment there (a non-deleted session
+ *    of the case with an RSessionDetail row for them: the assignment path of CASES_LIST_AUDIENCE_SQL). Such a person
+ *    was made inactive and is refused every case-scoped request, whatever the switch says. What an absent row allows
+ *    (the own-work exception: an assignment; a platform admin) stays allowed, so an assigned person is not revoked here.
  */
 export const CASE_ACCESS_STATE_BATCH_SQL =
   'SELECT ids.id::text AS "nCaseid", ' +
-  'EXISTS (SELECT 1 FROM "TeamRelation" tr WHERE tr."nUserid" = $1::uuid AND tr."nCaseid" = ids.id) AS "bMember", ' +
-  'public.et_case_access_ended($1::uuid, ids.id) AS "bEnded" ' +
+  'EXISTS (SELECT 1 FROM "TeamRelation" tr WHERE tr."nUserid" = $1::uuid AND tr."nCaseid" = ids.id AND tr."cStatus" = \'A\') AS "bMember", ' +
+  'public.et_case_access_ended($1::uuid, ids.id) AS "bEnded", ' +
+  '(EXISTS (SELECT 1 FROM "TeamRelation" tr WHERE tr."nUserid" = $1::uuid AND tr."nCaseid" = ids.id) ' +
+  'AND NOT EXISTS (SELECT 1 FROM "TeamRelation" tr WHERE tr."nUserid" = $1::uuid AND tr."nCaseid" = ids.id AND tr."cStatus" = \'A\') ' +
+  'AND NOT EXISTS (SELECT 1 FROM "RSessionMaster" r JOIN "RSessionDetail" d ON d."nSesid" = r."nSesid" ' +
+  'WHERE r."nCaseid" = ids.id AND r."dDelDt" IS NULL AND d."nUserid" = $1::uuid)) AS "bRevoked" ' +
   'FROM unnest($2::uuid[]) WITH ORDINALITY AS ids(id, ord) ORDER BY ids.ord';
 
 export const CASE_ACCESS_ENDED_CODE = 'case_access_ended';
 export const CASE_ACCESS_ENDED_MESSAGE = 'Your access to this case has ended.';
 export const CASE_ACCESS_CHECK_UNAVAILABLE_CODE = 'check_unavailable';
+/** Task 30 R1: the refusal of a person whose team rows in the case are all inactive (the socket servers' "revoked"). */
+export const CASE_ACCESS_REVOKED_CODE = 'case_access_revoked';
+export const CASE_ACCESS_REVOKED_MESSAGE = 'You do not have access to this case.';

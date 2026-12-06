@@ -130,13 +130,16 @@ describe('CaseAccessInterceptor', () => {
     expect(isCaseAccessExempt('/api/admin-dashboard/users')).toBe(false);
   });
 
-  it('the release switch: off passes with no check, on checks', async () => {
-    const off = run(jwtReq(), { kind: 'ended', nCaseid: C }, { enforced: () => false });
+  it('the release switch: off checks membership only (an ended verdict passes), on checks the limit too', async () => {
+    // Task 30 R1: an inactive team row refuses whatever the switch says; only the access limit waits for it.
+    const req = jwtReq();
+    const off = run(req, { kind: 'ended', nCaseid: C }, { enforced: () => false });
     expect(await off.result).toBe('ok');
-    expect(off.gate.check).not.toHaveBeenCalled();
+    expect(off.gate.check).toHaveBeenCalledWith({ userId: U, isAdmin: false }, [req.query, req.body], { limit: false });
     const on = run(jwtReq());
     await on.result;
     expect(on.gate.check).toHaveBeenCalledTimes(1);
+    expect(on.gate.check.mock.calls[0]).toHaveLength(2);
   });
 
   it('by default the switch reads CASE_ACCESS_ENFORCE === "true" per request', async () => {
@@ -146,11 +149,12 @@ describe('CaseAccessInterceptor', () => {
       delete process.env[CASE_ACCESS_ENFORCE_ENV];
       const off = run(jwtReq(), { kind: 'pass' }, null);
       await off.result;
-      expect(off.gate.check).not.toHaveBeenCalled();
+      expect(off.gate.check.mock.calls[0][2]).toEqual({ limit: false });
       process.env[CASE_ACCESS_ENFORCE_ENV] = 'true';
       const on = run(jwtReq(), { kind: 'pass' }, null);
       await on.result;
       expect(on.gate.check).toHaveBeenCalledTimes(1);
+      expect(on.gate.check.mock.calls[0]).toHaveLength(2);
     } finally {
       if (saved === undefined) delete process.env[CASE_ACCESS_ENFORCE_ENV]; else process.env[CASE_ACCESS_ENFORCE_ENV] = saved;
     }
@@ -173,9 +177,43 @@ describe('CaseAccessInterceptor', () => {
   });
 });
 
+describe('CaseAccessInterceptor: an inactive team row is no case access (Task 30 R1)', () => {
+  const REVOKED_BODY = { message: 'You do not have access to this case.', cCode: 'case_access_revoked', nCaseid: C };
+
+  it.each([['on', true], ['off', false]])('switch %s: revoked -> 403 with the exact body, the handler never runs', async (_l, on) => {
+    const { result, handle } = run(jwtReq(), { kind: 'revoked', nCaseid: C }, { enforced: () => on });
+    const err: any = await result.catch(e => e);
+    expect(err).toBeInstanceOf(ForbiddenException);
+    expect(err.getResponse()).toEqual(REVOKED_BODY);
+    expect(handle).not.toHaveBeenCalled();
+  });
+
+  it('switch off: a failed look-up is the 503 body (fails closed), a pass runs the handler', async () => {
+    const bad: any = await run(jwtReq(), { kind: 'unavailable' }, { enforced: () => false }).result.catch(e => e);
+    expect(bad).toBeInstanceOf(ServiceUnavailableException);
+    const ok = run(jwtReq(), { kind: 'pass' }, { enforced: () => false });
+    expect(await ok.result).toBe('ok');
+  });
+
+  it('switch off: exempt routes and callers without a person id are still not checked', async () => {
+    const exempt = run(jwtReq({ path: '/user-dashboard/endedcases', route: { path: '/user-dashboard/endedcases' } }), { kind: 'revoked', nCaseid: C }, { enforced: () => false });
+    expect(await exempt.result).toBe('ok');
+    expect(exempt.gate.check).not.toHaveBeenCalled();
+    const service = run(jwtReq({ etCaller: { family: 'service' } }), { kind: 'revoked', nCaseid: C }, { enforced: () => false });
+    expect(await service.result).toBe('ok');
+    expect(service.gate.check).not.toHaveBeenCalled();
+  });
+
+  it('admin flags reach the gate with the switch off (the gate passes an admin without a query)', async () => {
+    const a = run(jwtReq({ isAdmin: true }), { kind: 'pass' }, { enforced: () => false });
+    await a.result;
+    expect(a.gate.check.mock.calls[0][0]).toEqual({ userId: U, isAdmin: true });
+  });
+});
+
 describe('CaseAccessInterceptor with a real gate', () => {
   it('an array over 500 elements is refused with the 503 body', async () => {
-    const gate = new CaseAccessGate({ now: () => 1, query: async () => [{ bMember: true, bEnded: false }] });
+    const gate = new CaseAccessGate({ now: () => 1, query: async () => [{ bMember: true, bEnded: false, bRevoked: false }] });
     const body = { jCaseids: [...Array.from({ length: 500 }, () => C), U] };
     const ctx: any = { getType: () => 'http', switchToHttp: () => ({ getRequest: () => jwtReq({ body }) }) };
     const err: any = await lastValueFrom(new CaseAccessInterceptor(gate as any, { enforced: () => true }).intercept(ctx, { handle: () => of('ok') } as any)).catch(e => e);
@@ -186,7 +224,7 @@ describe('CaseAccessInterceptor with a real gate', () => {
 
 describe('CaseAccessModule in a host that does not export DbService app-wide', () => {
   it('boots, finds the host DbService lazily and runs a check', async () => {
-    const rowQuery = jest.fn(async () => ({ success: true, data: [{ bMember: true, bEnded: true }] }));
+    const rowQuery = jest.fn(async () => ({ success: true, data: [{ bMember: true, bEnded: true, bRevoked: false }] }));
     @Module({ providers: [{ provide: DbService, useValue: { rowQuery } }] })
     class DbModule {}
     @Module({ imports: [DbModule, CaseAccessModule] })

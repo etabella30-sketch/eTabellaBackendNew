@@ -1,3 +1,4 @@
+import { CASE_ACCESS_ENFORCE_ENV } from '@app/global/case-access/case-access.interceptor';
 import { UserDashboardService } from './user-dashboard.service';
 import { CASE_ZONE_SQL, serverDefaultZone } from '../team/team-setup/access-limit-zone';
 
@@ -10,6 +11,13 @@ const C1 = '44444444-4444-4444-8444-444444444444';
 const C2 = '55555555-5555-4555-8555-555555555555';
 
 describe('user-dashboard/endedcases carries the case time zone (Task 27 fix 1, I1)', () => {
+  // Task 30 R2: the ended cases are reported only with the release switch on (off: none, see ended-cases-switch.spec.ts).
+  const saved = process.env[CASE_ACCESS_ENFORCE_ENV];
+  beforeEach(() => { process.env[CASE_ACCESS_ENFORCE_ENV] = 'true'; });
+  afterEach(() => {
+    if (saved === undefined) delete process.env[CASE_ACCESS_ENFORCE_ENV];
+    else process.env[CASE_ACCESS_ENFORCE_ENV] = saved;
+  });
   const page = () => ({
     msg: 1,
     jRows: [

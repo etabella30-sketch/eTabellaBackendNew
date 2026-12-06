@@ -618,8 +618,8 @@ WHERE $7::boolean;
 
     /**
      * Same rule as et_share_sectionbundle (assets/sql-migrations/2026-09-23_sec_share_sectionbundle_owner):
-     * the caller (nMasterid, set from the JWT) must be a global admin or a member of the section's case
-     * (TeamRelation), and the document must belong to that same case (BundleDetail -> SectionMaster."nCaseid").
+     * the caller (nMasterid, set from the JWT) must be a global admin or an ACTIVE member of the section's case
+     * (TeamRelation cStatus 'A': Task 30 R1, an inactive row is no membership), and the document must belong to that same case (BundleDetail -> SectionMaster."nCaseid").
      * Without it a user could list any case's document under a section of his own and copy it to recipients.
      */
     private async canShareSectionDocument(nSectionid: string, nBundledetailid: string, nMasterid: string): Promise<{ success: boolean; allowed: boolean; error?: unknown }> {
@@ -634,7 +634,7 @@ SELECT (
     OR EXISTS (
         SELECT 1
         FROM "SectionMaster" ssm
-        JOIN "TeamRelation" tr ON tr."nCaseid" = ssm."nCaseid"
+        JOIN "TeamRelation" tr ON tr."nCaseid" = ssm."nCaseid" AND tr."cStatus" = 'A'
         WHERE ssm."nSectionid" = $1::uuid
           AND tr."nUserid" = $3::uuid
     )

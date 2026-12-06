@@ -10,8 +10,11 @@
  */
 import { isUuidText } from '@app/api-kernel';
 
-/** One row when user $2 is on case $1 (any team, any role, any cStatus), nothing otherwise. */
-export const CASE_MEMBER_SQL = `SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = $1 AND t."nUserid" = $2 LIMIT 1`;
+/**
+ * One row when user $2 is on case $1 (any team, any role) with an ACTIVE row, nothing otherwise. Task 30 R1 (owner
+ * 2026-12-06, "Yes, block all"): a row whose cStatus is not 'A' counts as no membership (it was any cStatus).
+ */
+export const CASE_MEMBER_SQL = `SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = $1 AND t."nUserid" = $2 AND t."cStatus" = 'A' LIMIT 1`;
 
 /**
  * Hyphenated RFC 4122 form, the only shape ids reach the gates in. The sql above compares against uuid columns, so

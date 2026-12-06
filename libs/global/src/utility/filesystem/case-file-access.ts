@@ -10,7 +10,7 @@ const CASE_FILE_RE = /^doc\/case([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0
 
 /**
  * Case rule for a file key ($1 caller, $2 uuid case or null, $3 legacy integer case or null): a
- * global admin (UserMaster.isAdmin), or a TeamRelation member of the case the key names. Shared with
+ * global admin (UserMaster.isAdmin), or an ACTIVE TeamRelation member (cStatus 'A', Task 30 R1) of the case the key names. Shared with
  * the download app (apps/download/src/auth/download-access.ts re-exports it) so both use one rule.
  * "bAllowed" is the access answer (batchfile and coreapi read only this). "bAdmin" and "aCases" (the
  * member cases the key matched) feed the download app's Export / Download (ED) check, which runs
@@ -20,7 +20,7 @@ export const KEY_CASE_ACCESS_SQL = `
 WITH m AS (
     SELECT DISTINCT c."nCaseid"::text AS "nCaseid"
     FROM "CaseMaster" c
-    JOIN "TeamRelation" tr ON tr."nCaseid" = c."nCaseid" AND tr."nUserid" = $1::uuid
+    JOIN "TeamRelation" tr ON tr."nCaseid" = c."nCaseid" AND tr."nUserid" = $1::uuid AND tr."cStatus" = 'A'
     WHERE c."nCaseid" = $2::uuid OR c."ZnCaseid" = $3::int
 ), a AS (
     SELECT EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."isAdmin" = true AND u."nUserid" = $1::uuid) AS b

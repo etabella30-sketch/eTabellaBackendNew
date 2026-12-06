@@ -350,7 +350,8 @@ export class RealtimeTargetUserMiddleware extends RealtimeAuthBase {
 
   private async isCaseAdmin(nCaseid: string, nUserid: string): Promise<boolean> {
     const res: any = await this.db.rowQuery(
-      `SELECT 1 FROM "TeamRelation" WHERE "nCaseid" = $1 AND "nUserid" = $2 AND "nRoleid" = $3`,
+      // Task 30 R1: an inactive row grants nothing, the Case Admin role included (CASE_ADMIN_SQL's text).
+      `SELECT 1 FROM "TeamRelation" WHERE "nCaseid" = $1 AND "nUserid" = $2 AND "nRoleid" = $3 AND "cStatus" = 'A'`,
       [nCaseid, nUserid, CASE_ADMIN_ROLE_ID],
     );
     return !!(res?.success && res.data?.length);

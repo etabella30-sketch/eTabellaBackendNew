@@ -521,3 +521,29 @@ describe('RealtimeAdminMiddleware', () => {
     expect(next).not.toHaveBeenCalled();
   });
 });
+
+describe('RealtimeTargetUserMiddleware: an inactive Case Admin row grants nothing (Task 30 R1)', () => {
+  /** Answers the middleware's Case Admin text the way Postgres would over one TeamRelation row of the given status. */
+  function dbWithCaseAdminRow(cStatus: string) {
+    const db = makeDb();
+    db.rowQuery.mockImplementation(async (sql: string) => {
+      const active = sql.includes(`"cStatus" = 'A'`);
+      return { success: true, data: !active || cStatus === 'A' ? [{ '?column?': 1 }] : [] };
+    });
+    return db;
+  }
+
+  it.each([['inactive', 'I', 403], ['active', 'A', 0]])('%s Case Admin of nCaseid -> %s', async (_l, cStatus, status) => {
+    const { config } = makeEnv();
+    const mw = new RealtimeTargetUserMiddleware(makeRds(), config, dbWithCaseAdminRow(cStatus as string));
+    const res = makeRes();
+    const next = jest.fn();
+    await mw.use(makeReq({ method: 'POST', headers: bearer(sign()), body: { nCaseid: CASE, nUserid: VICTIM } }), res, next);
+    if (status) {
+      expect(res.status).toHaveBeenCalledWith(403);
+      expect(next).not.toHaveBeenCalled();
+    } else {
+      expect(next).toHaveBeenCalled();
+    }
+  });
+});

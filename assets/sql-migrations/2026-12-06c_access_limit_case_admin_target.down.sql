@@ -27,6 +27,21 @@ BEGIN
   END IF;
 END $$;
 
+-- Order guard (Task 30): while 2026-12-06g is applied, putting back these bodies would drop the active-row test (an
+-- inactive TeamRelation row counts as no membership). Run 2026-12-06g_inactive_row_no_case_access.down.sql first; the
+-- exception aborts the transaction, so nothing is changed.
+DO $$
+DECLARE
+  h_list text := (SELECT md5(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) FROM pg_proc p
+                  WHERE p.oid = to_regprocedure('public.et_case_accesslimit_list(json, refcursor)'));
+  h_set text := (SELECT md5(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) FROM pg_proc p
+                  WHERE p.oid = to_regprocedure('public.et_case_accesslimit_set(json, refcursor)'));
+BEGIN
+  IF h_list = '2d0c42e5666d674b6fafa7eb9c47a8f0' OR h_set = 'e75dd12fc0009fa0e50a7e20f8af5f6e' THEN
+    RAISE EXCEPTION 'a 2026-12-06g body is live: run 2026-12-06g_inactive_row_no_case_access.down.sql first; nothing was changed';
+  END IF;
+END $$;
+
 -- Per-case limits of every member of a case. Super admin, or a case admin of the case whose own access has not ended.
 CREATE OR REPLACE FUNCTION public.et_case_accesslimit_list(parameter json, ref refcursor)
 RETURNS refcursor LANGUAGE plpgsql AS $fn$

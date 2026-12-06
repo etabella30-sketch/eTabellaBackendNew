@@ -13,8 +13,8 @@ describe('case-membership', () => {
       expect(CASE_MEMBER_SQL).not.toMatch(/\$3/);
     });
 
-    it('carries neither the cStatus test nor the admin exemption: those belong to the create gates', () => {
-      expect(CASE_MEMBER_SQL).not.toContain('cStatus');
+    it('requires an ACTIVE row (Task 30 R1: an inactive row is no membership) and carries no admin exemption', () => {
+      expect(CASE_MEMBER_SQL).toContain(`t."cStatus" = 'A'`);
       expect(CASE_MEMBER_SQL).not.toContain('isAdmin');
       expect(CASE_MEMBER_SQL).not.toContain('UserMaster');
     });

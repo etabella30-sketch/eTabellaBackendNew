@@ -136,8 +136,8 @@ export async function visibleSessionIds(db: RowQueryDb, user: RealtimeUser | und
   }
 }
 
-/** On the case's team: the TeamRelation rule et_is_case_member encodes. */
-export const CASE_MEMBER_SQL = `SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = $1 AND t."nUserid" = $2
+/** On the case's team: an ACTIVE row (Task 30 R1: an inactive row is no membership) whose access has not ended. */
+export const CASE_MEMBER_SQL = `SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = $1 AND t."nUserid" = $2 AND t."cStatus" = 'A'
  AND NOT public.et_case_access_ended($2, $1) LIMIT 1`;
 
 /**
@@ -254,8 +254,8 @@ export async function callerCanListCaseSessions(db: RowQueryDb, user: RealtimeUs
  * One transcript mark ($1 = RIssueDetail.nIDid, the only parameter): its session, its case (the row's own nCaseid, else
  * its session's: legacy rows carry none of their own), its author ("nOwner") and whether the author may still read it
  * ("bOwnerOpen"). That needs all of: the case resolves to something; the author still has a path to it, one of the two
- * this app's session rule accepts (SESSION_ACCESS_SQL, events/realtime-socket-access.ts:66-72: a TeamRelation row for
- * (author, case), any status, as CASE_MEMBER_SQL above reads it; or an RSessionDetail row on the mark's session while
+ * this app's session rule accepts (SESSION_ACCESS_SQL, events/realtime-socket-access.ts:66-72: an ACTIVE TeamRelation row
+ * for (author, case), as CASE_MEMBER_SQL above reads it (Task 30 R1); or an RSessionDetail row on the mark's session while
  * that session is not deleted); and the access limit's ended test on (author, case) is false. et_case_access_ended
  * alone answers false for a NULL case or a person with no TeamRelation row, so it cannot stand for the path test.
  * No row when there is no such mark.
@@ -263,7 +263,7 @@ export async function callerCanListCaseSessions(db: RowQueryDb, user: RealtimeUs
 export const ISSUE_DETAIL_SCOPE_SQL = `SELECT d."nSessionid"::text AS "nSesid", COALESCE(d."nCaseid", r."nCaseid")::text AS "nCaseid",
        d."nUserid"::text AS "nOwner",
        (COALESCE(d."nCaseid", r."nCaseid") IS NOT NULL
-        AND (EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = COALESCE(d."nCaseid", r."nCaseid") AND t."nUserid" = d."nUserid")
+        AND (EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = COALESCE(d."nCaseid", r."nCaseid") AND t."nUserid" = d."nUserid" AND t."cStatus" = 'A')
           OR EXISTS (SELECT 1 FROM "RSessionDetail" sd WHERE sd."nSesid" = r."nSesid" AND sd."nUserid" = d."nUserid" AND r."dDelDt" IS NULL))
         AND NOT public.et_case_access_ended(d."nUserid", COALESCE(d."nCaseid", r."nCaseid"))) AS "bOwnerOpen"
   FROM "RIssueDetail" d LEFT JOIN "RSessionMaster" r ON r."nSesid" = d."nSessionid"

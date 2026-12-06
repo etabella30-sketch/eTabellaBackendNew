@@ -22,7 +22,7 @@ SELECT (
     OR EXISTS (
         SELECT 1
         FROM download."ProcessMaster" p
-        JOIN "TeamRelation" tr ON tr."nCaseid" = p."nCaseid" AND tr."nUserid" = $1::uuid
+        JOIN "TeamRelation" tr ON tr."nCaseid" = p."nCaseid" AND tr."nUserid" = $1::uuid AND tr."cStatus" = 'A'
         WHERE p."nDPid" = $2::uuid
     )
 ) AS "bAllowed",

@@ -10,6 +10,13 @@ import { VISIBLE_NOTIFICATIONS } from '../../modules/notifications/notifications
 const ID = '3aecc24a-98b8-46ca-8209-1f7a2584d679';
 
 describe('user-dashboard/endedcases', () => {
+  // Task 30 R2: the service reports ended cases only with the release switch on (off: ended-cases-switch.spec.ts).
+  const saved = process.env.CASE_ACCESS_ENFORCE;
+  beforeEach(() => { process.env.CASE_ACCESS_ENFORCE = 'true'; });
+  afterEach(() => {
+    if (saved === undefined) delete process.env.CASE_ACCESS_ENFORCE;
+    else process.env.CASE_ACCESS_ENFORCE = saved;
+  });
   it('the controller passes the query to the service', async () => {
     const service = { getEndedCases: jest.fn().mockResolvedValue({ msg: 1, jRows: [] }) };
     const controller = new UserDashboardController(service as any);

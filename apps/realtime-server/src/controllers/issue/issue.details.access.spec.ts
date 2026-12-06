@@ -90,7 +90,8 @@ const active = (u: string | null, c: string | null) => !ended.has(`${u}|${c}`);
 // The clauses of the look-up's "bOwnerOpen", as written in ISSUE_DETAIL_SCOPE_SQL (pinned by the first test below).
 const CLAUSE = {
   caseNotNull: 'COALESCE(d."nCaseid", r."nCaseid") IS NOT NULL',
-  teamPath: 'EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = COALESCE(d."nCaseid", r."nCaseid") AND t."nUserid" = d."nUserid")',
+  // Task 30 R1: the team path needs an ACTIVE row (an inactive row is no membership). Every row in `team` above is active.
+  teamPath: `EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = COALESCE(d."nCaseid", r."nCaseid") AND t."nUserid" = d."nUserid" AND t."cStatus" = 'A')`,
   sessionPath: 'EXISTS (SELECT 1 FROM "RSessionDetail" sd WHERE sd."nSesid" = r."nSesid" AND sd."nUserid" = d."nUserid" AND r."dDelDt" IS NULL)',
   notEnded: 'NOT public.et_case_access_ended(d."nUserid", COALESCE(d."nCaseid", r."nCaseid"))',
 };

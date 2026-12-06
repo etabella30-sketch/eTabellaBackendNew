@@ -166,7 +166,8 @@ describe('access limit: one ended rule, and a super admin is never ended (Task 2
       .filter((n) => n.endsWith('.up.sql'))
       .sort()
       .filter((n) => /CREATE OR REPLACE FUNCTION public\.et_case_access_ended\(/.test(fs.readFileSync(path.join(MIGRATIONS, n), 'utf8')));
-    expect(defining.at(-1)).toBe('2026-12-06d_access_limit_super_admin_never_ended.up.sql');
+    // Task 30 R1: 2026-12-06g (active rows decide) is now the newest definition; it keeps the super-admin exclusion.
+    expect(defining.at(-1)).toBe('2026-12-06g_inactive_row_no_case_access.up.sql');
     const text = fs.readFileSync(path.join(MIGRATIONS, defining.at(-1)!), 'utf8').replace(/\s+/g, ' ');
     const body = text.slice(text.indexOf('CREATE OR REPLACE FUNCTION public.et_case_access_ended('));
     expect(body.slice(0, body.indexOf('$fn$;'))).toContain(

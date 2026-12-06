@@ -44,6 +44,18 @@ export const ACCESS_LIMIT_REFUSAL_CODES: Readonly<Record<string, string>> = Obje
   'Invalid date': 'invalid_date',
 });
 
+/**
+ * Task 30 R3: the refusals of et_case_accesslimit_set that are about RIGHTS. POST team-setup/accesslimit answers them with
+ * HTTP 403 and the same body ({ msg: -1, value }). 'Invalid date' is an input error and keeps its answer.
+ */
+export const ACCESS_LIMIT_FORBIDDEN_REFUSALS: ReadonlySet<string> = new Set([
+  'Not allowed',
+  'Not a member',
+  'Super admin cannot be limited',
+  'Cannot limit yourself',
+  'A case admin cannot limit another case admin',
+]);
+
 export type AccessLimitResult = 'updated' | 'refused' | 'failed';
 
 export interface AccessLimitAuditEntry {

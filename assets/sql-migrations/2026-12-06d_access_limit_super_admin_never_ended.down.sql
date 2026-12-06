@@ -14,6 +14,21 @@ DO $$ BEGIN
   END IF;
 END $$;
 
+-- Order guard (Task 30): while 2026-12-06g is applied, putting back these bodies would drop the active-row test (an
+-- inactive TeamRelation row counts as no membership). Run 2026-12-06g_inactive_row_no_case_access.down.sql first; the
+-- exception aborts the transaction, so nothing is changed.
+DO $$
+DECLARE
+  h_end text := (SELECT md5(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) FROM pg_proc p
+                  WHERE p.oid = to_regprocedure('public.et_case_access_ended(uuid, uuid)'));
+  h_set text := (SELECT md5(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) FROM pg_proc p
+                  WHERE p.oid = to_regprocedure('public.et_case_accesslimit_set(json, refcursor)'));
+BEGIN
+  IF h_end = 'b00153700173bbfbe28dc705bcd4f293' OR h_set = 'e75dd12fc0009fa0e50a7e20f8af5f6e' THEN
+    RAISE EXCEPTION 'a 2026-12-06g body is live: run 2026-12-06g_inactive_row_no_case_access.down.sql first; nothing was changed';
+  END IF;
+END $$;
+
 -- The ended rule (see the header). now() is the transaction's start, so the end moment itself counts as ended.
 CREATE OR REPLACE FUNCTION public.et_case_access_ended(p_userid uuid, p_caseid uuid) RETURNS boolean
 LANGUAGE sql STABLE AS $fn$
