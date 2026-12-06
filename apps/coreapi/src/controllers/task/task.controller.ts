@@ -1,4 +1,5 @@
-import { Body, Controller, Get, Post, Query, UsePipes, ValidationPipe } from '@nestjs/common';
+import { Body, Controller, Get, Post, Query, Req, UsePipes, ValidationPipe } from '@nestjs/common';
+import { caseAccessAssignedOnly } from '@app/global/case-access';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { TaskService } from '../../services/task/task.service';
 import { TaskCreateReq, TaskCreateReqV2, TaskCreateRes, TaskDetailReq, TaskFactDetailReq, TasklistReq, TasklistRes, TaskUpdateProgressReq, taskUpdateStatusReq } from '../../interfaces/task.interface';
@@ -54,9 +55,15 @@ export class TaskController {
     @Get('gettask')
     @UsePipes(new ValidationPipe({ transform: true }))
     @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
-    async getTasklist(@Query() query: TasklistReq): Promise<any> {
-        
-        return await this.taskService.getTasklist(query);
+    async getTasklist(@Query() query: TasklistReq, @Req() req?: unknown): Promise<any> {
+        const res = await this.taskService.getTasklist(query);
+        // Task 31 fix round 1 (I2): a caller here only through a session assignment (no active team row) gets their own
+        // tasks only (B2 owner + assignment), never the ones shared with them, nor those tasks' share rows.
+        if (!caseAccessAssignedOnly(req) || !Array.isArray(res) || !Array.isArray(res[0])) return res;
+        const me = String(query?.nMasterid ?? '').toLowerCase();
+        const own = res[0].filter((t: any) => String(t?.nCreateId ?? '').toLowerCase() === me);
+        const ids = new Set(own.map((t: any) => String(t?.nTaskid ?? '').toLowerCase()));
+        return [own, Array.isArray(res[1]) ? res[1].filter((s: any) => ids.has(String(s?.nTaskid ?? '').toLowerCase())) : res[1], ...res.slice(2)];
     }
 
 

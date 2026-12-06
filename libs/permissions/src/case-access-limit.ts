@@ -242,6 +242,16 @@ export const CASE_ACCESS_FACT_OWNED_SQL =
   'FROM unnest($2::uuid[]) WITH ORDINALITY AS ids(id, ord) ' +
   'LEFT JOIN "FactMaster" f ON f."nFSid" = ids.id ORDER BY ids.ord';
 
+/**
+ * Task 31 fix round 1 (review I2): $1 = nUserid, $2 = uuid[] of task ids. One row per element of $2, in its order:
+ * { nTaskid, bOwned }. bOwned: the task exists and the person created it (TaskMaster."nUserid"). Under the 'case'
+ * scope a task shared with a person who has no active row (TaskShared) is not theirs.
+ */
+export const CASE_ACCESS_TASK_OWNED_SQL =
+  'SELECT ids.id::text AS "nTaskid", COALESCE(t."nUserid" = $1::uuid, false) AS "bOwned" ' +
+  'FROM unnest($2::uuid[]) WITH ORDINALITY AS ids(id, ord) ' +
+  'LEFT JOIN "TaskMaster" t ON t."nTaskid" = ids.id ORDER BY ids.ord';
+
 /** CASE_ACCESS_CASE_ASSIGNED_SQL with the switch off. */
 export const CASE_ACCESS_CASE_ASSIGNED_MEMBERSHIP_SQL = CASE_ACCESS_CASE_ASSIGNED_SQL.replace(
   'public.et_case_access_ended($1::uuid, ids.id) AS "bEnded"', 'false AS "bEnded"');

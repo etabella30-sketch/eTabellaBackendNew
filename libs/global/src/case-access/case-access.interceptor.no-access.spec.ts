@@ -1,7 +1,7 @@
 import { ForbiddenException } from '@nestjs/common';
 import { CaseAccessAssignmentRoute, CaseAccessSessionRoute } from '@app/permissions';
 import { lastValueFrom, of } from 'rxjs';
-import { CaseAccessInterceptor, caseAccessException } from './case-access.interceptor';
+import { CaseAccessInterceptor, caseAccessAssignedOnly, caseAccessException } from './case-access.interceptor';
 
 /*
  * Task 31 (review C2): the interceptor asks the gate for the `no_access` verdict on every case-scoped route, with the
@@ -93,5 +93,28 @@ describe('CaseAccessInterceptor no_access (Task 31)', () => {
     const err: any = caseAccessException({ kind: 'no_access', nCaseid: C });
     expect(err).toBeInstanceOf(ForbiddenException);
     expect(err.getResponse()).toEqual({ message: 'You do not have access to this case.', cCode: 'case_access_revoked', nCaseid: C });
+  });
+});
+
+describe('CaseAccessInterceptor assigned pass (Task 31 fix round 1, I2)', () => {
+  function runReq(verdict: any) {
+    const gate = { check: jest.fn(async () => verdict) };
+    const req: any = { route: { path: '/task/gettask' }, method: 'GET', query: { nCaseid: C }, body: {}, etCaller: { userId: U, family: 'cloud-jwt', isPlatformAdmin: false } };
+    const ctx: any = { getType: () => 'http', switchToHttp: () => ({ getRequest: () => req }), getHandler: () => Routes.prototype.own };
+    return { req, result: lastValueFrom(new CaseAccessInterceptor(gate as any, ON).intercept(ctx, { handle: () => of('ok') } as any)) };
+  }
+
+  it('a pass that came from an assignment marks the request own-rows-only; a member pass does not', async () => {
+    const a = runReq({ kind: 'pass', assigned: true });
+    await a.result;
+    expect(caseAccessAssignedOnly(a.req)).toBe(true);
+    const m = runReq({ kind: 'pass' });
+    await m.result;
+    expect(caseAccessAssignedOnly(m.req)).toBe(false);
+  });
+
+  it('a request that never went through the gate is not marked', () => {
+    expect(caseAccessAssignedOnly({})).toBe(false);
+    expect(caseAccessAssignedOnly(null)).toBe(false);
   });
 });

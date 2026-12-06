@@ -55,7 +55,7 @@ const OPTS = { noAccess: true, assignment: 'session' as const };
 
 describe('CaseAccessGate session scope: other refs of the case (Task 31 fix round 1, I1)', () => {
   it('the assigned session alone still passes', async () => {
-    expect(await make().gate.check(user, [{ nCaseid: C1, nSesid: S1 }], OPTS)).toEqual({ kind: 'pass' });
+    expect(await make().gate.check(user, [{ nCaseid: C1, nSesid: S1 }], OPTS)).toEqual({ kind: 'pass', assigned: true });
   });
 
   it('marknav/all?nSesid=<assigned>&nBundledetailid=<a document of the case> is refused', async () => {
@@ -67,7 +67,7 @@ describe('CaseAccessGate session scope: other refs of the case (Task 31 fix roun
   });
 
   it('a fact the caller owns next to the assigned session passes (B1 own work); a fact of someone else is refused', async () => {
-    expect(await make().gate.check(user, [{ nSesid: S1, nFSid: F_OWN }], OPTS)).toEqual({ kind: 'pass' });
+    expect(await make().gate.check(user, [{ nSesid: S1, nFSid: F_OWN }], OPTS)).toEqual({ kind: 'pass', assigned: true });
     expect(await make().gate.check(user, [{ nSesid: S1, nFSid: F_OTHER }], OPTS)).toEqual({ kind: 'no_access', nCaseid: C1 });
   });
 

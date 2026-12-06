@@ -32,6 +32,17 @@ export function isCaseAccessEnforced(): boolean {
   return process.env[CASE_ACCESS_ENFORCE_ENV] === 'true';
 }
 
+/** Task 31 fix round 1 (I2): the request key the interceptor sets when the gate passed a case only through an assignment. */
+export const CASE_ACCESS_ASSIGNED_ONLY = 'etCaseAccessAssignedOnly';
+
+/**
+ * Whether the caller reached this request's case only through a session assignment (no active team row): the route
+ * must then serve the caller's own rows only (B2 owner + assignment), never rows that were merely shared with them.
+ */
+export function caseAccessAssignedOnly(req: unknown): boolean {
+  return !!req && typeof req === 'object' && (req as Record<string, unknown>)[CASE_ACCESS_ASSIGNED_ONLY] === true;
+}
+
 /** The refusal a verdict stands for (403 ended or revoked, 503 unavailable), or null for a pass. Shared by the interceptor and the helpers. */
 export function caseAccessException(verdict: CaseAccessVerdict): HttpException | null {
   // Task 31: a person with no team row gets the same body as an inactive one (the FE already reads that code).
@@ -161,6 +172,7 @@ export class CaseAccessInterceptor implements NestInterceptor {
         }
         const refusal = caseAccessException(verdict);
         if (refusal) throw refusal;
+        if (verdict.kind === 'pass' && verdict.assigned === true) req[CASE_ACCESS_ASSIGNED_ONLY] = true;
         return next.handle();
       }),
     );

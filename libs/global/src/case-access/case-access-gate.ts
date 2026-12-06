@@ -8,6 +8,7 @@ import {
   CASE_ACCESS_SESSION_ASSIGNED_SQL,
   CaseAccessSessionScope,
   CASE_ACCESS_STATE_BATCH_SQL,
+  CASE_ACCESS_TASK_OWNED_SQL,
   CASE_OF_REFS_SQL,
   scanCaseRefs,
   CaseRef,
@@ -16,7 +17,8 @@ import { ModuleRef } from '@nestjs/core';
 import { DbService } from '../db/pg/db.service';
 
 export type CaseAccessVerdict =
-  | { kind: 'pass' }
+  /** `assigned`: a case of the request passed only through an assignment (Task 31 fix round 1, I2: own rows only). */
+  | { kind: 'pass'; assigned?: true }
   | { kind: 'ended'; nCaseid: string }
   /**
    * Task 30 R1: rows in the case, none active: refused whatever CASE_ACCESS_ENFORCE says. Inactive = removed: on the
@@ -163,6 +165,16 @@ function remember<T>(map: Map<string, Entry<T>>, key: string, value: T, now: num
   map.set(key, { value, atMs: now, ttlMs: ttl });
 }
 
+/** Task 31 fix round 1: the ref kinds an assignment may cover, per scope (fact / task refs also need the owner test). */
+const SESSION_SCOPE_KINDS: ReadonlySet<CaseRef['kind']> = new Set(['case', 'session', 'fact']);
+const CASE_SCOPE_KINDS: ReadonlySet<CaseRef['kind']> = new Set(['case', 'session', 'fact', 'task', 'bundleDetail', 'bundle', 'section', 'export', 'present', 'upload']);
+
+/** The refs whose case is one of `wanted`, with that case. */
+function outsideRefs(refs: readonly CaseRef[], caseOfRef: readonly (string | null | undefined)[], wanted: ReadonlySet<string>): { ref: CaseRef; nCaseid: string }[] {
+  return refs.map((ref, i) => ({ ref, nCaseid: caseOfRef[i] }))
+    .filter((x): x is { ref: CaseRef; nCaseid: string } => typeof x.nCaseid === 'string' && wanted.has(x.nCaseid));
+}
+
 export class CaseAccessGate {
   private readonly stateCache = new Map<string, Entry<CaseState>>();
   private readonly childCache = new Map<string, Entry<string>>();
@@ -212,13 +224,14 @@ export class CaseAccessGate {
       if (outside.length) {
         covered = options.assignment === 'session'
           ? await this.sessionAssignedCases(userId, refs, caseOfRef, outside, limit)
-          : await this.caseAssignedCases(userId, outside, limit);
+          : await this.caseAssignedCases(userId, refs, caseOfRef, outside, limit);
         if (covered === null) return { kind: 'unavailable' };
       }
     }
 
     // The refs in their original order: the first failed look-up, revoked case or (limit on) ended case decides.
     const checkedCases = new Set<string>();
+    let assigned = false;
     for (const nCaseid of caseOfRef) {
       if (nCaseid === undefined) return { kind: 'unavailable' };
       if (nCaseid === null || checkedCases.has(nCaseid)) continue;
@@ -228,13 +241,39 @@ export class CaseAccessGate {
       if (state === undefined) return { kind: 'unavailable' };
       if (!state.bMember && covered?.has(nCaseid)) {
         if (limit && covered.get(nCaseid)!.bEnded) return { kind: 'ended', nCaseid };
+        assigned = true;
         continue;
       }
       if (state.bRevoked) return { kind: 'revoked', nCaseid };
       if (!state.bMember && options.noAccess === true) return { kind: 'no_access', nCaseid };
       if (limit && state.bMember && state.bEnded) return { kind: 'ended', nCaseid };
     }
-    return { kind: 'pass' };
+    return assigned ? { kind: 'pass', assigned: true } : { kind: 'pass' };
+  }
+
+  /**
+   * Task 31 fix round 1 (I1 / I2): of the refs in `outside` cases, the cases the request may NOT reach through an
+   * assignment: any ref of a kind outside `allowed`, or a ref of an `owned` kind (fact, task) the person does not own
+   * (the B1 / B2 owner test; a row shared with them is not theirs). null when a look-up failed or answered oddly.
+   */
+  private async blockedCases(
+    userId: string, inOutside: readonly { ref: CaseRef; nCaseid: string }[], allowed: ReadonlySet<CaseRef['kind']>,
+  ): Promise<Set<string> | null> {
+    const blocked = new Set<string>();
+    for (const { ref, nCaseid } of inOutside) if (!allowed.has(ref.kind)) blocked.add(nCaseid);
+    for (const [kind, sql, key] of [['fact', CASE_ACCESS_FACT_OWNED_SQL, 'nFSid'], ['task', CASE_ACCESS_TASK_OWNED_SQL, 'nTaskid']] as const) {
+      const items = inOutside.filter(({ ref, nCaseid }) => ref.kind === kind && !blocked.has(nCaseid));
+      if (!items.length) continue;
+      const ids = items.map(({ ref }) => ref.id);
+      const rows = await this.deps.query(sql, [userId, ids]);
+      if (!Array.isArray(rows) || rows.length !== ids.length) return null;
+      for (let i = 0; i < ids.length; i++) {
+        const row = rows[i];
+        if (row === null || typeof row !== 'object' || !sameId(row[key], ids[i]) || typeof row.bOwned !== 'boolean') return null;
+        if (!row.bOwned) blocked.add(items[i].nCaseid);
+      }
+    }
+    return blocked;
   }
 
   /**
@@ -247,27 +286,13 @@ export class CaseAccessGate {
   ): Promise<Map<string, { bEnded: boolean }> | null> {
     const out = new Map<string, { bEnded: boolean }>();
     const wanted = new Set(outside);
-    const inOutside = refs.map((ref, i) => ({ ref, nCaseid: caseOfRef[i] }))
-      .filter(({ nCaseid }) => typeof nCaseid === 'string' && wanted.has(nCaseid));
+    const inOutside = outsideRefs(refs, caseOfRef, wanted);
     // Task 31 fix round 1 (I1): the assigned session covers its case for the session only. A case where the request
     // also names a document, bundle, section, task, export, upload or presentation is not covered (no_access); a fact
     // is allowed only when the person owns it (B1 own work).
-    const blocked = new Set<string>();
-    for (const { ref, nCaseid } of inOutside) {
-      if (ref.kind !== 'case' && ref.kind !== 'session' && ref.kind !== 'fact') blocked.add(nCaseid as string);
-    }
-    const facts = inOutside.filter(({ ref, nCaseid }) => ref.kind === 'fact' && !blocked.has(nCaseid as string));
-    if (facts.length) {
-      const ids = facts.map(({ ref }) => ref.id);
-      const rows = await this.deps.query(CASE_ACCESS_FACT_OWNED_SQL, [userId, ids]);
-      if (!Array.isArray(rows) || rows.length !== ids.length) return null;
-      for (let i = 0; i < ids.length; i++) {
-        const row = rows[i];
-        if (row === null || typeof row !== 'object' || !sameId(row.nFSid, ids[i]) || typeof row.bOwned !== 'boolean') return null;
-        if (!row.bOwned) blocked.add(facts[i].nCaseid as string);
-      }
-    }
-    const sessions = inOutside.filter(({ ref, nCaseid }) => ref.kind === 'session' && !blocked.has(nCaseid as string));
+    const blocked = await this.blockedCases(userId, inOutside, SESSION_SCOPE_KINDS);
+    if (blocked === null) return null;
+    const sessions = inOutside.filter(({ ref, nCaseid }) => ref.kind === 'session' && !blocked.has(nCaseid));
     if (!sessions.length) return out;
     const ids = sessions.map(({ ref }) => ref.id);
     const rows = await this.deps.query(limit ? CASE_ACCESS_SESSION_ASSIGNED_SQL : CASE_ACCESS_SESSION_ASSIGNED_MEMBERSHIP_SQL, [userId, ids]);
@@ -288,7 +313,15 @@ export class CaseAccessGate {
   }
 
   /** Task 31, scope 'case': of `outside`, the cases with a session (not deleted) the person is assigned to. null on failure. */
-  private async caseAssignedCases(userId: string, outside: readonly string[], limit: boolean): Promise<Map<string, { bEnded: boolean }> | null> {
+  private async caseAssignedCases(
+    userId: string, refs: readonly CaseRef[], caseOfRef: readonly (string | null | undefined)[], outside: readonly string[], limit: boolean,
+  ): Promise<Map<string, { bEnded: boolean }> | null> {
+    // Task 31 fix round 1 (I2, Q1 / Q3): owner + assignment only. A FACT or task of the case named in the request must
+    // be the person's own; one that reaches them only because it was shared with them leaves the case uncovered.
+    const blocked = await this.blockedCases(userId, outsideRefs(refs, caseOfRef, new Set(outside)), CASE_SCOPE_KINDS);
+    if (blocked === null) return null;
+    outside = outside.filter((nCaseid) => !blocked.has(nCaseid));
+    if (!outside.length) return new Map();
     const rows = await this.deps.query(limit ? CASE_ACCESS_CASE_ASSIGNED_SQL : CASE_ACCESS_CASE_ASSIGNED_MEMBERSHIP_SQL, [userId, [...outside]]);
     if (!Array.isArray(rows) || rows.length !== outside.length) return null;
     const out = new Map<string, { bEnded: boolean }>();

@@ -99,8 +99,8 @@ describe('CaseAccessGate no_access (Task 31)', () => {
     it('passes a person assigned to the session the request names (no row, and inactive)', async () => {
       for (const s of [NO_ROW, INACTIVE]) {
         const m = make({ [C1]: s });
-        expect(await m.gate.check(user, [{ nCaseid: C1, nSesid: S1 }], { noAccess: true, assignment: 'session' })).toEqual({ kind: 'pass' });
-        expect(await m.gate.check(user, [{ nSesid: S1 }], { noAccess: true, assignment: 'session', limit: false })).toEqual({ kind: 'pass' });
+        expect(await m.gate.check(user, [{ nCaseid: C1, nSesid: S1 }], { noAccess: true, assignment: 'session' })).toEqual({ kind: 'pass', assigned: true });
+        expect(await m.gate.check(user, [{ nSesid: S1 }], { noAccess: true, assignment: 'session', limit: false })).toEqual({ kind: 'pass', assigned: true });
       }
     });
 
@@ -122,7 +122,7 @@ describe('CaseAccessGate no_access (Task 31)', () => {
     it('with the limit on, an ended assignment is ended; with it off it passes', async () => {
       const m = make({ [C2]: NO_ROW });
       expect(await m.gate.check(user, [{ nSesid: S3 }], { noAccess: true, assignment: 'session' })).toEqual({ kind: 'ended', nCaseid: C2 });
-      expect(await m.gate.check(user, [{ nSesid: S3 }], { noAccess: true, assignment: 'session', limit: false })).toEqual({ kind: 'pass' });
+      expect(await m.gate.check(user, [{ nSesid: S3 }], { noAccess: true, assignment: 'session', limit: false })).toEqual({ kind: 'pass', assigned: true });
       expect(m.calls).toContain(CASE_ACCESS_SESSION_ASSIGNED_MEMBERSHIP_SQL);
     });
 
@@ -141,14 +141,14 @@ describe('CaseAccessGate no_access (Task 31)', () => {
   describe("scope 'case'", () => {
     it('passes a person assigned to a session of the case; refuses one who is not', async () => {
       const m = make({ [C1]: NO_ROW, [C2]: INACTIVE }, { [C1]: { bAssigned: true, bEnded: false } });
-      expect(await m.gate.check(user, [{ nCaseid: C1 }], { noAccess: true, assignment: 'case' })).toEqual({ kind: 'pass' });
+      expect(await m.gate.check(user, [{ nCaseid: C1 }], { noAccess: true, assignment: 'case' })).toEqual({ kind: 'pass', assigned: true });
       expect(await m.gate.check(user, [{ nCaseid: C2 }], { noAccess: true, assignment: 'case' })).toEqual({ kind: 'revoked', nCaseid: C2 });
     });
 
     it('an ended assignment is ended with the limit on, a pass with it off', async () => {
       const m = make({ [C1]: NO_ROW }, { [C1]: { bAssigned: true, bEnded: true } });
       expect(await m.gate.check(user, [{ nCaseid: C1 }], { noAccess: true, assignment: 'case' })).toEqual({ kind: 'ended', nCaseid: C1 });
-      expect(await m.gate.check(user, [{ nCaseid: C1 }], { noAccess: true, assignment: 'case', limit: false })).toEqual({ kind: 'pass' });
+      expect(await m.gate.check(user, [{ nCaseid: C1 }], { noAccess: true, assignment: 'case', limit: false })).toEqual({ kind: 'pass', assigned: true });
     });
 
     it('a failed look-up is unavailable', async () => {
