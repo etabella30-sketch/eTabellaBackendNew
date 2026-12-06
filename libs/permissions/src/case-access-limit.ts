@@ -130,6 +130,15 @@ export const CASE_ACCESS_STATE_BATCH_SQL =
   'FROM unnest($2::uuid[]) WITH ORDINALITY AS ids(id, ord) ORDER BY ids.ord';
 
 /**
+ * Task 30 fix round 1 (I1): CASE_ACCESS_STATE_BATCH_SQL for the switch OFF, membership only. The same columns and the
+ * same membership and revoked tests, with `bEnded` the constant false, so public.et_case_access_ended is never called
+ * while the limit waits for the switch. The switch is a limit switch, not a kill switch for membership: an inactive
+ * row is refused either way (owner: "membership revocation applies regardless"). Pinned to the text above.
+ */
+export const CASE_ACCESS_MEMBERSHIP_BATCH_SQL = CASE_ACCESS_STATE_BATCH_SQL.replace(
+  'public.et_case_access_ended($1::uuid, ids.id) AS "bEnded"', 'false AS "bEnded"');
+
+/**
  * Task 30 fix round 1 (C1, controller ruling 2026-12-06): the explicit allow-list of routes where a session assignment
  * alone is a legitimate way in, so a person whose team rows in the case are all inactive gets there exactly what a
  * person with no row gets (the route's own rule decides): the live session read through the session gate

@@ -4,6 +4,7 @@ import {
   CASE_ACCESS_CHECK_UNAVAILABLE_CODE,
   CASE_ACCESS_ENDED_CODE,
   CASE_ACCESS_ENDED_MESSAGE,
+  CASE_ACCESS_MEMBERSHIP_BATCH_SQL,
   CASE_ACCESS_STATE_BATCH_SQL,
   CASE_ACCESS_REVOKED_CODE,
   CASE_ACCESS_REVOKED_MESSAGE,
@@ -203,5 +204,14 @@ describe('CaseAccessAssignmentRoute (Task 30 fix round 1, C1)', () => {
     expect(caseAccessAssignmentRouteOf(Routes.prototype.plain)).toBeNull();
     expect(caseAccessAssignmentRouteOf(undefined)).toBeNull();
     expect(() => CaseAccessAssignmentRoute('  ')).toThrow();
+  });
+});
+
+describe('CASE_ACCESS_MEMBERSHIP_BATCH_SQL (Task 30 fix round 1, I1: the switch off reads membership only)', () => {
+  it('is the full text with the limit test replaced by the constant false: same columns, same membership and revoked tests', () => {
+    expect(CASE_ACCESS_MEMBERSHIP_BATCH_SQL).not.toContain('et_case_access_ended');
+    expect(CASE_ACCESS_MEMBERSHIP_BATCH_SQL).toBe(
+      CASE_ACCESS_STATE_BATCH_SQL.replace('public.et_case_access_ended($1::uuid, ids.id) AS "bEnded"', 'false AS "bEnded"'));
+    expect(CASE_ACCESS_MEMBERSHIP_BATCH_SQL).not.toBe(CASE_ACCESS_STATE_BATCH_SQL);
   });
 });

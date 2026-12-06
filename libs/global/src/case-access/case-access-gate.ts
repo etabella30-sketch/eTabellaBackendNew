@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import {
+  CASE_ACCESS_MEMBERSHIP_BATCH_SQL,
   CASE_ACCESS_STATE_BATCH_SQL,
   CASE_OF_REFS_SQL,
   scanCaseRefs,
@@ -36,6 +37,9 @@ export const CASE_ACCESS_CHILD_CACHE_MS = 600_000;
 export const CASE_ACCESS_CACHE_MAX = 10_000;
 /** Distinct case references one request may carry; more is refused as unavailable, with no query. */
 export const CASE_ACCESS_MAX_REFS = 200;
+
+/** State-cache key prefixes: an answer read with the limit on ('L') or with membership only ('M', switch off). */
+const STATE_MODES = ['L|', 'M|'] as const;
 
 /** One cached answer: stored at atMs, trusted for its own ttlMs. */
 interface Entry<T> { value: T; atMs: number; ttlMs: number }
@@ -165,7 +169,7 @@ export class CaseAccessGate {
       if (nCaseid === undefined) break;
       if (nCaseid !== null) reachable.add(nCaseid);
     }
-    const states = await this.statesOf(userId, [...reachable]);
+    const states = await this.statesOf(userId, [...reachable], limit);
 
     // The refs in their original order: the first failed look-up, revoked case or (limit on) ended case decides.
     const checkedCases = new Set<string>();
@@ -187,9 +191,10 @@ export class CaseAccessGate {
     return { state: this.stateCache.size, child: this.childCache.size };
   }
 
-  /** Forget the cached answer for one person and case. */
+  /** Forget the cached answers (both modes) for one person and case. */
   forget(nUserid: string, nCaseid: string): void {
-    this.stateCache.delete(`${String(nUserid).toLowerCase()}:${String(nCaseid).toLowerCase()}`);
+    const key = `${String(nUserid).toLowerCase()}:${String(nCaseid).toLowerCase()}`;
+    for (const mode of STATE_MODES) this.stateCache.delete(`${mode}${key}`);
   }
 
   /** Forget every cached answer for one case, for every person (Task 30: a role's status changed for all its holders). */
@@ -239,24 +244,28 @@ export class CaseAccessGate {
    * revoked one for CASE_ACCESS_ENDED_TTL_MS (reactivated, the person is served again within 5 s): a not-a-member
    * answer is asked again next time, so case ids anyone can make up never push real answers out of the cache.
    */
-  private async statesOf(userId: string, cases: readonly string[]): Promise<Map<string, CaseState>> {
+  private async statesOf(userId: string, cases: readonly string[], limit: boolean): Promise<Map<string, CaseState>> {
     const out = new Map<string, CaseState>();
     const now = this.deps.now();
     const missing: string[] = [];
+    // Task 30 fix round 1 (I1): with the limit off only membership is read (no et_case_access_ended), and its answers
+    // are kept apart from the limit-on ones, so one mode's answer is never served to the other.
+    const mode = limit ? STATE_MODES[0] : STATE_MODES[1];
+    const sql = limit ? CASE_ACCESS_STATE_BATCH_SQL : CASE_ACCESS_MEMBERSHIP_BATCH_SQL;
     for (const nCaseid of cases) {
-      const hit = freshEntry(this.stateCache, `${userId}:${nCaseid}`, now);
+      const hit = freshEntry(this.stateCache, `${mode}${userId}:${nCaseid}`, now);
       if (hit) out.set(nCaseid, hit.value);
       else missing.push(nCaseid);
     }
     if (missing.length === 0) return out;
-    const found = readStateRows(await this.deps.query(CASE_ACCESS_STATE_BATCH_SQL, [userId, missing]), missing);
+    const found = readStateRows(await this.deps.query(sql, [userId, missing]), missing);
     if (found === null) return out;
     missing.forEach((nCaseid, i) => {
       const state = found[i];
       out.set(nCaseid, state);
       if (!state.bMember && !state.bRevoked) return;
       const short = state.bRevoked || state.bEnded;
-      remember(this.stateCache, `${userId}:${nCaseid}`, state, now, short ? CASE_ACCESS_ENDED_TTL_MS : CASE_ACCESS_STATE_CACHE_MS);
+      remember(this.stateCache, `${mode}${userId}:${nCaseid}`, state, now, short ? CASE_ACCESS_ENDED_TTL_MS : CASE_ACCESS_STATE_CACHE_MS);
     });
     return out;
   }

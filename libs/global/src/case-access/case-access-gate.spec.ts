@@ -1,4 +1,4 @@
-import { CASE_ACCESS_STATE_BATCH_SQL, CASE_OF_REFS_SQL } from '@app/permissions';
+import { CASE_ACCESS_MEMBERSHIP_BATCH_SQL, CASE_ACCESS_STATE_BATCH_SQL, CASE_OF_REFS_SQL } from '@app/permissions';
 import { CaseAccessGate, CASE_ACCESS_CACHE_MAX, CASE_ACCESS_ENDED_TTL_MS, CASE_ACCESS_STATE_CACHE_MS } from './case-access-gate';
 
 const U = '10000000-0000-4000-8000-000000000001';
@@ -16,12 +16,13 @@ function make(state: Record<string, { bMember: boolean; bEnded: boolean; bRevoke
     // row: nCaseid null, the LEFT JOIN LATERAL). A null entry for any element = the whole query failed.
     query: async (sql, params) => {
       calls.push({ sql, params });
-      if (sql === CASE_ACCESS_STATE_BATCH_SQL) {
+      if (sql === CASE_ACCESS_STATE_BATCH_SQL || sql === CASE_ACCESS_MEMBERSHIP_BATCH_SQL) {
         const rows: Record<string, unknown>[] = [];
         for (const id of params[1] as string[]) {
           const s = id in state ? state[id] : { bMember: true, bEnded: false };
           if (s === null) return null;
-          rows.push({ nCaseid: id, bRevoked: false, ...s });
+          // The membership-only text (Task 30 fix round 1, I1) never reads the limit: bEnded is the constant false.
+          rows.push({ nCaseid: id, bRevoked: false, ...s, ...(sql === CASE_ACCESS_MEMBERSHIP_BATCH_SQL ? { bEnded: false } : {}) });
         }
         return rows;
       }
@@ -40,7 +41,7 @@ function make(state: Record<string, { bMember: boolean; bEnded: boolean; bRevoke
   return { gate, calls, advance: (ms: number) => { t += ms; }, state, children };
 }
 const user = { userId: U, isAdmin: false };
-const stateCalls = (calls: { sql: string }[]) => calls.filter(c => c.sql === CASE_ACCESS_STATE_BATCH_SQL).length;
+const stateCalls = (calls: { sql: string }[]) => calls.filter(c => c.sql === CASE_ACCESS_STATE_BATCH_SQL || c.sql === CASE_ACCESS_MEMBERSHIP_BATCH_SQL).length;
 
 describe('CaseAccessGate', () => {
   it('passes admin, no user and no refs without a query', async () => {
@@ -499,5 +500,48 @@ describe('CaseAccessGate.forgetCase (Task 30 R1: a role status change touches ev
     const before = stateCalls(m.calls);
     await m.gate.check(user, [{ nCaseid: C2 }]);
     expect(stateCalls(m.calls)).toBe(before);
+  });
+});
+
+describe('CaseAccessGate with the switch off reads membership only (Task 30 fix round 1, I1)', () => {
+  it('limit off: the membership-only text is asked, never the text that calls et_case_access_ended', async () => {
+    const m = make({ [C1]: { bMember: true, bEnded: true } });
+    expect(await m.gate.check(user, [{ nCaseid: C1 }], { limit: false })).toEqual({ kind: 'pass' });
+    expect(m.calls.map(c => c.sql)).toEqual([CASE_ACCESS_MEMBERSHIP_BATCH_SQL]);
+  });
+
+  it('limit on: the full text (membership and the limit) is asked, as before', async () => {
+    const m = make({ [C1]: { bMember: true, bEnded: true } });
+    expect(await m.gate.check(user, [{ nCaseid: C1 }])).toEqual({ kind: 'ended', nCaseid: C1 });
+    expect(m.calls.map(c => c.sql)).toEqual([CASE_ACCESS_STATE_BATCH_SQL]);
+  });
+
+  it('limit off still refuses a revoked person, and a failed look-up is unavailable (fail closed), nothing cached', async () => {
+    const r = make({ [C1]: { bMember: false, bEnded: false, bRevoked: true } });
+    expect(await r.gate.check(user, [{ nCaseid: C1 }], { limit: false })).toEqual({ kind: 'revoked', nCaseid: C1 });
+    const f = make({ [C1]: null });
+    expect(await f.gate.check(user, [{ nCaseid: C1 }], { limit: false })).toEqual({ kind: 'unavailable' });
+    expect(await f.gate.check(user, [{ nCaseid: C1 }], { limit: false })).toEqual({ kind: 'unavailable' });
+    expect(stateCalls(f.calls)).toBe(2);
+  });
+
+  it('an answer cached with the limit off is never served to a check with the limit on (and the other way round)', async () => {
+    const m = make({ [C1]: { bMember: true, bEnded: true } });
+    expect(await m.gate.check(user, [{ nCaseid: C1 }], { limit: false })).toEqual({ kind: 'pass' });
+    expect(await m.gate.check(user, [{ nCaseid: C1 }])).toEqual({ kind: 'ended', nCaseid: C1 });
+    expect(m.calls.map(c => c.sql)).toEqual([CASE_ACCESS_MEMBERSHIP_BATCH_SQL, CASE_ACCESS_STATE_BATCH_SQL]);
+  });
+
+  it('forget and forgetCase drop the answers of both modes', async () => {
+    const m = make();
+    await m.gate.check(user, [{ nCaseid: C1 }], { limit: false });
+    await m.gate.check(user, [{ nCaseid: C1 }]);
+    expect(m.gate.size.state).toBe(2);
+    m.gate.forget(U, C1);
+    expect(m.gate.size.state).toBe(0);
+    await m.gate.check(user, [{ nCaseid: C1 }], { limit: false });
+    await m.gate.check(user, [{ nCaseid: C1 }]);
+    m.gate.forgetCase(C1);
+    expect(m.gate.size.state).toBe(0);
   });
 });
