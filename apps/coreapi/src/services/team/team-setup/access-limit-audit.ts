@@ -31,7 +31,7 @@ export const ACCESS_LIMIT_AUDITED = '__accessLimitAudited';
  * without an end = no limit, else the latest end). Not an ended test: it compares nothing with the clock.
  */
 export const ACCESS_LIMIT_OLD_SQL =
-  'SELECT CASE WHEN count(t."dAccessEnd") < count(*) THEN NULL ELSE max(t."dAccessEnd") END AS "dOld", count(*)::int AS "nRows" ' +
+  'SELECT CASE WHEN bool_or(t."dAccessEnd" IS NULL) THEN NULL ELSE max(t."dAccessEnd") END AS "dOld", count(*)::int AS "nRows" ' +
   'FROM "TeamRelation" t WHERE t."nCaseid" = $1::uuid AND t."nUserid" = $2::uuid';
 
 /** The SP's refusal sentences (2026-12-05, 2026-12-06c/d) and the reason code each is logged with. */
