@@ -2,6 +2,9 @@ import { Body, Controller, Get, Post, Query, Req } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { colorChangeHighlightReq, deleteHighlightReq, getPresentDetailReq, getRunningScreenShareReq, getShareLinkListByPresenterReq, getShareLinkListReq, joinRequestReq, managePresentStatusReq, managePresentUserReq, manageUserReq, onlineUserReq, persentHighlightsReq, persentManageDocReq, presentDocPositionReq, presentToolReq, presetnTabsReq, remarksInsertReq, SaveHighlightReq, shareLinkReq, unsaveHighlightsReq } from '../../interfaces/setup/present.interface';
 import { PresentService } from '../../services/present/present.service';
+import { DbService } from '@app/global/db/pg/db.service';
+import { RemarkListReq } from '../../interfaces/setup/setup.interface';
+import { assertTeamMemberForCodeTable } from '../../services/code-table-access';
 
 @ApiBearerAuth('JWT')
 @ApiTags('present')
@@ -9,7 +12,7 @@ import { PresentService } from '../../services/present/present.service';
 export class PresentController {
   private readonly allowedDomains = ['etabella.com', 'etabella.legal', 'localhost:4200'];
   private readonly defaultDomain = 'etabella.com';
-  constructor(private readonly presentService: PresentService) {
+  constructor(private readonly presentService: PresentService, private readonly db: DbService) {
   }
 
   @Get('individual/detail')
@@ -133,7 +136,9 @@ export class PresentController {
 
 
   @Get('remark/list')
-  async getRemarkList(@Query() query: any): Promise<any> {
+  async getRemarkList(@Query() query: RemarkListReq, @Req() req: Request): Promise<any> {
+    // Task 31 fix round 2 (fix1-M6): team only (a code table; the legacy presenter names no case).
+    await assertTeamMemberForCodeTable(this.db, req);
     return await this.presentService.getRemarkList(query);
   }
 

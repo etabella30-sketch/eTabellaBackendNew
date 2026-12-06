@@ -17,8 +17,9 @@ import { SfuModule } from 'apps/sfu/src/sfu.module';
  * case-keyed route there refuses a person with no active team row in the case (verdict no_access, the revoked body),
  * switch ON and OFF. Ruling Q1 (binding): presentation viewers and sfu media joins with no team row lose access; none
  * of these routes is exempt and none takes a session assignment. This file pins that:
- *   - the 56 gated routes (direct / resolved in case-access-coverage.json), per app;
- *   - the 2 presentation routes the interceptor cannot see (uncovered: no typed case key), a known gap;
+ *   - the 58 gated routes (direct / resolved in case-access-coverage.json), per app;
+ *   - no uncovered route (Task 31 fix round 2, fix1-M6: present/remark/list and present/setup/getType are typed with an
+ *     optional nCaseid and their handlers require a person on some team, code-table-access.ts; was a known gap of 2);
  *   - no gated handler carries @CaseAccessSessionRoute or @CaseAccessAssignmentRoute;
  *   - each app module provides the interceptor;
  *   - on each real handler, the interceptor refuses no_access (handler not run) and serves pass, switch ON and OFF.
@@ -29,9 +30,9 @@ const GATED: Record<string, string[]> = {
   presentation: [
     'DELETE /present/setup/clearSchedule', 'DELETE /present/setup/scheduleDelete',
     'GET /present/detail', 'GET /present/doc/position', 'GET /present/highlight/list', 'GET /present/individual/detail',
-    'GET /present/nav/tabs', 'GET /present/online/users', 'GET /present/running/screenshare',
+    'GET /present/nav/tabs', 'GET /present/online/users', 'GET /present/remark/list', 'GET /present/running/screenshare',
     'GET /present/setup/caseDetails', 'GET /present/setup/contactList', 'GET /present/setup/detail', 'GET /present/setup/files',
-    'GET /present/setup/getsetup', 'GET /present/setup/getsubType', 'GET /present/setup/homedetail', 'GET /present/setup/list',
+    'GET /present/setup/getType', 'GET /present/setup/getsetup', 'GET /present/setup/getsubType', 'GET /present/setup/homedetail', 'GET /present/setup/list',
     'GET /present/setup/ongoinglist', 'GET /present/setup/recentFiles', 'GET /present/setup/recentFilesIds',
     'GET /present/setup/scheduleList', 'GET /present/setup/teams/users',
     'GET /present/share/links/list', 'GET /present/share/links/sharedbypresenter', 'GET /present/tool/detail', 'GET /present/tool/users',
@@ -50,7 +51,7 @@ const GATED: Record<string, string[]> = {
 };
 /** Case-keyed in practice but not seen by the interceptor (untyped query): served to anyone signed in. Owner decision. */
 const UNCOVERED: Record<string, string[]> = {
-  presentation: ['GET /present/remark/list', 'GET /present/setup/getType'],
+  presentation: [],
   pagination: [], hyperlink: [], sfu: [],
 };
 

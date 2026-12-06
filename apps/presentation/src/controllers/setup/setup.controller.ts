@@ -1,4 +1,6 @@
-import { Body, Controller, Delete, Get, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Post, Query, Req } from '@nestjs/common';
+import { Request } from 'express';
+import { assertTeamMemberForCodeTable } from '../../services/code-table-access';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { SetupService } from '../../services/setup/setup.service';
 import { DbService } from '@app/global/db/pg/db.service';
@@ -28,7 +30,9 @@ export class SetupController {
 
 
     @Get('getType')
-    async getType(@Query() query: TypesReq): Promise<TypeRes[]> {
+    async getType(@Query() query: TypesReq, @Req() req: Request): Promise<TypeRes[]> {
+        // Task 31 fix round 2 (fix1-M6): team only (a code table; the legacy presenter names no case).
+        await assertTeamMemberForCodeTable(this.db, req);
         return await this.setupservice.getType(query);
     }
 
