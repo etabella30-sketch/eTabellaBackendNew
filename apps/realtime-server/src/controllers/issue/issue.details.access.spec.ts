@@ -92,7 +92,7 @@ const CLAUSE = {
   caseNotNull: 'COALESCE(d."nCaseid", r."nCaseid") IS NOT NULL',
   // Task 30 R1: the team path needs an ACTIVE row (an inactive row is no membership). Every row in `team` above is active.
   teamPath: `EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = COALESCE(d."nCaseid", r."nCaseid") AND t."nUserid" = d."nUserid" AND t."cStatus" = 'A')`,
-  sessionPath: 'EXISTS (SELECT 1 FROM "RSessionDetail" sd WHERE sd."nSesid" = r."nSesid" AND sd."nUserid" = d."nUserid" AND r."dDelDt" IS NULL)',
+  sessionPath: 'EXISTS (SELECT 1 FROM "RSessionDetail" sd WHERE sd."nSesid" = r."nSesid" AND sd."nUserid" = d."nUserid" AND sd."dDelDt" IS NULL AND r."dDelDt" IS NULL)',
   notEnded: 'NOT public.et_case_access_ended(d."nUserid", COALESCE(d."nCaseid", r."nCaseid"))',
 };
 const SQL_HAS = Object.fromEntries(Object.entries(CLAUSE).map(([k, v]) => [k, ISSUE_DETAIL_SCOPE_SQL.includes(v)])) as Record<keyof typeof CLAUSE, boolean>;

@@ -152,7 +152,8 @@ describe('coreapi HTTP surface: HEAD must not reach a GET handler past JwtMiddle
         const installed = src.indexOf('installHttpSurfaceGuards(app)');
         expect(created).toBeGreaterThan(-1);
         expect(installed).toBeGreaterThan(created);
-        for (const later of ['app.connectMicroservice(', 'app.use(', 'app.enableCors(', 'app.useGlobalPipes(', 'app.listen(']) {
+        // Task 30 fix round 1 (I2): the Kafka consumer is connected through startKafkaConsumer(app, ...).
+        for (const later of ['startKafkaConsumer(app,', 'app.use(', 'app.enableCors(', 'app.useGlobalPipes(', 'app.listen(']) {
             expect(src.indexOf(later)).toBeGreaterThan(installed);
         }
     });
