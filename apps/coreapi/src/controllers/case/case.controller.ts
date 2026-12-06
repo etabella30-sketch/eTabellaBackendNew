@@ -1,4 +1,5 @@
-import { Body, Controller, Get, Post, Query, UseInterceptors, UsePipes, ValidationPipe } from '@nestjs/common';
+import { Body, Controller, Get, Post, Query, Req, UseInterceptors, UsePipes, ValidationPipe } from '@nestjs/common';
+import { caseAccessAssignedOnly } from '@app/global/case-access';
 import { CaseService } from '../../services/case/case.service';
 import { CaseCreationResonce, CaseDeleteReq, CaseDeleteRes, CaseDetailReq, CaseDetailResponce, CaseModal, NotificationDelete, NotificationReq } from '../../interfaces/case.interface';
 import { ApiBearerAuth, ApiBody, ApiTags } from '@nestjs/swagger';
@@ -31,8 +32,13 @@ export class CaseController {
 
     @Get('caseinfo')
     @UsePipes(new ValidationPipe({ transform: true }))
-    async getCaseinfo(@Query() query: CaseDetailReq): Promise<CaseDetailResponce> {
-        return await this.caseService.getCaseDetail(query);
+    @CaseAccessSessionRoute('case', 'RT page header: a person with no active team row who is assigned to a session of the case gets nCaseid / cCasename / cCaseno only (Task 31 fix round 1, I4)')
+    async getCaseinfo(@Query() query: CaseDetailReq, @Req() req?: unknown): Promise<CaseDetailResponce> {
+        const row: any = await this.caseService.getCaseDetail(query);
+        // Task 31 fix round 1 (I4): an assignee without a team row gets the RT page header fields, nothing else.
+        if (!caseAccessAssignedOnly(req) || !row || row.msg === -1) return row;
+        const out: any = { nCaseid: row.nCaseid, cCasename: row.cCasename, cCaseno: row.cCaseno };
+        return ('msg' in row ? { msg: row.msg, ...out } : out) as CaseDetailResponce;
     }
 
     @Post('casedelete')

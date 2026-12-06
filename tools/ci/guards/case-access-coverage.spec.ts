@@ -542,7 +542,7 @@ const SESSION_SCOPE: Record<string, string[]> = {
 
 const CASE_SCOPE: Record<string, string[]> = {
   coreapi: [
-    'DELETE /comments/delete', 'GET /bundles/recentFile', 'GET /bundles/saved-search', 'GET /case/notifications', 'GET /case/syncnotifications',
+    'DELETE /comments/delete', 'GET /bundles/recentFile', 'GET /case/caseinfo', 'GET /bundles/saved-search', 'GET /case/notifications', 'GET /case/syncnotifications',
     'GET /comments/grid', 'GET /comments/users', 'GET /export/getexportdata',
     'GET /tag/taglist', 'GET /task/gettask', 'GET /task/gettaskdetail', 'GET /task/gettaskdetail/v2', 'GET /team-setup/highlight-prefs',
     'GET /team-setup/uimode', 'GET /ticket/tickets', 'GET /workspace/private-groups', 'GET /workspace/views',
@@ -556,7 +556,7 @@ const CASE_SCOPE: Record<string, string[]> = {
   ],
   'realtime-server': [
     'DELETE /marknav/history/delete', 'GET /comments/grid', 'GET /marknav/history/exist', 'GET /marknav/needs-review',
-    'GET /session/getlivesessionbycaseid', 'GET /team-setup/uimode', 'POST /comments/add', 'POST /fact/quickfactupdate',
+    'GET /session/getlivesessionbycaseid', 'GET /team-setup/uimode', 'POST /comments/add', 'POST /fact/quickfactupdate', 'POST /issue/qfact/claim/sequence', 'POST /issue/qfact/sequence',
     'POST /factsheet/delete', 'POST /factsheet/save', 'POST /factsheet/unshare', 'POST /marknav/history/insert', 'POST /marknav/place',
     'POST /team-setup/uimode',
   ],
