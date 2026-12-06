@@ -1,6 +1,6 @@
-import { Controller } from '@nestjs/common';
+import { Controller, Optional } from '@nestjs/common';
 import { MessagePattern, Payload } from '@nestjs/microservices';
-import { CASE_ACCESS_CHANGED_TOPIC, readCaseAccessChanged } from '@app/global/case-access';
+import { CASE_ACCESS_CHANGED_TOPIC, CaseAccessGateService, forgetCaseAccessChange, readCaseAccessChanged } from '@app/global/case-access';
 import { EventsGateway } from '../../events/events.gateway';
 
 /**
@@ -11,7 +11,7 @@ import { EventsGateway } from '../../events/events.gateway';
  */
 @Controller()
 export class AuthEventsController {
-  constructor(private readonly gateway: EventsGateway) { }
+  constructor(private readonly gateway: EventsGateway, @Optional() private readonly gate?: CaseAccessGateService) { }
 
   @MessagePattern('LOGIN-VERIFY')
   onSignIn(@Payload() message: any) {
@@ -31,6 +31,8 @@ export class AuthEventsController {
   async onCaseAccessChanged(@Payload() message: unknown): Promise<void> {
     const notice = readCaseAccessChanged(message);
     if (!notice) return;
+    // Task 30 fix round 1 (I2): this process's HTTP gate drops the answers the message names first.
+    forgetCaseAccessChange(this.gate, notice);
     void this.gateway.recheckAccess(notice.userIds);
   }
 }

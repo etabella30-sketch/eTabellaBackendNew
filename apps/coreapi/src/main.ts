@@ -6,7 +6,8 @@ import { HttpErrorFilter } from '@app/global/middleware/exception';
 import * as compression from 'compression';
 import * as cookieParser from 'cookie-parser';
 import * as dotenv from 'dotenv';
-import { createKafkaOptions } from '@app/global/utility/kafka/kafka.config';
+import { startKafkaConsumer } from '@app/global/utility/kafka/kafka-topics';
+import { CASE_ACCESS_CHANGED_TOPIC } from '@app/global/case-access';
 dotenv.config({ path: `.env.${process.env.NODE_ENV ? process.env.NODE_ENV : 'development'}` });
 import { ConfigService } from '@nestjs/config';
 import * as bodyParser from 'body-parser';
@@ -25,9 +26,9 @@ async function bootstrap() {
   // still ran.
   installHttpSurfaceGuards(app);
 
-  app.connectMicroservice(createKafkaOptions('coreapi-group'));
-
-  await app.startAllMicroservices();
+  // Task 30 fix round 1 (I2): coreapi now consumes CASE-ACCESS-CHANGED (its gate cache); a missing topic must not stop
+  // start-up (Task 24 fix round 1, I1), so it is ensured first, as realtime-server and socket-app do.
+  await startKafkaConsumer(app, 'coreapi-group', [CASE_ACCESS_CHANGED_TOPIC]);
 
   app.use(cookieParser());
 

@@ -41,3 +41,22 @@ describe('realtime sockets end on sign-in / sign-out elsewhere', () => {
     expect(gateway.endOtherDevices).toHaveBeenCalledWith(USER, 'b-2', event);
   });
 });
+
+describe('CASE-ACCESS-CHANGED also drops the HTTP gate cache (Task 30 fix round 1, I2)', () => {
+  const CASE = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+  it('forgets the named users in the case and still queues the socket re-check', async () => {
+    const gateway = { recheckAccess: jest.fn(async () => 0) };
+    const gate = { forget: jest.fn(), forgetCase: jest.fn(), forgetUser: jest.fn(), forgetAll: jest.fn() };
+    await new AuthEventsController(gateway as any, gate as any).onCaseAccessChanged({ value: { nCaseid: CASE, userIds: [USER] } });
+    expect(gate.forget).toHaveBeenCalledWith(USER, CASE);
+    expect(gateway.recheckAccess).toHaveBeenCalledWith([USER]);
+  });
+
+  it('a role change (no users) forgets the whole case; no gate is no failure', async () => {
+    const gateway = { recheckAccess: jest.fn(async () => 0) };
+    const gate = { forget: jest.fn(), forgetCase: jest.fn(), forgetUser: jest.fn(), forgetAll: jest.fn() };
+    await new AuthEventsController(gateway as any, gate as any).onCaseAccessChanged({ nCaseid: CASE, userIds: [] });
+    expect(gate.forgetCase).toHaveBeenCalledWith(CASE);
+    await expect(new AuthEventsController(gateway as any).onCaseAccessChanged({ nCaseid: CASE, userIds: [] })).resolves.toBeUndefined();
+  });
+});

@@ -1,6 +1,6 @@
 import { Module } from '@nestjs/common';
 import { APP_INTERCEPTOR } from '@nestjs/core';
-import { CaseAccessInterceptor, CaseAccessModule } from '@app/global/case-access';
+import { CaseAccessCacheEventsController, CaseAccessInterceptor, CaseAccessModule } from '@app/global/case-access';
 import { CaseSaveTransactionInterceptor } from '@app/global/interceptor/case-save-transaction.interceptor';
 import { ScheduleModule } from '@nestjs/schedule';
 import { CloudPlatformModule, LegacyEnvelope } from '@app/platform-cloud';
@@ -49,7 +49,8 @@ import { DraftRecoveryModule } from './modules/draft-recovery/draft-recovery.mod
     UserDashboardModule, AdminDashboardModule, GlobalModule, CaseModule, TeamSetupModule, BundleCreationModule, PermissionModule, TicketModule, UploadModule,
     IndividualModule, CommonModule, ContactModule, NavigationModule, WorkspaceModule, CaseactivityModule, HelpcenterModule, MarknevModule, CommentsModule,
     MaintenanceModule, RtDemoModule, NotificationsModule, DraftRecoveryModule],
-  controllers: [CoreapiController],
+  // Task 30 fix round 1 (I2): CASE-ACCESS-CHANGED drops this process's cached case-access answers at once.
+  controllers: [CoreapiController, CaseAccessCacheEventsController],
   providers: [CoreapiService, { provide: APP_INTERCEPTOR, useClass: CaseAccessInterceptor }, { provide: APP_INTERCEPTOR, useClass: CaseSaveTransactionInterceptor }],
 })
 export class CoreapiModule { }

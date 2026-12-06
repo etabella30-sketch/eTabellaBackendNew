@@ -23,10 +23,20 @@ export interface CaseAccessGateDeps {
   /** Rows on success, null when the query failed. */
   query(sql: string, params: readonly unknown[]): Promise<readonly Record<string, unknown>[] | null>;
   now(): number;
+  /** How long a pass is trusted (default CASE_ACCESS_STATE_CACHE_MS). The Nest service uses CASE_ACCESS_SERVICE_PASS_TTL_MS. */
+  passTtlMs?: number;
 }
 
-/** How long one person+case answer is trusted. */
+/** How long one person+case answer is trusted (the default of a bare CaseAccessGate). */
 export const CASE_ACCESS_STATE_CACHE_MS = 60_000;
+/**
+ * Task 30 fix round 1 (I2): how long a pass is trusted in every app that runs the HTTP gate (CaseAccessGateService).
+ * coreapi and realtime-server also drop the answers a CASE-ACCESS-CHANGED message names at once
+ * (case-access-cache-events.ts); in the apps that do not consume the topic (batchfile, download, downloadapi, export,
+ * hyperlink, indexapi, pagination, presentation, sfu) this is the bound: a deactivated person is refused there within
+ * 10 s (a revoked or ended answer is kept CASE_ACCESS_ENDED_TTL_MS).
+ */
+export const CASE_ACCESS_SERVICE_PASS_TTL_MS = 10_000;
 /**
  * How long an "ended" answer is trusted. Short on purpose: only the process that saves a limit change forgets its own
  * cached answer, so every other process (realtime-server, download ...) sees a cleared limit within this time.
@@ -203,6 +213,17 @@ export class CaseAccessGate {
     for (const key of [...this.stateCache.keys()]) if (key.endsWith(suffix)) this.stateCache.delete(key);
   }
 
+  /** Forget every cached answer of one person, in every case (Task 30 fix round 1, I2: a change that names no case). */
+  forgetUser(nUserid: string): void {
+    const user = `${String(nUserid).toLowerCase()}:`;
+    for (const key of [...this.stateCache.keys()]) if (STATE_MODES.some((mode) => key.startsWith(`${mode}${user}`))) this.stateCache.delete(key);
+  }
+
+  /** Forget every cached answer (Task 30 fix round 1, I2: a change that names neither a case nor a person). */
+  forgetAll(): void {
+    this.stateCache.clear();
+  }
+
   /**
    * The case of each child ref, keyed `${kind}:${id}`: its case, or null when it has no row. One query per kind, with
    * that kind's uncached ids as one bound array. A ref whose batch failed or answered oddly has no entry (unavailable),
@@ -265,7 +286,7 @@ export class CaseAccessGate {
       out.set(nCaseid, state);
       if (!state.bMember && !state.bRevoked) return;
       const short = state.bRevoked || state.bEnded;
-      remember(this.stateCache, `${mode}${userId}:${nCaseid}`, state, now, short ? CASE_ACCESS_ENDED_TTL_MS : CASE_ACCESS_STATE_CACHE_MS);
+      remember(this.stateCache, `${mode}${userId}:${nCaseid}`, state, now, short ? CASE_ACCESS_ENDED_TTL_MS : (this.deps.passTtlMs ?? CASE_ACCESS_STATE_CACHE_MS));
     });
     return out;
   }
@@ -284,6 +305,7 @@ export class CaseAccessGateService extends CaseAccessGate {
     const db = (): DbService => (found ??= ref.get(DbService, { strict: false }));
     super({
       now: () => Date.now(),
+      passTtlMs: CASE_ACCESS_SERVICE_PASS_TTL_MS,
       query: async (sql, params) => {
         try {
           const res: any = await db().rowQuery(sql, [...params]);
