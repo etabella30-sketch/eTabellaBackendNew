@@ -9,6 +9,7 @@ import { DbService } from '@app/global/db/pg/db.service';
 import { assertCanChangeCaseObjectsAsTeam, assertCanReadCaseObjects, CallerIsAdmin, CaseAccessGateService } from '@app/global/case-access';
 import { jsonIdList, WEBLINK_OWNER_SESSION_ASSIGNED_SQL } from '@app/permissions';
 import { assertCanAddWebLink } from '../../services/weblink/weblink-create-gate';
+import { CaseAccessAssignmentRoute } from '@app/permissions';
 
 /** et_web_delete's own refusal words for a caller who is not the link's owner (Task 26 reuses them for the team rule). */
 const WEB_DELETE_REFUSED = 'You do not have a permission for delete';
@@ -83,6 +84,7 @@ export class WeblinkController {
 
     @Post('deleteweb')
     @UsePipes(new ValidationPipe({ transform: true }))
+    @CaseAccessAssignmentRoute('own web link: the B1 own-work rule decides (assertCanChangeCaseObjectsAsTeam)')
     async deleteWeb(@Body() body: webDelete): Promise<resDeleteWeb> {
         // Task 26 (C1 writes, audit §3.2): et_web_delete deletes for the link's owner in any case. Before it, the token
         // user (nMasterid, stamped by JwtMiddleware) must be a platform admin, an ACTIVE member of the link's case, or

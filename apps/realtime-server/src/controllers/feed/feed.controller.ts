@@ -7,6 +7,7 @@ import { FeedService } from '../../feed/feed.service';
 import { MarksService } from '../../services/marks/marks.service';
 import { callerCanSeeSession } from '../../services/session/session-access-gate';
 import type { RealtimeRequest } from '../../middleware/realtime-auth.middleware';
+import { CaseAccessAssignmentRoute } from '@app/permissions';
 
 
 @ApiTags('feed')
@@ -33,12 +34,14 @@ export class FeedController {
    * explorer, where its interceptor turns a 403 into a redirect to /user/dashboard.
    */
   @Get('pages/total')
+  @CaseAccessAssignmentRoute('live session: the session gate decides (SESSION_ACCESS_SQL via callerCanSeeSession)')
   async getTotalPages(@Query() query: feedTotalPage, @Req() req: Request): Promise<{ msg: 1 | -1, total: number, error?: any }> {
     if (!(await callerCanSeeSession(this.db, (req as RealtimeRequest).user, query?.nSesid))) return { msg: -1, total: 0 };
     return await this.feed.getTotalPages(query);
   }
 
   @Get('pages/data')
+  @CaseAccessAssignmentRoute('live session: the session gate decides (SESSION_ACCESS_SQL via callerCanSeeSession)')
   async getList(@Query() query: FeedPageReq, @Req() req: Request): Promise<any> {
     if (!(await callerCanSeeSession(this.db, (req as RealtimeRequest).user, query?.nSesid))) {
       throw new NotFoundException('No session data found');

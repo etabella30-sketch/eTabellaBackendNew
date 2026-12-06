@@ -7,6 +7,7 @@ import { FactService } from '../../services/fact/fact.service';
 import { addhighlight, factConvertMDL, factDetail, factDetailSingle, factNoteUpdateReq, factUpdate, highlightDelete, InsertFact, InsertFactV2, InsertQuickFact, InsertQuickFactV2, quickfactUpdate, resInsertFact } from '../../interfaces/fact.interface';
 import { LogInterceptor } from '@app/global/interceptor/log.interceptor';
 import { ApiId } from '@app/global/decorator/apiid';
+import { CaseAccessAssignmentRoute } from '@app/permissions';
 
 @ApiBearerAuth('JWT')
 @ApiTags('fact')
@@ -89,6 +90,7 @@ export class FactController {
     @UsePipes(new ValidationPipe({ transform: true }))    
     @UseInterceptors(LogInterceptor)
     @ApiId(72)
+    @CaseAccessAssignmentRoute('own FACTs: the B1 own-work rule decides (teamCaseObjectIds with FACT_OWN_WORK)')
     async getFactdetail(@Query() query: factDetail): Promise<any> {
         try {
             const res = await this.factservice.getFactdetail(query);
@@ -100,6 +102,7 @@ export class FactController {
 
     @Get('factissuelinks')
     @UsePipes(new ValidationPipe({ transform: true }))
+    @CaseAccessAssignmentRoute('own FACTs: the B1 own-work rule decides (teamCaseObjectIds with FACT_OWN_WORK)')
     async getFactIssuelinks(@Query() query: factDetail): Promise<any> {
         try {
             const res = await this.factservice.getFactIssuelinks(query);
@@ -111,6 +114,7 @@ export class FactController {
 
     @Get('factcontact')
     @UsePipes(new ValidationPipe({ transform: true }))
+    @CaseAccessAssignmentRoute('own FACT: the B1 own-work rule decides (assertCanReadFactAsTeam)')
     async getFactContact(@Query() query: factDetailSingle): Promise<any> {
         try {
             const res = await this.factservice.getFactcontact(query);
@@ -122,6 +126,7 @@ export class FactController {
 
     @Get('facttask')
     @UsePipes(new ValidationPipe({ transform: true }))
+    @CaseAccessAssignmentRoute('own FACT: the B1 own-work rule decides (assertCanReadFactAsTeam)')
     async getFacttask(@Query() query: factDetailSingle): Promise<any> {
         try {
             const res = await this.factservice.getFacttask(query);
@@ -133,6 +138,7 @@ export class FactController {
 
     @Get('factlinks')
     @UsePipes(new ValidationPipe({ transform: true }))
+    @CaseAccessAssignmentRoute('own FACT: the B1 own-work rule decides (assertCanReadFactAsTeam)')
     async getFactlinks(@Query() query: factDetailSingle): Promise<any> {
         try {
             const res = await this.factservice.getFactlinks(query);
@@ -144,6 +150,7 @@ export class FactController {
 
     @Get('factshared')
     @UsePipes(new ValidationPipe({ transform: true }))
+    @CaseAccessAssignmentRoute('own FACT: the B1 own-work rule decides (assertCanReadFactAsTeam)')
     async getFactshared(@Query() query: factDetailSingle): Promise<any> {
         try {
             const res = await this.factservice.getFactshared(query);

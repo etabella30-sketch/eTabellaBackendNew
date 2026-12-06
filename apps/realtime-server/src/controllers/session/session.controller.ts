@@ -7,6 +7,7 @@ import { Ctx, KafkaContext, MessagePattern, Payload } from '@nestjs/microservice
 import { query, Request, Response } from 'express';
 import { FileproviderService } from '../../services/fileprovider/fileprovider.service';
 import type { RealtimeRequest } from '../../middleware/realtime-auth.middleware';
+import { CaseAccessAssignmentRoute } from '@app/permissions';
 @ApiTags('session')
 @Controller('session')
 export class SessionController {
@@ -46,6 +47,7 @@ export class SessionController {
 
     @Get('getSessionsByCaseId')
     @UsePipes(new ValidationPipe({ transform: true }))
+    @CaseAccessAssignmentRoute('live session list: the session audience of the case decides (CASE_SESSIONS_AUDIENCE_SQL, assignment path)')
     async getSessionByCaseId(@Query() query: SessionByCaseIdReq, @Req() req: Request): Promise<any> {
         // nCaseid required; the caller must be on that case or assigned to one of its sessions.
         return await this.sessionService.getSessionByCaseIdAsCaller(query, (req as RealtimeRequest).user);
@@ -230,6 +232,7 @@ export class SessionController {
 
     @Get('realtimedatabysesid')
     @UsePipes(new ValidationPipe({ transform: true }))
+    @CaseAccessAssignmentRoute('live session: the session gate decides (SESSION_ACCESS_SQL via callerCanSeeSession)')
     async getRealtimeSessionData(@Query() query: userSesionData, @Req() req: Request): Promise<any> {
         // The whole transcript of nSesid: only for a session the token user can see, and not while it is
         // live (R3-001) unless the caller is a global admin or a venue box's edge token (req.edge).
@@ -272,6 +275,7 @@ export class SessionController {
     }
 
     @Post('log/join')
+    @CaseAccessAssignmentRoute('live session: the session gate decides (SESSION_ACCESS_SQL via callerCanSeeSession)')
     async joiningLog(@Body() body: logJoinReq, @Req() req: Request): Promise<any> {
         // Only for a session the token user can see (same rule as the socket session rooms).
         return await this.sessionService.joiningLogAsCaller(body, (req as RealtimeRequest).user);
@@ -324,6 +328,7 @@ export class SessionController {
     // Task 20 fix round 3, F3: the by-id session rule for the token user before the SP (SessionService.getActiveSessionDetailAsCaller).
     @Get('activesession/detail')
     @UsePipes(new ValidationPipe({ transform: true }))
+    @CaseAccessAssignmentRoute('live session: the session gate decides (SESSION_ACCESS_SQL via callerCanSeeSession)')
     async getActiveSessionDetail(@Query() query: ActiveSessionDetailReq, @Req() req: Request): Promise<any> {
         return await this.sessionService.getActiveSessionDetailAsCaller(query, (req as RealtimeRequest).user);
     }

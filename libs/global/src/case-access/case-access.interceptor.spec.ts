@@ -1,4 +1,5 @@
 import { ForbiddenException, Logger, Module, ServiceUnavailableException } from '@nestjs/common';
+import { CaseAccessAssignmentRoute } from '@app/permissions';
 import { Test } from '@nestjs/testing';
 import { lastValueFrom, of, throwError } from 'rxjs';
 import { DbService } from '../db/pg/db.service';
@@ -14,10 +15,10 @@ import {
 const U = '10000000-0000-4000-8000-000000000001';
 const C = '20000000-0000-4000-8000-000000000001';
 
-function run(req: any, verdict: any = { kind: 'pass' }, opts: any = { enforced: () => true }, type = 'http', handler?: any) {
+function run(req: any, verdict: any = { kind: 'pass' }, opts: any = { enforced: () => true }, type = 'http', handler?: any, route?: Function) {
   const gate = { check: jest.fn(typeof verdict === 'function' ? verdict : async () => verdict) };
   const handle = jest.fn(handler ?? (() => of('ok')));
-  const ctx: any = { getType: () => type, switchToHttp: () => ({ getRequest: () => req }) };
+  const ctx: any = { getType: () => type, switchToHttp: () => ({ getRequest: () => req }), ...(route ? { getHandler: () => route } : {}) };
   const result = lastValueFrom(new CaseAccessInterceptor(gate as any, opts).intercept(ctx, { handle } as any));
   return { gate, handle, result };
 }
@@ -242,5 +243,58 @@ describe('CaseAccessModule in a host that does not export DbService app-wide', (
     const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
     expect(await mod.get(CaseAccessGateService).check({ userId: U, isAdmin: false }, [{ nCaseid: C }])).toEqual({ kind: 'unavailable' });
     warn.mockRestore();
+  });
+});
+
+describe('CaseAccessInterceptor: the assignment allow-list (Task 30 fix round 1, C1)', () => {
+  class Routes {
+    @CaseAccessAssignmentRoute('live session read through the session gate')
+    liveRead(): void { /* route */ }
+    caseInfo(): void { /* route */ }
+  }
+  const allowed = Routes.prototype.liveRead;
+  const other = Routes.prototype.caseInfo;
+  const outcome = async (verdict: any, route: Function, enforced: boolean) => {
+    const r = run(jwtReq(), verdict, { enforced: () => enforced }, 'http', undefined, route);
+    const value = await r.result.then(v => ({ ran: true, value: v }), (e: any) => ({ ran: false, status: e?.getStatus?.(), body: e?.getResponse?.() }));
+    return { ...value, handlerCalls: r.handle.mock.calls.length };
+  };
+  const REVOKED = { kind: 'revoked', nCaseid: C };
+  const REMOVED = { kind: 'pass' }; // no team row: the gate passes and the route's own rule decides
+
+  for (const enforced of [true, false]) {
+    it(`switch ${enforced ? 'on' : 'off'}: an inactive person is refused on a route that is not allow-listed (403 revoked)`, async () => {
+      const got = await outcome(REVOKED, other, enforced);
+      expect(got).toEqual({ ran: false, status: 403, body: { message: 'You do not have access to this case.', cCode: 'case_access_revoked', nCaseid: C }, handlerCalls: 0 });
+    });
+
+    it(`switch ${enforced ? 'on' : 'off'}: on an allow-listed route an inactive person gets exactly what a removed person gets (the route's own rule)`, async () => {
+      const inactive = await outcome(REVOKED, allowed, enforced);
+      const removed = await outcome(REMOVED, allowed, enforced);
+      expect(inactive).toEqual(removed);
+      expect(inactive).toEqual({ ran: true, value: 'ok', handlerCalls: 1 });
+    });
+
+    it(`switch ${enforced ? 'on' : 'off'}: an allow-listed route still refuses an unavailable check (503)`, async () => {
+      const got = await outcome({ kind: 'unavailable' }, allowed, enforced);
+      expect(got.ran).toBe(false);
+      expect((got as any).status).toBe(503);
+    });
+  }
+
+  it('switch on: an ended member is refused on an allow-listed route too (the list only covers revoked)', async () => {
+    const got = await outcome({ kind: 'ended', nCaseid: C }, allowed, true);
+    expect(got).toEqual({ ran: false, status: 403, body: { message: 'Your access to this case has ended.', cCode: 'case_access_ended', nCaseid: C }, handlerCalls: 0 });
+  });
+
+  it('an active member (pass) runs every route, listed or not', async () => {
+    expect(await outcome({ kind: 'pass' }, other, true)).toEqual({ ran: true, value: 'ok', handlerCalls: 1 });
+    expect(await outcome({ kind: 'pass' }, allowed, true)).toEqual({ ran: true, value: 'ok', handlerCalls: 1 });
+  });
+
+  it('a context without a handler is never allow-listed', async () => {
+    const r = run(jwtReq(), REVOKED, { enforced: () => true });
+    const err: any = await r.result.catch(e => e);
+    expect(err).toBeInstanceOf(ForbiddenException);
   });
 });

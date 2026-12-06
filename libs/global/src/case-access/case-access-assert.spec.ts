@@ -133,3 +133,23 @@ describe('admin answer from the request', () => {
     expect(err).toBeInstanceOf(ServiceUnavailableException);
   });
 });
+
+describe('assertCaseAccessLimit revokedPasses (Task 30 fix round 1, C1: the own-work helpers)', () => {
+  beforeAll(() => jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined));
+  afterAll(() => jest.restoreAllMocks());
+  const on = () => true;
+
+  it('refuses revoked by default (403 case_access_revoked)', async () => {
+    const err: any = await assertCaseAccessLimit(gateAnswering({ kind: 'revoked', nCaseid: C }) as any, adminDb(false) as any, U, [{ nCaseid: C }], on, false).catch(e => e);
+    expect(err).toBeInstanceOf(ForbiddenException);
+    expect(err.getResponse()).toEqual({ message: 'You do not have access to this case.', cCode: 'case_access_revoked', nCaseid: C });
+  });
+
+  it('with revokedPasses a revoked answer passes; ended and unavailable still refuse', async () => {
+    await expect(assertCaseAccessLimit(gateAnswering({ kind: 'revoked', nCaseid: C }) as any, adminDb(false) as any, U, [{ nCaseid: C }], on, false, { revokedPasses: true })).resolves.toBeUndefined();
+    const ended: any = await assertCaseAccessLimit(gateAnswering({ kind: 'ended', nCaseid: C }) as any, adminDb(false) as any, U, [{ nCaseid: C }], on, false, { revokedPasses: true }).catch(e => e);
+    expect(ended.getResponse().cCode).toBe('case_access_ended');
+    const down: any = await assertCaseAccessLimit(gateAnswering({ kind: 'unavailable' }) as any, adminDb(false) as any, U, [{ nCaseid: C }], on, false, { revokedPasses: true }).catch(e => e);
+    expect(down).toBeInstanceOf(ServiceUnavailableException);
+  });
+});

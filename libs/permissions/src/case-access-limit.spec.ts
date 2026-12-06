@@ -1,4 +1,6 @@
 import {
+  CaseAccessAssignmentRoute,
+  caseAccessAssignmentRouteOf,
   CASE_ACCESS_CHECK_UNAVAILABLE_CODE,
   CASE_ACCESS_ENDED_CODE,
   CASE_ACCESS_ENDED_MESSAGE,
@@ -117,13 +119,15 @@ describe('CASE_REF_KEYS and SQL constants', () => {
       expect(sql).toContain('public.et_case_access_ended($1::uuid, ids.id) AS "bEnded"');
     });
 
-    it('Task 30 R1: bRevoked = rows in the case, none active, and no session assignment there (what an absent row allows stays allowed)', () => {
+    it('Task 30 fix round 1 (C1): bRevoked = rows in the case and none active; a session assignment does not change it', () => {
       const sql = CASE_ACCESS_STATE_BATCH_SQL;
       expect(sql).toContain(
         '(EXISTS (SELECT 1 FROM "TeamRelation" tr WHERE tr."nUserid" = $1::uuid AND tr."nCaseid" = ids.id) ' +
-        `AND NOT EXISTS (SELECT 1 FROM "TeamRelation" tr WHERE tr."nUserid" = $1::uuid AND tr."nCaseid" = ids.id AND tr."cStatus" = 'A') ` +
-        'AND NOT EXISTS (SELECT 1 FROM "RSessionMaster" r JOIN "RSessionDetail" d ON d."nSesid" = r."nSesid" ' +
-        'WHERE r."nCaseid" = ids.id AND r."dDelDt" IS NULL AND d."nUserid" = $1::uuid)) AS "bRevoked"');
+        `AND NOT EXISTS (SELECT 1 FROM "TeamRelation" tr WHERE tr."nUserid" = $1::uuid AND tr."nCaseid" = ids.id AND tr."cStatus" = 'A')) AS "bRevoked"`);
+      // An inactive row is treated exactly like no row: the assignment exception lives in the allow-listed routes and
+      // the own-work helpers, never in the case-wide verdict (controller ruling 2026-12-06).
+      expect(sql).not.toContain('RSessionDetail');
+      expect(sql).not.toContain('RSessionMaster');
     });
 
     it('a child batch per kind runs that kind\'s CASE_OF_REF_SQL unchanged for each element of $1 (LATERAL), one row per element in its order', () => {
@@ -185,5 +189,19 @@ describe('collectCaseRefs canonical forms', () => {
   });
   it.each([[''], ['null'], ['0'], [0], ['abc'], ['{}'], [[['x']]]])('still ignores %p', value => {
     expect(collectCaseRefs({ nCaseid: value })).toEqual([]);
+  });
+});
+
+describe('CaseAccessAssignmentRoute (Task 30 fix round 1, C1)', () => {
+  it('marks a handler with its reason; an unmarked handler, a missing handler and a blank reason read as not marked', () => {
+    class Routes {
+      @CaseAccessAssignmentRoute('live session read through the session gate')
+      marked(): void { /* route */ }
+      plain(): void { /* route */ }
+    }
+    expect(caseAccessAssignmentRouteOf(Routes.prototype.marked)).toBe('live session read through the session gate');
+    expect(caseAccessAssignmentRouteOf(Routes.prototype.plain)).toBeNull();
+    expect(caseAccessAssignmentRouteOf(undefined)).toBeNull();
+    expect(() => CaseAccessAssignmentRoute('  ')).toThrow();
   });
 });

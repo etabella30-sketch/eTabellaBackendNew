@@ -33,6 +33,7 @@ import { MarkWrite } from '../../interceptors/mark-write.interceptor';
 import { SaveTiming } from './save-timing';
 import { CaptureTiming } from '../../services/fact/live-qfact-timing';
 import { LiveQfactCaptureRequest, LiveQfactContextRequest } from '../../interfaces/live-qfact-capture.dto';
+import { CaseAccessAssignmentRoute } from '@app/permissions';
 
 // @MarkWrite (live mark sync, user decision 2026-10-05): after a successful write, the people who can see the mark
 // are told that the marks of its session changed (interceptors/mark-write.interceptor.ts).
@@ -60,6 +61,7 @@ export class FactController {
   }
   @Get('detail')
   @UsePipes(new ValidationPipe({ transform: true }))
+  @CaseAccessAssignmentRoute('own FACT: the B1 own-work rule decides (assertCanReadFactAsTeam)')
   async getFactDetail(@Query() query: FactDetailReq): Promise<any> {
     return this.factservice.getFactDetailById(query);
   }
@@ -73,11 +75,13 @@ export class FactController {
 
   @Get('factcontact')
   @UsePipes(new ValidationPipe({ transform: true }))
+  @CaseAccessAssignmentRoute('own FACT: the B1 own-work rule decides (assertCanReadFactAsTeam)')
   async getFactContact(@Query() query: factDetailSingle): Promise<any> {
     return this.factservice.getFactcontact(query);
   }
   @Get('factshared')
   @UsePipes(new ValidationPipe({ transform: true }))
+  @CaseAccessAssignmentRoute('own FACT: the B1 own-work rule decides (assertCanReadFactAsTeam)')
   async getFactshared(@Query() query: factDetailSingle): Promise<any> {
     return this.factservice.getFactshared(query);
   }
@@ -205,6 +209,7 @@ export class FactController {
 
   @Get('facttask')
   @UsePipes(new ValidationPipe({ transform: true }))
+  @CaseAccessAssignmentRoute('own FACT: the B1 own-work rule decides (assertCanReadFactAsTeam)')
   async getFacttask(@Query() query: factDetailSingle): Promise<any> {
     try {
       const res = await this.factservice.getFacttask(query);
@@ -218,6 +223,7 @@ export class FactController {
 
   @Post('insertHighlights')
   @MarkWrite({ kind: 'Q', op: 'insert', idFrom: 'reply.nHid' })
+  @CaseAccessAssignmentRoute('quick mark in the live session: the session gate decides (assertCanAddQuickMark)')
   async insertHighlights(
     @Body() body: InsertHighlightsRequestBody,
     @Req() req: RealtimeRequest,
@@ -228,6 +234,7 @@ export class FactController {
 
   @Post('deleteHighlights')
   @MarkWrite({ kind: 'Q', op: 'delete', idFrom: 'body.nHid' })
+  @CaseAccessAssignmentRoute('own quick marks: the B1 own-work rule decides (assertCanChangeCaseObjectsAsTeam)')
   async deleteHighlights(
     @Body() body: deleteHighlightsRequestBody,
     @Req() req: Request,

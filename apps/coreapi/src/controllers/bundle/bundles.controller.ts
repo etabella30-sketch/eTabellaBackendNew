@@ -11,6 +11,7 @@ import { linkexplorerReq } from '../../interfaces/individual.interface';
 import { RedisCacheService } from '../../services/redis-cache/redis-cache/redis-cache.service';
 import { downloadChangeSerialReq, downloadSFileReq, downloadSFileRes } from '../../interfaces/bundle.management';
 import { SavedSearchDeleteReq, SavedSearchListReq, SavedSearchRes, SavedSearchSaveReq } from '../../interfaces/savedsearch.interface';
+import { CaseAccessAssignmentRoute } from '@app/permissions';
 
 
 @ApiBearerAuth('JWT')
@@ -114,6 +115,7 @@ export class BundlesController {
     }
 
     @Delete('saved-search')
+    @CaseAccessAssignmentRoute('own saved search: the B1 own-work rule decides (assertCanChangeCaseObjectsAsTeam)')
     async deleteSavedSearch(@Body() body: SavedSearchDeleteReq): Promise<SavedSearchRes> {
         return await this.bundleService.deleteSavedSearch(body);
     }

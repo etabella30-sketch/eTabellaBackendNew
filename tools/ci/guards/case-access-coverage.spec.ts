@@ -115,12 +115,14 @@ const REALTIME_DOCLINK_TEAM_READ = 'return await teamReadableDocLinkIds(this.gat
 const CASE_OBJECT_TEAM_READ_LIMITS = [
   "await assertCanReadCaseObjects(gate, db, userId, [{ kind: 'fact', ids: [id] }], refused);",
   'await assertOwnFactBySessionAssignment(db, gate, userId, id, refused);',
-  'await assertCaseAccessLimit(gate, db, nMasterid, [{ nCaseid: row.nCaseid.toLowerCase() }], undefined, false);',
+  'await assertCaseAccessLimit(gate, db, nMasterid, [{ nCaseid: row.nCaseid.toLowerCase() }], undefined, false, OWN_WORK_LIMIT);',
   "const kept = new Set(await readableCaseObjectIds(gate, db, 'docLink', userId, asked));",
-  'await assertCaseAccessLimit(gate, db, userId, cases.map((nCaseid) => ({ nCaseid })), undefined, false);',
+  'await assertCaseAccessLimit(gate, db, userId, cases.map((nCaseid) => ({ nCaseid })), undefined, false, OWN_WORK_LIMIT);',
+  // Task 30 fix round 1 (C1): OWN_WORK_LIMIT lets revoked pass only inside these own-work helpers.
+  'const OWN_WORK_LIMIT = { revokedPasses: true } as const;',
   // Task 26 (C1): the generic team rule (teamCaseObjectIds, reads; assertCanChangeCaseObjectsAsTeam, writes).
   'const verdict = await teamVerdict(db, kind, userId, asked, ownWork);',
-  'await assertCaseAccessLimit(gate, db, userId, [...verdict.cases].map((nCaseid) => ({ nCaseid })), undefined, verdict.isAdmin);',
+  'await assertCaseAccessLimit(gate, db, userId, [...verdict.cases].map((nCaseid) => ({ nCaseid })), undefined, verdict.isAdmin, OWN_WORK_LIMIT);',
   'if (asked.some((id) => !verdict.kept.has(id))) throw refusal;',
 ];
 const EXPLICIT_CHECKS: Record<string, Record<string, [string, string, ...string[]]>> = {

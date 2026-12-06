@@ -174,3 +174,35 @@ describe('case-object team rule for any kind (Task 26)', () => {
     });
   });
 });
+
+describe('own work of an inactive, session-assigned owner (Task 30 fix round 1, C1): the same as a removed, assigned owner', () => {
+  const saved = process.env.CASE_ACCESS_ENFORCE;
+  beforeEach(() => {
+    process.env.CASE_ACCESS_ENFORCE = 'true';
+    ASSIGNED[INACTIVE] = [CASE_A];
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+  });
+  afterEach(() => {
+    if (saved === undefined) delete process.env.CASE_ACCESS_ENFORCE; else process.env.CASE_ACCESS_ENFORCE = saved;
+    delete ASSIGNED[INACTIVE];
+    jest.restoreAllMocks();
+  });
+  const revokedGate = (b: ReturnType<typeof build>) => {
+    b.world.gate.check.mockImplementation(async (caller: any) =>
+      (caller?.userId === INACTIVE ? { kind: 'revoked', nCaseid: CASE_A } : { kind: 'pass' }));
+    return b;
+  };
+
+  it('reads: the own quick mark is kept, with the own-work flag, as for the removed owner', async () => {
+    const inactive = await read(revokedGate(build()), INACTIVE, [Q_A_OWN_INACTIVE, Q_A]);
+    const removed = await read(build(), STRANGER, [Q_A_OWN_STRANGER, Q_A]);
+    expect(inactive).toEqual({ kept: [Q_A_OWN_INACTIVE], ownWork: [Q_A_OWN_INACTIVE] });
+    expect(removed).toEqual({ kept: [Q_A_OWN_STRANGER], ownWork: [Q_A_OWN_STRANGER] });
+  });
+
+  it('writes: the own quick mark may be changed, as for the removed owner; another\'s is refused', async () => {
+    await expect(change(revokedGate(build()), INACTIVE, [Q_A_OWN_INACTIVE])).resolves.toEqual({ kept: [Q_A_OWN_INACTIVE], ownWork: [Q_A_OWN_INACTIVE] });
+    await expect(change(build(), STRANGER, [Q_A_OWN_STRANGER])).resolves.toEqual({ kept: [Q_A_OWN_STRANGER], ownWork: [Q_A_OWN_STRANGER] });
+    await expect(change(revokedGate(build()), INACTIVE, [Q_A])).rejects.toEqual(refusal);
+  });
+});

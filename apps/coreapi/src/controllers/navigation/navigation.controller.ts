@@ -5,6 +5,7 @@ import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { DbService } from '@app/global/db/pg/db.service';
 import { CaseAccessGateService } from '@app/global/case-access';
 import { assertCanReadSharedUsers } from '../../services/navigation/shared-users-gate';
+import { CaseAccessAssignmentRoute } from '@app/permissions';
 
 @ApiBearerAuth('JWT')
 @ApiTags('navigation')
@@ -108,6 +109,7 @@ export class NavigationController {
 
     @Get('sharedusers')
     @UsePipes(new ValidationPipe({ transform: true }))
+    @CaseAccessAssignmentRoute('own FACT audience: the B1 own-work rule decides (assertOwnFactBySessionAssignment)')
     async sharedusers(@Query() query: shareusers): Promise<FactCompanyRes[]> {
         // Task 20: who a DocLink / fact / web link is shared with, only for a caller the neighbour read rule of that
         // object allows (shared-users-gate.ts), then the access limit of its case; before the SP.

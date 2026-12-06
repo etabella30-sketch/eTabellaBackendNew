@@ -3,6 +3,7 @@ import { CheckNavigatedata, DeleteIssueCategoryParam, DeleteIssueDetailParam, Ge
 import { IssueService } from '../../services/issue/issue.service';
 import { ApiTags } from '@nestjs/swagger';
 import { RealtimeRequest } from '../../middleware/realtime-auth.middleware';
+import { CaseAccessAssignmentRoute } from '@app/permissions';
 
 /**
  * The acting user for the SPs that check ownership: the JWT user RealtimeAuthMiddleware put on the
@@ -63,6 +64,7 @@ export class IssueController {
   }
 
   @Post('insertHighlights')
+  @CaseAccessAssignmentRoute('quick mark in the live session: the session gate decides (assertCanAddQuickMark)')
   async insertHighlights(@Body() body: InsertHighlightsRequestBody, @Req() req: RealtimeRequest): Promise<any> {
     console.log('insertIssueDetail', body)
     // The whole token user (id and admin flag): the quick mark gate checks session visibility.
@@ -70,6 +72,7 @@ export class IssueController {
   }
 
   @Post('removemultihighlights')
+  @CaseAccessAssignmentRoute('own quick marks: the B1 own-work rule decides (assertCanChangeCaseObjectsAsTeam)')
   async removemultihighlights(@Body() body: removeMultipleHighlightsReq, @Req() req: RealtimeRequest): Promise<any> {
     console.log('insertIssueDetail', body)
     return this.issu.removemultihighlights(body, req?.user);

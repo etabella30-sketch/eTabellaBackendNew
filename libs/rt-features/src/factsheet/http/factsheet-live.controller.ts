@@ -9,6 +9,7 @@ import { Caller, CallerGuard, CaseScopeGuard, DomainErrorFilter, MarkWrite, Rout
 
 import { FactsheetQuery } from '../dto/factsheet.dto';
 import { FACTSHEET_OPS, FactsheetOperations } from '../factsheet.operations';
+import { CaseAccessAssignmentRoute } from '@app/permissions';
 
 /** The route ids of this controller (envelope keys; permissions and unshare have no manifest row). */
 export const FACTSHEET_LIVE_ROUTE_IDS = Object.freeze(['factsheet.permissions', 'factsheet.unshare', 'factsheet.annotation']);
@@ -22,6 +23,7 @@ export class FactsheetLiveController {
 
   @Get('permissions')
   @RouteId('factsheet.permissions')
+  @CaseAccessAssignmentRoute('own FACT: the B1 own-work rule decides (assertCanReadFactAsTeam)')
   permissions(@Caller() caller: Caller, @Query() query: FactsheetQuery): Promise<unknown> {
     // The row names the fact's owner: only for a caller who may view the fact.
     return this.operations.permissions(caller, query);
@@ -38,6 +40,7 @@ export class FactsheetLiveController {
 
   @Get('factannotation')
   @RouteId('factsheet.annotation')
+  @CaseAccessAssignmentRoute('own FACT: the B1 own-work rule decides (assertCanReadFactAsTeam)')
   annotation(@Caller() caller: Caller, @Query() query: FactsheetQuery): Promise<unknown> {
     return this.operations.annotation(caller, query);
   }

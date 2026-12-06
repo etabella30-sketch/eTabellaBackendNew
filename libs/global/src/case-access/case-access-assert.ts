@@ -10,6 +10,15 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 export const CASE_ACCESS_ADMIN_SQL =
   `SELECT EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true) AS "bAdmin"`;
 
+export interface CaseAccessLimitOptions {
+  /**
+   * Task 30 fix round 1 (C1): let a `revoked` answer (rows in the case, none active) pass. Only for the own-work helpers
+   * (case-object-team-read.ts), whose cases were kept by an admin, an ACTIVE membership or the own-work text: a revoked
+   * person can only have been kept by the own-work text, and is then served exactly as a person with no row.
+   */
+  readonly revokedPasses?: boolean;
+}
+
 /**
  * The access limit for a handler that works the case out itself (the download, export and upload helpers), after it
  * knows the caller: refuses with the interceptor's own 403 / 503 bodies. Inert unless the release switch is on (no
@@ -23,6 +32,7 @@ export async function assertCaseAccessLimit(
   sources: readonly unknown[],
   enforced: () => boolean = isCaseAccessEnforced,
   isAdmin?: boolean,
+  options: CaseAccessLimitOptions = {},
 ): Promise<void> {
   if (!enforced()) return;
   if (typeof userId !== 'string' || !UUID_RE.test(userId)) return;
@@ -38,6 +48,9 @@ export async function assertCaseAccessLimit(
     logger.warn(`case access check failed: ${(error as Error)?.message ?? 'error'}`);
     verdict = { kind: 'unavailable' };
   }
+  // Task 30 fix round 1 (C1): inside the own-work helpers an inactive person is a person with no row (the own-work text
+  // has already decided), so a revoked answer is no refusal there.
+  if (verdict.kind === 'revoked' && options.revokedPasses === true) return;
   if (verdict.kind === 'ended') {
     logger.warn(`case access ended: user=${userId} case=${verdict.nCaseid}`);
   }

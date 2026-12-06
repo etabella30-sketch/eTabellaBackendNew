@@ -9,6 +9,13 @@ import { assertCanReadCaseObjects, CASE_OBJECT_CHECK_FAILED, readableCaseObjectI
 
 const logger = new Logger('CaseObjectTeamRead');
 
+/**
+ * Task 30 fix round 1 (C1, controller ruling 2026-12-06): every access-limit call below runs on cases kept by an admin,
+ * an ACTIVE membership or the own-work text. A person whose rows are all inactive (gate: revoked) can only have been
+ * kept by the own-work text, and gets exactly what a person with no row gets there, so revoked is no refusal here.
+ */
+const OWN_WORK_LIMIT = { revokedPasses: true } as const;
+
 /*
  * Task 20's "team only" read rule for a FACT or a DocLink read by its own id, after the route's own view rule (the
  * owner or a share recipient). The caller passes when ANY of:
@@ -56,7 +63,7 @@ export async function assertOwnFactBySessionAssignment(
     throw new InternalServerErrorException({ msg: -1, value: CASE_OBJECT_CHECK_FAILED });
   }
   if (row?.bOwnerAssigned !== true || !isObjectId(row.nCaseid)) throw new ForbiddenException({ msg: -1, value: refused });
-  await assertCaseAccessLimit(gate, db, nMasterid, [{ nCaseid: row.nCaseid.toLowerCase() }], undefined, false);
+  await assertCaseAccessLimit(gate, db, nMasterid, [{ nCaseid: row.nCaseid.toLowerCase() }], undefined, false, OWN_WORK_LIMIT);
 }
 
 /**
@@ -106,7 +113,7 @@ export async function teamReadableDocLinkIds(
     const owned = await ownDocLinksBySessionAssignment(db, userId, dropped);
     if (owned.length) {
       const cases = [...new Set(owned.map((row) => row.nCaseid))];
-      await assertCaseAccessLimit(gate, db, userId, cases.map((nCaseid) => ({ nCaseid })), undefined, false);
+      await assertCaseAccessLimit(gate, db, userId, cases.map((nCaseid) => ({ nCaseid })), undefined, false, OWN_WORK_LIMIT);
       for (const row of owned) kept.add(row.nDocid);
     }
   }
@@ -243,7 +250,7 @@ export async function teamCaseObjectIds(
   if (!isObjectId(userId) || !asked.length) return { kept: [], ownWork: [] };
   const verdict = await teamVerdict(db, kind, userId, asked, ownWork);
   if (verdict.kept.size) {
-    await assertCaseAccessLimit(gate, db, userId, [...verdict.cases].map((nCaseid) => ({ nCaseid })), undefined, verdict.isAdmin);
+    await assertCaseAccessLimit(gate, db, userId, [...verdict.cases].map((nCaseid) => ({ nCaseid })), undefined, verdict.isAdmin, OWN_WORK_LIMIT);
   }
   return { kept: asked.filter((id) => verdict.kept.has(id)), ownWork: asked.filter((id) => verdict.own.has(id)) };
 }
@@ -267,6 +274,6 @@ export async function assertCanChangeCaseObjectsAsTeam(
   const asked = [...new Set((ids as string[]).map((id) => id.toLowerCase()))];
   const verdict = await teamVerdict(db, kind, userId, asked, ownWork);
   if (asked.some((id) => !verdict.kept.has(id))) throw refusal;
-  await assertCaseAccessLimit(gate, db, userId, [...verdict.cases].map((nCaseid) => ({ nCaseid })), undefined, verdict.isAdmin);
+  await assertCaseAccessLimit(gate, db, userId, [...verdict.cases].map((nCaseid) => ({ nCaseid })), undefined, verdict.isAdmin, OWN_WORK_LIMIT);
   return { kept: asked, ownWork: asked.filter((id) => verdict.own.has(id)) };
 }

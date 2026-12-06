@@ -1,7 +1,9 @@
 /**
  * Per-case access limit, the pure part: which cases a request names (directly or through a child id), and the SQL
- * texts the server gate runs. No database, clock or Nest wiring here; the gate lives with the hosts.
+ * texts the server gate runs, and the route allow-list marker (a SetMetadata). No database, clock or other Nest wiring
+ * here; the gate lives with the hosts.
  */
+import { SetMetadata } from '@nestjs/common';
 
 export type CaseRefKind =
   | 'case' | 'bundleDetail' | 'bundle' | 'section' | 'session' | 'fact' | 'task' | 'export' | 'present' | 'upload';
@@ -113,20 +115,41 @@ export const CASE_OF_REFS_SQL: Readonly<Record<Exclude<CaseRefKind, 'case'>, str
  *  - bMember: the person has an ACTIVE TeamRelation row in the case (cStatus 'A'). Task 30 R1 (owner 2026-12-06,
  *    "Yes, block all"): a row with any other status counts as no membership anywhere case access is decided.
  *  - bEnded: their limit there has passed (et_case_access_ended); read only while CASE_ACCESS_ENFORCE is on.
- *  - bRevoked: they have rows in the case but none is active, and no session assignment there (a non-deleted session
- *    of the case with an RSessionDetail row for them: the assignment path of CASES_LIST_AUDIENCE_SQL). Such a person
- *    was made inactive and is refused every case-scoped request, whatever the switch says. What an absent row allows
- *    (the own-work exception: an assignment; a platform admin) stays allowed, so an assigned person is not revoked here.
+ *  - bRevoked: they have rows in the case but none is active. Such a person was made inactive and is refused every
+ *    case-scoped request, whatever the switch says. Task 30 fix round 1 (C1, controller ruling 2026-12-06): a session
+ *    assignment does not change this answer. An inactive row is treated exactly like no row, so what an assignment
+ *    allows a person with no row (the live session through the session gate, the own-work exception) is granted only
+ *    on the routes marked @CaseAccessAssignmentRoute and inside the own-work helpers, never case-wide.
  */
 export const CASE_ACCESS_STATE_BATCH_SQL =
   'SELECT ids.id::text AS "nCaseid", ' +
   'EXISTS (SELECT 1 FROM "TeamRelation" tr WHERE tr."nUserid" = $1::uuid AND tr."nCaseid" = ids.id AND tr."cStatus" = \'A\') AS "bMember", ' +
   'public.et_case_access_ended($1::uuid, ids.id) AS "bEnded", ' +
   '(EXISTS (SELECT 1 FROM "TeamRelation" tr WHERE tr."nUserid" = $1::uuid AND tr."nCaseid" = ids.id) ' +
-  'AND NOT EXISTS (SELECT 1 FROM "TeamRelation" tr WHERE tr."nUserid" = $1::uuid AND tr."nCaseid" = ids.id AND tr."cStatus" = \'A\') ' +
-  'AND NOT EXISTS (SELECT 1 FROM "RSessionMaster" r JOIN "RSessionDetail" d ON d."nSesid" = r."nSesid" ' +
-  'WHERE r."nCaseid" = ids.id AND r."dDelDt" IS NULL AND d."nUserid" = $1::uuid)) AS "bRevoked" ' +
+  'AND NOT EXISTS (SELECT 1 FROM "TeamRelation" tr WHERE tr."nUserid" = $1::uuid AND tr."nCaseid" = ids.id AND tr."cStatus" = \'A\')) AS "bRevoked" ' +
   'FROM unnest($2::uuid[]) WITH ORDINALITY AS ids(id, ord) ORDER BY ids.ord';
+
+/**
+ * Task 30 fix round 1 (C1, controller ruling 2026-12-06): the explicit allow-list of routes where a session assignment
+ * alone is a legitimate way in, so a person whose team rows in the case are all inactive gets there exactly what a
+ * person with no row gets (the route's own rule decides): the live session read through the session gate
+ * (SESSION_ACCESS_SQL and its list forms) and the own-object helpers (the B1 own-work exception). The case-access
+ * interceptor lets a `revoked` verdict through to such a handler only; every other route under the gate refuses it.
+ * The reason is required and is what the Task 30 report lists per route.
+ */
+export const CASE_ACCESS_ASSIGNMENT_ROUTE = 'etabella:case-access-assignment-route';
+
+export function CaseAccessAssignmentRoute(reason: string): MethodDecorator {
+  if (typeof reason !== 'string' || !reason.trim()) throw new Error('CaseAccessAssignmentRoute needs a reason');
+  return SetMetadata(CASE_ACCESS_ASSIGNMENT_ROUTE, reason.trim());
+}
+
+/** The allow-list reason a route handler carries, or null when it is not on the list. */
+export function caseAccessAssignmentRouteOf(handler: unknown): string | null {
+  if (typeof handler !== 'function') return null;
+  const reason = Reflect.getMetadata(CASE_ACCESS_ASSIGNMENT_ROUTE, handler);
+  return typeof reason === 'string' && reason ? reason : null;
+}
 
 export const CASE_ACCESS_ENDED_CODE = 'case_access_ended';
 export const CASE_ACCESS_ENDED_MESSAGE = 'Your access to this case has ended.';

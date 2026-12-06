@@ -19,6 +19,7 @@ import {
   CASE_ACCESS_ENDED_MESSAGE,
   CASE_ACCESS_REVOKED_CODE,
   CASE_ACCESS_REVOKED_MESSAGE,
+  caseAccessAssignmentRouteOf,
 } from '@app/permissions';
 import { CaseAccessGateService, CaseAccessVerdict } from './case-access-gate';
 
@@ -134,6 +135,9 @@ export class CaseAccessInterceptor implements NestInterceptor {
       mergeMap(raw => {
         // An ended answer never refuses while the switch is off, whatever the gate said.
         const verdict: CaseAccessVerdict = !limit && raw.kind === 'ended' ? { kind: 'pass' } : raw;
+        // Task 30 fix round 1 (C1): on a route of the assignment allow-list (@CaseAccessAssignmentRoute) a person whose
+        // rows in the case are all inactive gets what a person with no row gets: the route's own rule decides.
+        if (verdict.kind === 'revoked' && caseAccessAssignmentRouteOf(context.getHandler?.())) return next.handle();
         if (verdict.kind === 'revoked') {
           this.logger.warn(`case access revoked (inactive team row): user=${userId} case=${verdict.nCaseid} route=${typeof pattern === 'string' ? pattern : '-'}`);
         }

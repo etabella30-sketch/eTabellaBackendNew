@@ -205,3 +205,66 @@ describe('case-object team read (Task 20 fix round 3, B2)', () => {
     });
   });
 });
+
+/*
+ * Task 30 fix round 1 (C1, controller ruling 2026-12-06): an inactive row is treated exactly like no row. The gate
+ * now answers `revoked` for an inactive person even when they are session-assigned, so the own-work helpers take that
+ * answer as "no team row" (the own-work text decides, as for a removed person). Equal outcomes are asserted.
+ */
+describe('own work of an inactive, session-assigned owner = own work of a removed, session-assigned owner (Task 30 fix round 1, C1)', () => {
+  const saved = process.env.CASE_ACCESS_ENFORCE;
+  const D_A_OWN_INACTIVE = 'd0000000-0000-4000-8000-0000000000a4';
+  beforeEach(() => {
+    process.env.CASE_ACCESS_ENFORCE = 'true';
+    ASSIGNED[INACTIVE] = [CASE_A];
+    DOC_CASE[D_A_OWN_INACTIVE] = CASE_A;
+    OWNER[D_A_OWN_INACTIVE] = INACTIVE;
+    jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+  });
+  afterEach(() => {
+    if (saved === undefined) delete process.env.CASE_ACCESS_ENFORCE; else process.env.CASE_ACCESS_ENFORCE = saved;
+    delete ASSIGNED[INACTIVE];
+    delete DOC_CASE[D_A_OWN_INACTIVE];
+    delete OWNER[D_A_OWN_INACTIVE];
+    jest.restoreAllMocks();
+  });
+  /** The gate as the new batch SQL answers it: INACTIVE has a CASE_A row and none active, so revoked there. */
+  const withRevokedGate = (b: ReturnType<typeof build>) => {
+    b.world.gate.check.mockImplementation(async (caller: any, sources: any[]) =>
+      (caller?.userId === INACTIVE && sources.some((s) => s?.nCaseid === CASE_A) ? { kind: 'revoked', nCaseid: CASE_A } : { kind: 'pass' }));
+    return b;
+  };
+  const settle = (p: Promise<unknown>) => p.then((value) => ({ ok: true, value }), (e: any) => ({ ok: false, status: e?.getStatus?.(), body: e?.getResponse?.() }));
+
+  it('own FACT: served to the inactive assigned owner exactly as to the removed assigned owner', async () => {
+    const inactive = await settle(assertCanReadFactAsTeam(withRevokedGate(build()).world.gate, withRevokedGate(build()).db, INACTIVE, F_A_OWN_INACTIVE, REFUSED));
+    const b = withRevokedGate(build());
+    const inactiveSame = await settle(assertCanReadFactAsTeam(b.world.gate, b.db, INACTIVE, F_A_OWN_INACTIVE, REFUSED));
+    const r = build();
+    const removed = await settle(assertCanReadFactAsTeam(r.world.gate, r.db, STRANGER, F_A_OWN_STRANGER, REFUSED));
+    expect(inactiveSame).toEqual(removed);
+    expect(inactive).toEqual(removed);
+    expect(removed).toEqual({ ok: true, value: undefined });
+  });
+
+  it('own DocLink: kept for the inactive assigned owner exactly as for the removed assigned owner', async () => {
+    const b = withRevokedGate(build());
+    const inactive = await teamReadableDocLinkIds(b.world.gate, b.db, INACTIVE, [D_A_OWN_INACTIVE, D_A]);
+    const r = build();
+    const removed = await teamReadableDocLinkIds(r.world.gate, r.db, STRANGER, [D_A_OWN_STRANGER, D_A]);
+    expect(inactive).toEqual([D_A_OWN_INACTIVE]);
+    expect(removed).toEqual([D_A_OWN_STRANGER]);
+  });
+
+  it('a FACT the inactive person does not own is still refused (only own work survives)', async () => {
+    const b = withRevokedGate(build());
+    await expect(assertCanReadFactAsTeam(b.world.gate, b.db, INACTIVE, F_A, REFUSED)).rejects.toEqual(refusal);
+  });
+
+  it('an active member is unchanged: served through membership, the gate asked as before', async () => {
+    const b = build();
+    await expect(assertCanReadFactAsTeam(b.world.gate, b.db, MEMBER, F_A, REFUSED)).resolves.toBeUndefined();
+    expect(b.world.gate.check).toHaveBeenCalledWith({ userId: MEMBER, isAdmin: false }, [{ nCaseid: CASE_A }]);
+  });
+});

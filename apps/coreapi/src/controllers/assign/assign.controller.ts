@@ -7,6 +7,7 @@ import { AssignBundlesReq, AssignBundlesRes, assigncontactReq, AssignCustomBundl
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { LogInterceptor } from '@app/global/interceptor/log.interceptor';
 import { ApiId } from '@app/global/decorator/apiid';
+import { CaseAccessAssignmentRoute } from '@app/permissions';
 
 /** The refusal of an assign write that names a document the caller may not change (Task 26). */
 const DOCS_CHANGE_REFUSED = 'You are not permitted to change these documents';
@@ -51,6 +52,7 @@ export class AssignController {
     @Post('assignContact')
     @UseInterceptors(LogInterceptor)
     @ApiId(59)
+    @CaseAccessAssignmentRoute('own rows of documents: the B1 own-work rule decides (teamCaseObjectIds / assertCanChangeCaseObjectsAsTeam)')
     async assignContact(@Body() body: assigncontactReq): Promise<any> {
         await this.assertCanChangeDocs(body?.nMasterid, jsonIdList(body?.jFiles) ?? [body?.jFiles]);
         return await this.assignService.assignContact(body);
@@ -66,6 +68,7 @@ export class AssignController {
     @Post('assigntag')
     @UseInterceptors(LogInterceptor)
     @ApiId(64)
+    @CaseAccessAssignmentRoute('own rows of documents: the B1 own-work rule decides (teamCaseObjectIds / assertCanChangeCaseObjectsAsTeam)')
     async assigtag(@Body() body: assignTagReq): Promise<any> {
         await this.assertCanChangeDocs(body?.nMasterid, jsonIdList(body?.jFiles) ?? [body?.jFiles]);
         return await this.assignService.assignTag(body);
@@ -74,6 +77,7 @@ export class AssignController {
     @Post('unassigntag')
     @UseInterceptors(LogInterceptor)
     @ApiId(83)
+    @CaseAccessAssignmentRoute('own rows of documents: the B1 own-work rule decides (teamCaseObjectIds / assertCanChangeCaseObjectsAsTeam)')
     async unassigtag(@Body() body: unassignTagReq): Promise<any> {
         await this.assertCanChangeDocs(body?.nMasterid, idArray(body?.jBDids));
         return await this.assignService.unassignTag(body);
@@ -93,6 +97,7 @@ export class AssignController {
     @Post('unassigncontact')
     @UseInterceptors(LogInterceptor)
     @ApiId(82)
+    @CaseAccessAssignmentRoute('own rows of documents: the B1 own-work rule decides (teamCaseObjectIds / assertCanChangeCaseObjectsAsTeam)')
     async unassigcontact(@Body() body: unassignContactReq): Promise<any> {
         await this.assertCanChangeDocs(body?.nMasterid, idArray(body?.jBDids));
         return await this.assignService.unassignContact(body);
@@ -106,6 +111,7 @@ export class AssignController {
 
 
     @Get('viewcontact')
+    @CaseAccessAssignmentRoute('own rows of documents: the B1 own-work rule decides (teamCaseObjectIds / assertCanChangeCaseObjectsAsTeam)')
     async viewcontact(@Query() query: ViewContactReq): Promise<any> {
         const docs = await this.readableDocs(query);
         if (docs === 'failed') return { ...FETCH_FAILED };
@@ -115,6 +121,7 @@ export class AssignController {
 
 
     @Get('viewTask')
+    @CaseAccessAssignmentRoute('own rows of documents: the B1 own-work rule decides (teamCaseObjectIds / assertCanChangeCaseObjectsAsTeam)')
     async viewTask(@Query() query: ViewTaskReq): Promise<any> {
         const docs = await this.readableDocs(query);
         if (docs === 'failed') return { ...FETCH_FAILED };
@@ -146,6 +153,7 @@ export class AssignController {
 
 
     @Get('viewtag')
+    @CaseAccessAssignmentRoute('own rows of documents: the B1 own-work rule decides (teamCaseObjectIds / assertCanChangeCaseObjectsAsTeam)')
     async viewtag(@Query() query: ViewContactReq): Promise<any> {
         const docs = await this.readableDocs(query);
         if (docs === 'failed') return { ...FETCH_FAILED };
