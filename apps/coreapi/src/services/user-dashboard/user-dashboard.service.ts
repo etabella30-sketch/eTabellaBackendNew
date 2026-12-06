@@ -3,6 +3,7 @@ import { BadRequestException, Injectable, InternalServerErrorException } from '@
 import { activityFeedReq, dashInfoReq, endedCasesReq, userCaseListReq } from '../../interfaces/user-dashboard.interface';
 import { ACTIVITY_FEED, ACTIVITY_PAGE_DEFAULT, ACTIVITY_PAGE_MAX, ACTIVITY_WINDOW_DAYS } from './activity-feed.query';
 import { visibleDashSessions } from './dash-sessions-access';
+import { effectiveZone, readCaseZones } from '../team/team-setup/access-limit-zone';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CURSOR_ID = /^[a-z]+:[0-9A-Za-z:-]{1,150}$/;
@@ -64,7 +65,22 @@ export class UserDashboardService {
     /** The cases where the caller's access has ended (the notice page lists them). */
     async getEndedCases(query: endedCasesReq): Promise<any> {
         const res = await this.db.executeRef('user_endedcases', query);
-        return res.success && res.data?.[0]?.[0] ? res.data[0][0] : { msg: -1, value: 'Could not read the ended cases' };
+        const page = res.success ? res.data?.[0]?.[0] : undefined;
+        if (!page) return { msg: -1, value: 'Could not read the ended cases' };
+        return this.withCaseZones(page);
+    }
+
+    /**
+     * Task 27 fix round 1 (I1): every row gets cTimezone, the zone the card shows the last valid day in (the case zone,
+     * else the server default, else UTC; as admin-dashboard.service). One query; a failed read leaves the page as is.
+     */
+    private async withCaseZones(page: any): Promise<any> {
+        const rows: any[] = Array.isArray(page?.jRows) ? page.jRows : [];
+        const ids = [...new Set(rows.map((r) => r?.nCaseid).filter((id: unknown): id is string => typeof id === 'string'))];
+        if (!ids.length) return page;
+        const zones = await readCaseZones(this.db, ids);
+        if (!zones) return page;
+        return { ...page, jRows: rows.map((r) => ({ ...r, cTimezone: effectiveZone(zones.get(String(r?.nCaseid).toLowerCase())) })) };
     }
 
 
