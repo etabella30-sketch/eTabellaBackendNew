@@ -238,6 +238,17 @@ describe('F1 by-id open: every single-session HTTP check (callerCanSeeSession)',
     return { db, read, log, sessions, feed, feeds, tsvc, transcripts, gate };
   }
 
+  // Task 30 fix round 2 (realtimedatabysesid ruling): served only for the caller's assigned session. The gate asks
+  // SESSION_ACCESS_SQL for the REQUESTED nSesid, so an inactive or removed person assigned to S2 is refused S1.
+  it.each([['inactive + assigned to S2', INACTIVE_ASSIGNED], ['removed + assigned to S2', REMOVED_ASSIGNED]])(
+    'GET session/realtimedatabysesid: %s gets S2 and is refused S1 of the same case', async (_who, id) => {
+      const { read, sessions } = build();
+      expect(await sessions.getRealtimeSessionData({ nSesid: S2 } as any, req(user(id)))).toEqual(SECRET);
+      expect(await sessions.getRealtimeSessionData({ nSesid: S1 } as any, req(user(id)))).toEqual({ msg: -1 });
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(read).toHaveBeenCalledWith(expect.objectContaining({ nSesid: S2 }));
+    });
+
   describe.each(PEOPLE)('%s', (_who, u, served) => {
     it('GET session/realtimedatabysesid (the transcript of a session by id)', async () => {
       const { read, sessions } = build();
