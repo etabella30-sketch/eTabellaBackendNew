@@ -318,8 +318,23 @@ export class CaseAccessGate {
   ): Promise<Map<string, { bEnded: boolean }> | null> {
     // Task 31 fix round 1 (I2, Q1 / Q3): owner + assignment only. A FACT or task of the case named in the request must
     // be the person's own; one that reaches them only because it was shared with them leaves the case uncovered.
-    const blocked = await this.blockedCases(userId, outsideRefs(refs, caseOfRef, new Set(outside)), CASE_SCOPE_KINDS);
+    const inOutside = outsideRefs(refs, caseOfRef, new Set(outside));
+    const blocked = await this.blockedCases(userId, inOutside, CASE_SCOPE_KINDS);
     if (blocked === null) return null;
+    // Task 31 fix round 2 (re-review out of scope 3): every session the request names in such a case must be one the
+    // person is assigned to (an assignment to another session of the case does not reach this one; marknav/place).
+    const sessions = inOutside.filter(({ ref, nCaseid }) => ref.kind === 'session' && !blocked.has(nCaseid));
+    if (sessions.length) {
+      const ids = sessions.map(({ ref }) => ref.id);
+      const rows = await this.deps.query(limit ? CASE_ACCESS_SESSION_ASSIGNED_SQL : CASE_ACCESS_SESSION_ASSIGNED_MEMBERSHIP_SQL, [userId, ids]);
+      if (!Array.isArray(rows) || rows.length !== ids.length) return null;
+      for (let i = 0; i < ids.length; i++) {
+        const row = rows[i];
+        if (row === null || typeof row !== 'object' || !sameId(row.nSesid, ids[i])) return null;
+        if (typeof row.bAssigned !== 'boolean') return null;
+        if (!(row.bAssigned && sameId(row.nCaseid, sessions[i].nCaseid))) blocked.add(sessions[i].nCaseid as string);
+      }
+    }
     outside = outside.filter((nCaseid) => !blocked.has(nCaseid));
     if (!outside.length) return new Map();
     const rows = await this.deps.query(limit ? CASE_ACCESS_CASE_ASSIGNED_SQL : CASE_ACCESS_CASE_ASSIGNED_MEMBERSHIP_SQL, [userId, [...outside]]);
