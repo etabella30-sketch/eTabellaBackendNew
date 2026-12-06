@@ -8,6 +8,9 @@
  * rule then decides, and a route still running an any-status text lets the inactive member through here.
  * Task 20 fix round 3b (M1): the ended test is read from the text too; a text without public.et_case_access_ended
  * (CASES_LIST_AUDIENCE_LIMIT_OFF_SQL, asked while CASE_ACCESS_ENFORCE is off) lets an ended person through here.
+ * Task 31 fix round 2 (I3): a row with `preference: true` is one an issue path wrote ("bAssigned" false: issue/setdefault,
+ * issue/updateHighlightIssueIds); it opens nothing for a text that tests `d."bAssigned" IS TRUE`, and still does for a
+ * text without the test, so a reader that forgot the marker fails here.
  * Any other text goes to `other` (default: { success: false }, as an unknown query fails).
  */
 
@@ -17,7 +20,7 @@ export interface SessionRuleWorld {
   /** TeamRelation rows. */
   readonly team: ReadonlyArray<{ readonly nUserid: string; readonly nCaseid: string; readonly cStatus: string }>;
   /** RSessionDetail rows; `deleted` = "dDelDt" set (taken off the session; counts only for a text without the test). */
-  readonly assigned: ReadonlyArray<{ readonly nUserid: string; readonly nSesid: string; readonly deleted?: boolean }>;
+  readonly assigned: ReadonlyArray<{ readonly nUserid: string; readonly nSesid: string; readonly deleted?: boolean; readonly preference?: boolean }>;
   /** (user, case) pairs whose access has ended; as public.et_case_access_ended, only for a user with a team row there. */
   readonly ended?: ReadonlyArray<{ readonly nUserid: string; readonly nCaseid: string }>;
 }
@@ -49,6 +52,11 @@ export function skipsDeletedAssignments(text: string): boolean {
   return /\bd\."dDelDt" IS NULL/.test(norm(text));
 }
 
+/** Does the text's assignment clause require the assignment marker (`d."bAssigned" IS TRUE`; Task 31 fix round 2, I3)? */
+export function requiresAssignmentMarker(text: string): boolean {
+  return /\bd\."bAssigned" IS TRUE/.test(norm(text));
+}
+
 /** Does the text carry the access-limit test (public.et_case_access_ended)? */
 export function hasEndedTest(text: string): boolean {
   return norm(text).includes('public.et_case_access_ended');
@@ -66,8 +74,9 @@ export function answerSessionRule(world: SessionRuleWorld, text: string, params:
   const ended = (nCaseid: string) =>
     endedTest && hasRow(nCaseid, false) && (world.ended ?? []).some((e) => lc(e.nUserid) === user && lc(e.nCaseid) === nCaseid);
   const liveOnly = skipsDeletedAssignments(text);
+  const markerOnly = requiresAssignmentMarker(text);
   const assignedTo = (nSesid: string) =>
-    world.assigned.some((a) => lc(a.nUserid) === user && lc(a.nSesid) === nSesid && !(liveOnly && a.deleted));
+    world.assigned.some((a) => lc(a.nUserid) === user && lc(a.nSesid) === nSesid && !(liveOnly && a.deleted) && !(markerOnly && a.preference));
   const caseOfLive = (nSesid: string): string | null => {
     const row = world.sessions[nSesid];
     return row && !row.deleted ? lc(row.nCaseid) : null;

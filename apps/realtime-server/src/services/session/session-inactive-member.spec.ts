@@ -7,9 +7,9 @@ import { assertCallerCanDownloadExport, EXPORT_CALLER_ACCOUNT_SQL, EXPORT_FILE_S
 import { callerCanReadTranscriptFile, TRANSCRIPT_SESSION_BY_ID_SQL, TRANSCRIPT_SESSIONS_BY_PATH_SQL } from '../transcript/transcript-access';
 import { UsersService } from '../users/users.service';
 import { assertCanAddQuickMark, QUICK_MARK_SESSION_SQL } from './quick-mark-gate';
-import { callerCanSeeSession, CASE_SESSIONS_SCOPE_SQL, CASES_SESSIONS_SCOPE_SQL, LIVE_SESSIONS_SQL } from './session-access-gate';
+import { callerCanSeeSession, CASE_SESSIONS_AUDIENCE_SQL, CASE_SESSIONS_SCOPE_SQL, CASES_SESSIONS_SCOPE_SQL, LIVE_SESSIONS_SQL } from './session-access-gate';
 import { SessionService } from './session.service';
-import { isActiveOnlyRule, sessionRuleRowQuery, SessionRuleWorld } from './session-rule-world-spec';
+import { answerSessionRule, isActiveOnlyRule, sessionRuleRowQuery, SessionRuleWorld } from './session-rule-world-spec';
 
 /*
  * Task 20 fix round 2, F1 (owner 2026-12-05 "Yes, refuse those too"): an inactive TeamRelation row ALONE no longer
@@ -443,5 +443,39 @@ describe('Task 30 fix round 1 (Minor M1): an assignment the session editor remov
   it('a live assignment still opens the session (unchanged)', async () => {
     expect(await callerCanSeeSession(db as any, user(INACTIVE_ASSIGNED) as any, S2)).toBe(true);
     expect(await callerCanSeeSession(db as any, user(ACTIVE) as any, S2)).toBe(true);
+  });
+});
+
+describe('Task 31 fix round 2 (I3, owner 2026-12-06 "Add a marker"): a row an issue path wrote is not an assignment', () => {
+  const ISSUE_ONLY_REMOVED = '99999999-9999-4999-8999-999999999991'; // no team row; only a setdefault row on S2 ("bAssigned" false)
+  const ISSUE_ONLY_INACTIVE = '99999999-9999-4999-8999-999999999992'; // CASE row 'I'; only a setdefault row on S2
+  const I3_WORLD: SessionRuleWorld = {
+    ...WORLD,
+    team: [...WORLD.team, { nUserid: ISSUE_ONLY_INACTIVE, nCaseid: CASE, cStatus: 'I' }],
+    assigned: [...WORLD.assigned,
+      { nUserid: ISSUE_ONLY_REMOVED, nSesid: S2, preference: true },
+      { nUserid: ISSUE_ONLY_INACTIVE, nSesid: S2, preference: true }],
+  };
+  const db = { rowQuery: sessionRuleRowQuery(I3_WORLD) };
+
+  it('a removed or inactive member whose only row came from issue/setdefault cannot open the session', async () => {
+    expect(await callerCanSeeSession(db as any, user(ISSUE_ONLY_REMOVED) as any, S2)).toBe(false);
+    expect(await callerCanSeeSession(db as any, user(ISSUE_ONLY_INACTIVE) as any, S2)).toBe(false);
+  });
+
+  it('nor is the case listed to them by its session audience', () => {
+    expect(answerSessionRule(I3_WORLD, CASE_SESSIONS_AUDIENCE_SQL, [CASE, ISSUE_ONLY_REMOVED])?.data).toEqual([]);
+  });
+
+  it('a real assignee (marker set) is still served; an active member too', async () => {
+    expect(await callerCanSeeSession(db as any, user(INACTIVE_ASSIGNED) as any, S2)).toBe(true);
+    expect(await callerCanSeeSession(db as any, user(REMOVED_ASSIGNED) as any, S2)).toBe(true);
+    expect(await callerCanSeeSession(db as any, user(ACTIVE) as any, S2)).toBe(true);
+  });
+
+  it('the check itself: a text without the marker test lets the issue-only row through (what the fix closes)', () => {
+    const noMarker = CASE_SESSIONS_AUDIENCE_SQL.replace(/ AND d\."bAssigned" IS TRUE/g, '');
+    expect(noMarker).not.toContain('"bAssigned"');
+    expect(answerSessionRule(I3_WORLD, noMarker, [CASE, ISSUE_ONLY_REMOVED])?.data.length).toBe(1);
   });
 });

@@ -41,12 +41,12 @@ export const LEGACY_ENTRY_CASE_SQL = `SELECT c."nCaseid"::text AS "caseId"
  WHERE c."nCaseid"=$1 AND (u."isAdmin" IS TRUE
  OR EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid"=c."nCaseid" AND t."nUserid"=$2 AND t."cStatus"='A')
  OR EXISTS (SELECT 1 FROM "RSessionMaster" r JOIN "RSessionDetail" d ON d."nSesid"=r."nSesid"
- WHERE r."nCaseid"=c."nCaseid" AND r."dDelDt" IS NULL AND d."nUserid"=$2 AND d."dDelDt" IS NULL))`;
+ WHERE r."nCaseid"=c."nCaseid" AND r."dDelDt" IS NULL AND d."nUserid"=$2 AND d."dDelDt" IS NULL AND d."bAssigned" IS TRUE))`;
 
 export const LEGACY_ENTRY_SESSIONS_SQL = `SELECT r."nSesid"::text AS "sessionId",r."cStatus" AS status,r."cName" AS name,
  (u."isAdmin" IS TRUE
  OR EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid"=r."nCaseid" AND t."nUserid"=$2 AND t."cStatus"='A')
- OR EXISTS (SELECT 1 FROM "RSessionDetail" d WHERE d."nSesid"=r."nSesid" AND d."nUserid"=$2 AND d."dDelDt" IS NULL)) AS eligible
+ OR EXISTS (SELECT 1 FROM "RSessionDetail" d WHERE d."nSesid"=r."nSesid" AND d."nUserid"=$2 AND d."dDelDt" IS NULL AND d."bAssigned" IS TRUE)) AS eligible
  FROM "RSessionMaster" r JOIN "UserMaster" u ON u."nUserid"=$2
  WHERE r."nCaseid"=$1 AND r."dDelDt" IS NULL`;
 

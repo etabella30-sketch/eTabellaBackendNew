@@ -156,7 +156,7 @@ describe('the access-limit clause in the session access SQL', () => {
   it('SESSION_ACCESS_SQL', () => {
     expect(norm(SESSION_ACCESS_SQL)).toBe(norm(`SELECT 1 FROM "RSessionMaster" r
  WHERE r."nSesid" = $1 AND r."dDelDt" IS NULL
-   AND (EXISTS (SELECT 1 FROM "RSessionDetail" d WHERE d."nSesid" = r."nSesid" AND d."nUserid" = $2 AND d."dDelDt" IS NULL
+   AND (EXISTS (SELECT 1 FROM "RSessionDetail" d WHERE d."nSesid" = r."nSesid" AND d."nUserid" = $2 AND d."dDelDt" IS NULL AND d."bAssigned" IS TRUE
                    AND NOT public.et_case_access_ended($2, r."nCaseid"))
      OR EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = r."nCaseid" AND t."nUserid" = $2 AND t."cStatus" = 'A'
                    AND NOT public.et_case_access_ended($2, r."nCaseid")))
@@ -167,7 +167,7 @@ describe('the access-limit clause in the session access SQL', () => {
   it('SESSIONS_ACCESS_BATCH_SQL', () => {
     expect(norm(SESSIONS_ACCESS_BATCH_SQL)).toBe(norm(`SELECT r."nSesid" FROM "RSessionMaster" r
  WHERE r."nSesid" = ANY($1::uuid[]) AND r."dDelDt" IS NULL
-   AND (EXISTS (SELECT 1 FROM "RSessionDetail" d WHERE d."nSesid" = r."nSesid" AND d."nUserid" = $2 AND d."dDelDt" IS NULL
+   AND (EXISTS (SELECT 1 FROM "RSessionDetail" d WHERE d."nSesid" = r."nSesid" AND d."nUserid" = $2 AND d."dDelDt" IS NULL AND d."bAssigned" IS TRUE
                    AND NOT public.et_case_access_ended($2, r."nCaseid"))
      OR EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = r."nCaseid" AND t."nUserid" = $2 AND t."cStatus" = 'A'
                    AND NOT public.et_case_access_ended($2, r."nCaseid")))`));
@@ -179,7 +179,7 @@ describe('the access-limit clause in the session access SQL', () => {
  WHERE EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = $1 AND t."nUserid" = $2 AND t."cStatus" = 'A'
                   AND NOT public.et_case_access_ended($2, $1))
     OR EXISTS (SELECT 1 FROM "RSessionMaster" r JOIN "RSessionDetail" d ON d."nSesid" = r."nSesid"
-                WHERE r."nCaseid" = $1 AND r."dDelDt" IS NULL AND d."nUserid" = $2 AND d."dDelDt" IS NULL
+                WHERE r."nCaseid" = $1 AND r."dDelDt" IS NULL AND d."nUserid" = $2 AND d."dDelDt" IS NULL AND d."bAssigned" IS TRUE
                   AND NOT public.et_case_access_ended($2, $1))`));
   });
 
@@ -188,7 +188,7 @@ describe('the access-limit clause in the session access SQL', () => {
  WHERE EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = c.id AND t."nUserid" = $2 AND t."cStatus" = 'A'
                   AND NOT public.et_case_access_ended($2, c.id))
     OR EXISTS (SELECT 1 FROM "RSessionMaster" r JOIN "RSessionDetail" d ON d."nSesid" = r."nSesid"
-                WHERE r."nCaseid" = c.id AND r."dDelDt" IS NULL AND d."nUserid" = $2 AND d."dDelDt" IS NULL
+                WHERE r."nCaseid" = c.id AND r."dDelDt" IS NULL AND d."nUserid" = $2 AND d."dDelDt" IS NULL AND d."bAssigned" IS TRUE
                   AND NOT public.et_case_access_ended($2, c.id))`));
   });
 

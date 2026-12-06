@@ -69,7 +69,7 @@ export const sameId = (a: unknown, b: unknown): boolean =>
  */
 export const SESSION_ACCESS_SQL = `SELECT 1 FROM "RSessionMaster" r
  WHERE r."nSesid" = $1 AND r."dDelDt" IS NULL
-   AND (EXISTS (SELECT 1 FROM "RSessionDetail" d WHERE d."nSesid" = r."nSesid" AND d."nUserid" = $2 AND d."dDelDt" IS NULL
+   AND (EXISTS (SELECT 1 FROM "RSessionDetail" d WHERE d."nSesid" = r."nSesid" AND d."nUserid" = $2 AND d."dDelDt" IS NULL AND d."bAssigned" IS TRUE
                   AND NOT public.et_case_access_ended($2, r."nCaseid"))
      OR EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = r."nCaseid" AND t."nUserid" = $2 AND t."cStatus" = 'A'
                   AND NOT public.et_case_access_ended($2, r."nCaseid")))

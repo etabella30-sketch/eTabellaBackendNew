@@ -151,7 +151,7 @@ export const CASE_SESSIONS_AUDIENCE_SQL = `SELECT 1
  WHERE EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = $1 AND t."nUserid" = $2 AND t."cStatus" = 'A'
                  AND NOT public.et_case_access_ended($2, $1))
     OR EXISTS (SELECT 1 FROM "RSessionMaster" r JOIN "RSessionDetail" d ON d."nSesid" = r."nSesid"
-                WHERE r."nCaseid" = $1 AND r."dDelDt" IS NULL AND d."nUserid" = $2 AND d."dDelDt" IS NULL
+                WHERE r."nCaseid" = $1 AND r."dDelDt" IS NULL AND d."nUserid" = $2 AND d."dDelDt" IS NULL AND d."bAssigned" IS TRUE
                   AND NOT public.et_case_access_ended($2, $1))`;
 
 /**
@@ -162,7 +162,7 @@ export const CASE_SESSIONS_AUDIENCE_SQL = `SELECT 1
  */
 export const CASE_SESSIONS_SCOPE_SQL = `SELECT EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = $1 AND t."nUserid" = $2 AND t."cStatus" = 'A') AS "bMember",
  COALESCE((SELECT array_agg(DISTINCT d."nSesid"::text) FROM "RSessionDetail" d JOIN "RSessionMaster" r ON r."nSesid" = d."nSesid"
-            WHERE r."nCaseid" = $1 AND r."dDelDt" IS NULL AND d."nUserid" = $2 AND d."dDelDt" IS NULL), '{}') AS "aAssigned"`;
+            WHERE r."nCaseid" = $1 AND r."dDelDt" IS NULL AND d."nUserid" = $2 AND d."dDelDt" IS NULL AND d."bAssigned" IS TRUE), '{}') AS "aAssigned"`;
 
 /**
  * N1: `rows` (a case's session list) cut to what the caller may see: everything for a platform admin or an active
@@ -191,7 +191,7 @@ export async function scopeCaseSessionRows(db: RowQueryDb, user: RealtimeUser | 
 export const CASES_SESSIONS_SCOPE_SQL = `SELECT c.id::text AS "nCaseid",
  EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = c.id AND t."nUserid" = $2 AND t."cStatus" = 'A') AS "bMember",
  COALESCE((SELECT array_agg(DISTINCT d."nSesid"::text) FROM "RSessionDetail" d JOIN "RSessionMaster" r ON r."nSesid" = d."nSesid"
-            WHERE r."nCaseid" = c.id AND r."dDelDt" IS NULL AND d."nUserid" = $2 AND d."dDelDt" IS NULL), '{}') AS "aAssigned"
+            WHERE r."nCaseid" = c.id AND r."dDelDt" IS NULL AND d."nUserid" = $2 AND d."dDelDt" IS NULL AND d."bAssigned" IS TRUE), '{}') AS "aAssigned"
  FROM unnest($1::uuid[]) AS c(id)`;
 
 /**
@@ -334,7 +334,7 @@ export const ISSUE_DETAIL_SCOPE_SQL = `SELECT d."nSessionid"::text AS "nSesid", 
        d."nUserid"::text AS "nOwner",
        (COALESCE(d."nCaseid", r."nCaseid") IS NOT NULL
         AND (EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = COALESCE(d."nCaseid", r."nCaseid") AND t."nUserid" = d."nUserid" AND t."cStatus" = 'A')
-          OR EXISTS (SELECT 1 FROM "RSessionDetail" sd WHERE sd."nSesid" = r."nSesid" AND sd."nUserid" = d."nUserid" AND sd."dDelDt" IS NULL AND r."dDelDt" IS NULL))
+          OR EXISTS (SELECT 1 FROM "RSessionDetail" sd WHERE sd."nSesid" = r."nSesid" AND sd."nUserid" = d."nUserid" AND sd."dDelDt" IS NULL AND sd."bAssigned" IS TRUE AND r."dDelDt" IS NULL))
         AND NOT public.et_case_access_ended(d."nUserid", COALESCE(d."nCaseid", r."nCaseid"))) AS "bOwnerOpen"
   FROM "RIssueDetail" d LEFT JOIN "RSessionMaster" r ON r."nSesid" = d."nSessionid"
  WHERE d."nIDid" = $1 LIMIT 1`;
@@ -443,7 +443,7 @@ const MARK_TARGET_CHECK_FAILED = 'Could not check access to this case';
 export const MARK_INSERT_TARGET_SQL = `SELECT
   EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true) AS "bAdmin",
   (EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = r."nCaseid" AND t."nUserid" = $1::uuid AND t."cStatus" = 'A')
-   OR EXISTS (SELECT 1 FROM "RSessionDetail" d WHERE d."nSesid" = r."nSesid" AND d."nUserid" = $1::uuid AND d."dDelDt" IS NULL)) AS "bPath",
+   OR EXISTS (SELECT 1 FROM "RSessionDetail" d WHERE d."nSesid" = r."nSesid" AND d."nUserid" = $1::uuid AND d."dDelDt" IS NULL AND d."bAssigned" IS TRUE)) AS "bPath",
   public.et_case_access_ended($1::uuid, r."nCaseid") AS "bEnded"
  FROM "RSessionMaster" r
  WHERE r."nSesid" = $3::uuid AND r."nCaseid" = $2::uuid AND r."dDelDt" IS NULL

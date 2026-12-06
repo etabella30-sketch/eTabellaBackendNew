@@ -210,7 +210,7 @@ export function caseAccessSessionRouteOf(handler: unknown): CaseAccessSessionRou
  */
 export const CASE_ACCESS_SESSION_ASSIGNED_SQL =
   'SELECT ids.id::text AS "nSesid", r."nCaseid"::text AS "nCaseid", ' +
-  'COALESCE(EXISTS (SELECT 1 FROM "RSessionDetail" d WHERE d."nSesid" = r."nSesid" AND d."nUserid" = $1::uuid AND d."dDelDt" IS NULL), false) AS "bAssigned", ' +
+  'COALESCE(EXISTS (SELECT 1 FROM "RSessionDetail" d WHERE d."nSesid" = r."nSesid" AND d."nUserid" = $1::uuid AND d."dDelDt" IS NULL AND d."bAssigned" IS TRUE), false) AS "bAssigned", ' +
   'COALESCE(public.et_case_access_ended($1::uuid, r."nCaseid"), false) AS "bEnded" ' +
   'FROM unnest($2::uuid[]) WITH ORDINALITY AS ids(id, ord) ' +
   'LEFT JOIN "RSessionMaster" r ON r."nSesid" = ids.id AND r."dDelDt" IS NULL ORDER BY ids.ord';
@@ -227,7 +227,7 @@ export const CASE_ACCESS_SESSION_ASSIGNED_MEMBERSHIP_SQL = CASE_ACCESS_SESSION_A
 export const CASE_ACCESS_CASE_ASSIGNED_SQL =
   'SELECT ids.id::text AS "nCaseid", ' +
   'EXISTS (SELECT 1 FROM "RSessionMaster" r JOIN "RSessionDetail" d ON d."nSesid" = r."nSesid" ' +
-  'WHERE r."nCaseid" = ids.id AND r."dDelDt" IS NULL AND d."nUserid" = $1::uuid AND d."dDelDt" IS NULL) AS "bAssigned", ' +
+  'WHERE r."nCaseid" = ids.id AND r."dDelDt" IS NULL AND d."nUserid" = $1::uuid AND d."dDelDt" IS NULL AND d."bAssigned" IS TRUE) AS "bAssigned", ' +
   'public.et_case_access_ended($1::uuid, ids.id) AS "bEnded" ' +
   'FROM unnest($2::uuid[]) WITH ORDINALITY AS ids(id, ord) ORDER BY ids.ord';
 
