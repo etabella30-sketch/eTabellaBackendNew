@@ -6,6 +6,7 @@ import {
   CASE_OF_SECTION_SQL,
   CASE_SESSIONS_AUDIENCE_SQL,
   CASE_SESSIONS_SCOPE_SQL,
+  CASES_SESSIONS_SCOPE_SQL,
   CASES_SESSIONS_AUDIENCE_BATCH_SQL,
 } from './session-access-gate';
 import { SessionService } from './session.service';
@@ -50,6 +51,10 @@ function build(opts: { lookupFails?: boolean } = {}) {
       if (text === CASE_SESSIONS_SCOPE_SQL) {
         // Task 30 fix round 2 (N1): ME is assigned to session S_ASSIGNED of ASSIGNED_CASE only.
         return { success: true, data: [{ bMember: (TEAM[id] || []).includes(user), aAssigned: (ASSIGNED[id] || []).includes(user) ? [S_ASSIGNED] : [] }] };
+      }
+      if (text === CASES_SESSIONS_SCOPE_SQL) {
+        // Task 31 (N1 on getSessionsByCaseIds): the batch scope, $1 = cases, $2 = the caller.
+        return { success: true, data: (id as string[]).map((c) => ({ nCaseid: c, bMember: (TEAM[c] || []).includes(user), aAssigned: (ASSIGNED[c] || []).includes(user) ? [S_ASSIGNED] : [] })) };
       }
       if (text === CASES_SESSIONS_AUDIENCE_BATCH_SQL) {
         const allowed = (id as string[]).filter(c => (TEAM[c] || []).includes(user) || (ASSIGNED[c] || []).includes(user));
@@ -174,10 +179,18 @@ describe('POST session/getSessionsByCaseIds (many cases, one request, same audie
 
   it('a member gets only the cases they are on or assigned in, in ONE lookup and ONE SP call', async () => {
     const { db, ctrl, req } = build();
+    // Task 31 (N1): rows carry nCaseid; in ASSIGNED_CASE (no team row) only the assigned session is kept.
+    const rows = [
+      { nCaseid: CASE, nSesid: 'a7a7a7a7-a7a7-4a7a-8a7a-a7a7a7a7a7a7', cName: 'team case' },
+      { nCaseid: ASSIGNED_CASE, nSesid: S_ASSIGNED, cName: 'mine' },
+      { nCaseid: ASSIGNED_CASE, nSesid: 'a6a6a6a6-a6a6-4a6a-8a6a-a6a6a6a6a6a6', cName: 'secret' },
+    ];
+    db.executeRef.mockResolvedValueOnce({ success: true, data: [rows] });
     const res = await ctrl.getSessionsByCaseIds({ nCaseids: [CASE, OTHER_CASE, ASSIGNED_CASE, CASE.toUpperCase()] } as any, req(member));
-    expect(res).toEqual(SECRET[0]);
-    expect(db.rowQuery).toHaveBeenCalledTimes(1);
+    expect(res).toEqual(rows.slice(0, 2));
+    expect(db.rowQuery).toHaveBeenCalledTimes(2);
     expect(db.rowQuery).toHaveBeenCalledWith(CASES_SESSIONS_AUDIENCE_BATCH_SQL, [[CASE, OTHER_CASE, ASSIGNED_CASE], ME]);
+    expect(db.rowQuery).toHaveBeenCalledWith(CASES_SESSIONS_SCOPE_SQL, [[CASE, ASSIGNED_CASE], ME]);
     expect(db.executeRef).toHaveBeenCalledTimes(1);
     expect(db.executeRef).toHaveBeenCalledWith('realtime_combo_sessionlist_bycases', { nCaseids: [CASE, ASSIGNED_CASE] });
   });

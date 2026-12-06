@@ -185,6 +185,46 @@ export async function scopeCaseSessionRows(db: RowQueryDb, user: RealtimeUser | 
 }
 
 /**
+ * Task 31 (controller ruling, Task 30 fix round 2 concern 6): CASE_SESSIONS_SCOPE_SQL for many cases, $1 = uuid[] of
+ * case ids, $2 = the caller: one row per case { nCaseid, bMember, aAssigned } with the same two tests, `$1` read as c.id.
+ */
+export const CASES_SESSIONS_SCOPE_SQL = `SELECT c.id::text AS "nCaseid",
+ EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = c.id AND t."nUserid" = $2 AND t."cStatus" = 'A') AS "bMember",
+ COALESCE((SELECT array_agg(DISTINCT d."nSesid"::text) FROM "RSessionDetail" d JOIN "RSessionMaster" r ON r."nSesid" = d."nSesid"
+            WHERE r."nCaseid" = c.id AND r."dDelDt" IS NULL AND d."nUserid" = $2 AND d."dDelDt" IS NULL), '{}') AS "aAssigned"
+ FROM unnest($1::uuid[]) AS c(id)`;
+
+/**
+ * Task 31 (N1 for session/getSessionsByCaseIds): rows of several cases' session lists (each row carries nCaseid) cut to
+ * what the caller may see: a platform admin or an active member of a row's case keeps that case's rows; anyone else
+ * keeps only the rows of sessions they are assigned to. A failed look-up keeps nothing.
+ */
+export async function scopeCasesSessionRows(db: RowQueryDb, user: RealtimeUser | undefined, rows: unknown): Promise<unknown> {
+  if (!Array.isArray(rows)) return rows;
+  if (user?.isAdmin === true) return rows;
+  if (!user?.userId || !isUuid(user.userId)) return [];
+  const cases = [...new Set(rows.map((r: any) => String(r?.nCaseid ?? '').toLowerCase()).filter((id) => isUuid(id)))];
+  if (!cases.length) return [];
+  try {
+    const res: any = await db.rowQuery(CASES_SESSIONS_SCOPE_SQL, [cases, user.userId]);
+    if (!res?.success || !Array.isArray(res.data)) return [];
+    const member = new Set<string>();
+    const assigned = new Set<string>();
+    for (const row of res.data) {
+      const nCaseid = String(row?.nCaseid ?? '').toLowerCase();
+      if (row?.bMember === true) member.add(nCaseid);
+      for (const id of Array.isArray(row?.aAssigned) ? row.aAssigned : []) assigned.add(`${nCaseid}:${String(id).toLowerCase()}`);
+    }
+    return rows.filter((r: any) => {
+      const nCaseid = String(r?.nCaseid ?? '').toLowerCase();
+      return member.has(nCaseid) || assigned.has(`${nCaseid}:${String(r?.nSesid ?? '').toLowerCase()}`);
+    });
+  } catch {
+    return [];
+  }
+}
+
+/**
  * The case-list form of CASE_SESSIONS_AUDIENCE_SQL: which of the case ids in $1 (uuid[]) user $2 may list. Its
  * two EXISTS tests are CASE_SESSIONS_AUDIENCE_SQL's with `$1` read as `c.id` (session-access-gate.spec.ts checks
  * that), so a batch and a single read cannot disagree. Global admins never reach it. Fix round 2, F1: with the active

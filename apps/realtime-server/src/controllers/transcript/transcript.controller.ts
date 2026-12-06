@@ -9,8 +9,9 @@ import { Request } from 'express';
 import { ConfigService } from '@nestjs/config';
 import { TranscriptpublishService } from '../../services/transcript/transcript_publish.service';
 import { DbService } from '@app/global/db/pg/db.service';
-import { assertCallerCanSeeSessions, callerCanListCaseSessions } from '../../services/session/session-access-gate';
+import { assertCallerCanSeeSessions, callerCanListCaseSessions, scopeCaseSessionRows } from '../../services/session/session-access-gate';
 import type { RealtimeRequest } from '../../middleware/realtime-auth.middleware';
+import { CaseAccessAssignmentRoute } from '@app/permissions';
 import { callerCanReadTranscriptFile, callerCanSeeTranscript, callerIsTranscriptAdmin, visibleTranscriptRows } from '../../services/transcript/transcript-access';
 import { isSafeBasename } from '../../services/utility/safe-path';
 
@@ -84,10 +85,13 @@ export class TranscriptController {
 
     @Get('session_combo')
     @UsePipes(new ValidationPipe({ transform: true }))
+    @CaseAccessAssignmentRoute('session list: the session audience of the case decides (CASE_SESSIONS_AUDIENCE_SQL); no active row = only the assigned sessions (CASE_SESSIONS_SCOPE_SQL)')
     async sessionCombo(@Query() query: SessionComboRequest, @Req() req: Request): Promise<any> {
         // nCaseid's sessions: the session/getSessionsByCaseId audience (admin, case team, or assigned to one of them).
-        if (!(await callerCanListCaseSessions(this.db, (req as RealtimeRequest).user, query?.nCaseid))) return [];
-        return await this.trascriptService.sessionCombo(query);
+        const user = (req as RealtimeRequest).user;
+        if (!(await callerCanListCaseSessions(this.db, user, query?.nCaseid))) return [];
+        // Task 31 (N1): a caller with no active team row (inactive = removed) sees only their assigned sessions.
+        return scopeCaseSessionRows(this.db, user, query?.nCaseid, await this.trascriptService.sessionCombo(query));
     }
 
 

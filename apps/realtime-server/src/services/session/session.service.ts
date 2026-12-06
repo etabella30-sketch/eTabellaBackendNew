@@ -22,7 +22,7 @@ import { EclipseSessionService } from '../eclipse-session/eclipse-session.servic
 import { schemaType } from '@app/global/interfaces/db.interface';
 import * as moment from 'moment-timezone';
 import { isSafeBasename, isUuid } from '../utility/safe-path';
-import { CASE_OF_BUNDLE_DETAIL_SQL, CASE_OF_BUNDLE_SQL, CASE_OF_SECTION_SQL, callerCanListCaseSessions, callerCanSeeSession, callerIsOnCase, caseOf, casesCallerCanList, casesCallerMayList, scopeCaseSessionRows, sessionIsLive, sessionsCallerMayList } from './session-access-gate';
+import { CASE_OF_BUNDLE_DETAIL_SQL, CASE_OF_BUNDLE_SQL, CASE_OF_SECTION_SQL, callerCanListCaseSessions, callerCanSeeSession, callerIsOnCase, caseOf, casesCallerCanList, casesCallerMayList, scopeCaseSessionRows, scopeCasesSessionRows, sessionIsLive, sessionsCallerMayList } from './session-access-gate';
 import type { RealtimeUser } from '../../middleware/realtime-auth.middleware';
 import { CompletenessVerdict, TranscriptCompletenessService, acknowledgementRequested, completenessSummary, toBlockedResponse } from '../transcript-completeness/transcript-completeness.service';
 import { EDGE_ASSIGN_PUSH, EdgeAssignPush } from '../transcript-completeness/edge-assign-push';
@@ -264,7 +264,9 @@ export class SessionService implements OnApplicationBootstrap {
         const cType = typeof body?.cType === 'string' && body.cType.trim() ? body.cType.trim() : undefined;
         const res = await this.db.executeRef('realtime_combo_sessionlist_bycases', { nCaseids: [...allowed], ...(cType ? { cType } : {}) });
         if (res.success) {
-            return await this.withVenueFields(res.data[0]);
+            // Task 31 (N1, ruling from Task 30 fix round 2 concern 6): a case where the caller has no active team row
+            // lists only the sessions they are assigned to; members and platform admins are unchanged.
+            return await this.withVenueFields(await scopeCasesSessionRows(this.db, user, res.data[0]));
         }
         return { msg: -1, value: 'Failed to fetch realtime_combo_sessionlist_bycases', error: res.error };
     }
