@@ -22,7 +22,7 @@ import { EclipseSessionService } from '../eclipse-session/eclipse-session.servic
 import { schemaType } from '@app/global/interfaces/db.interface';
 import * as moment from 'moment-timezone';
 import { isSafeBasename, isUuid } from '../utility/safe-path';
-import { CASE_OF_BUNDLE_DETAIL_SQL, CASE_OF_BUNDLE_SQL, CASE_OF_SECTION_SQL, callerCanListCaseSessions, callerCanSeeSession, callerIsOnCase, caseOf, casesCallerCanList, casesCallerMayList, sessionIsLive, sessionsCallerMayList } from './session-access-gate';
+import { CASE_OF_BUNDLE_DETAIL_SQL, CASE_OF_BUNDLE_SQL, CASE_OF_SECTION_SQL, callerCanListCaseSessions, callerCanSeeSession, callerIsOnCase, caseOf, casesCallerCanList, casesCallerMayList, scopeCaseSessionRows, sessionIsLive, sessionsCallerMayList } from './session-access-gate';
 import type { RealtimeUser } from '../../middleware/realtime-auth.middleware';
 import { CompletenessVerdict, TranscriptCompletenessService, acknowledgementRequested, completenessSummary, toBlockedResponse } from '../transcript-completeness/transcript-completeness.service';
 import { EDGE_ASSIGN_PUSH, EdgeAssignPush } from '../transcript-completeness/edge-assign-push';
@@ -248,7 +248,8 @@ export class SessionService implements OnApplicationBootstrap {
      */
     async getSessionByCaseIdAsCaller(body: SessionByCaseIdReq, user: RealtimeUser | undefined): Promise<any> {
         if (!(await callerCanListCaseSessions(this.db, user, body?.nCaseid))) return [];
-        return this.getSessionByCaseId(body);
+        // Task 30 fix round 2 (N1): a caller with no active team row (inactive = removed) sees only their assigned sessions.
+        return scopeCaseSessionRows(this.db, user, body?.nCaseid, await this.getSessionByCaseId(body));
     }
 
     /**

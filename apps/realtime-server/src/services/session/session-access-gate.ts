@@ -155,6 +155,36 @@ export const CASE_SESSIONS_AUDIENCE_SQL = `SELECT 1
                   AND NOT public.et_case_access_ended($2, $1))`;
 
 /**
+ * Task 30 fix round 2 (N1, controller ruling 2026-12-06): the scope of a case's session list for one caller. A caller
+ * with an ACTIVE team row ("bMember") sees the whole list; a caller with none (inactive or removed: inactive = removed)
+ * who may still list the case through an assignment sees only the sessions they are assigned to ("aAssigned": not
+ * deleted, on a session of the case that is not deleted). Platform admins never reach it.
+ */
+export const CASE_SESSIONS_SCOPE_SQL = `SELECT EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = $1 AND t."nUserid" = $2 AND t."cStatus" = 'A') AS "bMember",
+ COALESCE((SELECT array_agg(DISTINCT d."nSesid"::text) FROM "RSessionDetail" d JOIN "RSessionMaster" r ON r."nSesid" = d."nSesid"
+            WHERE r."nCaseid" = $1 AND r."dDelDt" IS NULL AND d."nUserid" = $2 AND d."dDelDt" IS NULL), '{}') AS "aAssigned"`;
+
+/**
+ * N1: `rows` (a case's session list) cut to what the caller may see: everything for a platform admin or an active
+ * member; otherwise only the rows of sessions the caller is assigned to. A failed look-up keeps nothing.
+ */
+export async function scopeCaseSessionRows(db: RowQueryDb, user: RealtimeUser | undefined, nCaseid: unknown, rows: unknown): Promise<unknown> {
+  if (!Array.isArray(rows)) return rows;
+  if (user?.isAdmin === true) return rows;
+  if (!user?.userId || !isUuid(user.userId) || !isUuid(nCaseid)) return [];
+  try {
+    const res: any = await db.rowQuery(CASE_SESSIONS_SCOPE_SQL, [nCaseid, user.userId]);
+    const row = res?.success && Array.isArray(res.data) ? res.data[0] : null;
+    if (!row) return [];
+    if (row.bMember === true) return rows;
+    const assigned = new Set((Array.isArray(row.aAssigned) ? row.aAssigned : []).map((id: unknown) => String(id).toLowerCase()));
+    return rows.filter((r: any) => assigned.has(String(r?.nSesid ?? '').toLowerCase()));
+  } catch {
+    return [];
+  }
+}
+
+/**
  * The case-list form of CASE_SESSIONS_AUDIENCE_SQL: which of the case ids in $1 (uuid[]) user $2 may list. Its
  * two EXISTS tests are CASE_SESSIONS_AUDIENCE_SQL's with `$1` read as `c.id` (session-access-gate.spec.ts checks
  * that), so a batch and a single read cannot disagree. Global admins never reach it. Fix round 2, F1: with the active

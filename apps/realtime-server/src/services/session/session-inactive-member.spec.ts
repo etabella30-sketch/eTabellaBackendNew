@@ -7,7 +7,7 @@ import { assertCallerCanDownloadExport, EXPORT_CALLER_ACCOUNT_SQL, EXPORT_FILE_S
 import { callerCanReadTranscriptFile, TRANSCRIPT_SESSION_BY_ID_SQL, TRANSCRIPT_SESSIONS_BY_PATH_SQL } from '../transcript/transcript-access';
 import { UsersService } from '../users/users.service';
 import { assertCanAddQuickMark, QUICK_MARK_SESSION_SQL } from './quick-mark-gate';
-import { callerCanSeeSession, LIVE_SESSIONS_SQL } from './session-access-gate';
+import { callerCanSeeSession, CASE_SESSIONS_SCOPE_SQL, LIVE_SESSIONS_SQL } from './session-access-gate';
 import { SessionService } from './session.service';
 import { isActiveOnlyRule, sessionRuleRowQuery, SessionRuleWorld } from './session-rule-world-spec';
 
@@ -31,6 +31,7 @@ const INACTIVE = '22222222-2222-4222-8222-222222222222'; // CASE row 'I', no ass
 const INACTIVE_ASSIGNED = '33333333-3333-4333-8333-333333333333'; // CASE row 'I', assigned to S2
 const ENDED = '44444444-4444-4444-8444-444444444444'; // CASE row 'A', access ended
 const ADMIN = '55555555-5555-4555-8555-555555555555'; // platform admin, on no team
+const REMOVED_ASSIGNED = '88888888-8888-4888-8888-888888888888'; // no team row in CASE, assigned to S2 (Task 30 fix round 2, N1)
 
 const WORLD: SessionRuleWorld = {
   sessions: { [S1]: { nCaseid: CASE }, [S2]: { nCaseid: CASE }, [S_OTHER]: { nCaseid: OTHER_CASE } },
@@ -40,7 +41,7 @@ const WORLD: SessionRuleWorld = {
     { nUserid: INACTIVE_ASSIGNED, nCaseid: CASE, cStatus: 'I' },
     { nUserid: ENDED, nCaseid: CASE, cStatus: 'A' },
   ],
-  assigned: [{ nUserid: INACTIVE_ASSIGNED, nSesid: S2 }],
+  assigned: [{ nUserid: INACTIVE_ASSIGNED, nSesid: S2 }, { nUserid: REMOVED_ASSIGNED, nSesid: S2 }],
   ended: [{ nUserid: ENDED, nCaseid: CASE }],
 };
 
@@ -50,9 +51,20 @@ const req = (u: any) => ({ user: u }) as any;
 describe('F1 sessions-by-case: session/getSessionsByCaseId, transcript/session_combo, session/getSessionsByCaseIds', () => {
   const SESSION_ROWS = [{ nSesid: S1, cName: 'secret 1', nCaseid: CASE }, { nSesid: S2, cName: 'secret 2', nCaseid: CASE }];
 
+  /** Task 30 fix round 2 (N1): CASE_SESSIONS_SCOPE_SQL answered from WORLD (active row?; live assigned sessions of the case). */
+  function scope(text: string, params: any[]) {
+    if (text !== CASE_SESSIONS_SCOPE_SQL) return { success: false, error: 'unknown query' };
+    const [nCaseid, nUserid] = params.map((p) => String(p).toLowerCase());
+    const bMember = WORLD.team.some((t) => t.nUserid === nUserid && t.nCaseid === nCaseid && t.cStatus === 'A');
+    const aAssigned = WORLD.assigned
+      .filter((a) => a.nUserid === nUserid && !a.deleted && WORLD.sessions[a.nSesid]?.nCaseid === nCaseid && !WORLD.sessions[a.nSesid]?.deleted)
+      .map((a) => a.nSesid);
+    return { success: true, data: [{ bMember, aAssigned }] };
+  }
+
   function build() {
     const db = {
-      rowQuery: sessionRuleRowQuery(WORLD),
+      rowQuery: sessionRuleRowQuery(WORLD, scope),
       executeRef: jest.fn(async (_fn: string, _params: any) => ({ success: true, data: [SESSION_ROWS] })),
     };
     const svc: SessionService = new (SessionService as any)(db, {}, {}, {}, {}, {}, {}, { get: () => undefined }, {}, {}, {}, {});
@@ -76,9 +88,9 @@ describe('F1 sessions-by-case: session/getSessionsByCaseId, transcript/session_c
     }
   });
 
-  it('an inactive team member WHO IS ASSIGNED to a session of the case is served as before', async () => {
+  it('an inactive team member WHO IS ASSIGNED to a session of the case is served (session list: only that session, N1)', async () => {
     const { db, sessions, transcripts, transcriptSvc } = build();
-    expect(await sessions.getSessionByCaseId({ nCaseid: CASE } as any, req(user(INACTIVE_ASSIGNED)))).toEqual(SESSION_ROWS);
+    expect(await sessions.getSessionByCaseId({ nCaseid: CASE } as any, req(user(INACTIVE_ASSIGNED)))).toEqual([SESSION_ROWS[1]]);
     expect(await transcripts.sessionCombo({ nCaseid: CASE } as any, req(user(INACTIVE_ASSIGNED)))).toEqual([{ nSesid: S1, cName: 'secret combo' }]);
     expect(await sessions.getSessionsByCaseIds({ nCaseids: [CASE, OTHER_CASE] } as any, req(user(INACTIVE_ASSIGNED)))).toEqual(SESSION_ROWS);
     expect(db.executeRef.mock.calls).toEqual([
@@ -86,6 +98,24 @@ describe('F1 sessions-by-case: session/getSessionsByCaseId, transcript/session_c
       ['realtime_combo_sessionlist_bycases', { nCaseids: [CASE] }],
     ]);
     expect(transcriptSvc.sessionCombo).toHaveBeenCalledTimes(1);
+  });
+
+  it('Task 30 fix round 2 (N1): session/getSessionsByCaseId lists only the assigned session to a caller with no active row; inactive = removed', async () => {
+    const inactive = build();
+    const removed = build();
+    const a = await inactive.sessions.getSessionByCaseId({ nCaseid: CASE } as any, req(user(INACTIVE_ASSIGNED)));
+    const b = await removed.sessions.getSessionByCaseId({ nCaseid: CASE } as any, req(user(REMOVED_ASSIGNED)));
+    expect(a).toEqual([{ nSesid: S2, cName: 'secret 2', nCaseid: CASE }]);
+    expect(b).toEqual(a);
+    const active = build();
+    expect(await active.sessions.getSessionByCaseId({ nCaseid: CASE } as any, req(user(ACTIVE)))).toEqual(SESSION_ROWS);
+  });
+
+  it('Task 30 fix round 2 (N1): a failed scope look-up lists nothing to a caller with no active row', async () => {
+    const { db, sessions } = build();
+    db.rowQuery.mockImplementation(async (text: string, params: any[]) =>
+      text === CASE_SESSIONS_SCOPE_SQL ? { success: false, error: 'down' } : sessionRuleRowQuery(WORLD)(text, params));
+    expect(await sessions.getSessionByCaseId({ nCaseid: CASE } as any, req(user(INACTIVE_ASSIGNED)))).toEqual([]);
   });
 
   it('an active member is served (only their case); a platform admin is served with no look-up', async () => {

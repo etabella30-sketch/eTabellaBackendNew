@@ -47,7 +47,7 @@ export class SessionController {
 
     @Get('getSessionsByCaseId')
     @UsePipes(new ValidationPipe({ transform: true }))
-    @CaseAccessAssignmentRoute('live session list: the session audience of the case decides (CASE_SESSIONS_AUDIENCE_SQL, assignment path)')
+    @CaseAccessAssignmentRoute('live session list: the session audience of the case decides (CASE_SESSIONS_AUDIENCE_SQL); no active row = only the assigned sessions (CASE_SESSIONS_SCOPE_SQL)')
     async getSessionByCaseId(@Query() query: SessionByCaseIdReq, @Req() req: Request): Promise<any> {
         // nCaseid required; the caller must be on that case or assigned to one of its sessions.
         return await this.sessionService.getSessionByCaseIdAsCaller(query, (req as RealtimeRequest).user);

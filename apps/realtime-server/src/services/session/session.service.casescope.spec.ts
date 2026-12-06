@@ -5,6 +5,7 @@ import {
   CASE_OF_BUNDLE_SQL,
   CASE_OF_SECTION_SQL,
   CASE_SESSIONS_AUDIENCE_SQL,
+  CASE_SESSIONS_SCOPE_SQL,
   CASES_SESSIONS_AUDIENCE_BATCH_SQL,
 } from './session-access-gate';
 import { SessionService } from './session.service';
@@ -32,7 +33,8 @@ const SECTION_CASE: Record<string, string> = { [SECTION]: CASE, [OTHER_SECTION]:
 const BUNDLE_CASE: Record<string, string> = { [BUNDLE]: CASE, [OTHER_BUNDLE]: OTHER_CASE };
 const FILE_CASE: Record<string, string> = { [FILE]: CASE, [OTHER_FILE]: OTHER_CASE };
 
-const SECRET = [[{ secret: 'case data' }]];
+const S_ASSIGNED = 'a5a5a5a5-a5a5-4a5a-8a5a-a5a5a5a5a5a5';
+const SECRET: any[][] = [[{ secret: 'case data' }]];
 
 function build(opts: { lookupFails?: boolean } = {}) {
   const caseRow = (map: Record<string, string>, id: string) => ({ success: true, data: map[id] ? [{ nCaseid: map[id] }] : [] });
@@ -44,6 +46,10 @@ function build(opts: { lookupFails?: boolean } = {}) {
       if (text === CASE_SESSIONS_AUDIENCE_SQL) {
         const ok = (TEAM[id] || []).includes(user) || (ASSIGNED[id] || []).includes(user);
         return { success: true, data: ok ? [{ '?column?': 1 }] : [] };
+      }
+      if (text === CASE_SESSIONS_SCOPE_SQL) {
+        // Task 30 fix round 2 (N1): ME is assigned to session S_ASSIGNED of ASSIGNED_CASE only.
+        return { success: true, data: [{ bMember: (TEAM[id] || []).includes(user), aAssigned: (ASSIGNED[id] || []).includes(user) ? [S_ASSIGNED] : [] }] };
       }
       if (text === CASES_SESSIONS_AUDIENCE_BATCH_SQL) {
         const allowed = (id as string[]).filter(c => (TEAM[c] || []).includes(user) || (ASSIGNED[c] || []).includes(user));
@@ -138,8 +144,11 @@ describe('GET session/getSessionsByCaseId (case membership, nCaseid required)', 
     expect(db.executeRef).not.toHaveBeenCalled();
   });
 
-  it("lists a case's sessions for its team, for a user assigned to one of its sessions, and for an admin", async () => {
-    for (const [nCaseid, user] of [[CASE, member], [ASSIGNED_CASE, member], [OTHER_CASE, admin]] as const) {
+  it("lists a case's sessions for its team and for an admin; a user only assigned gets only the assigned session (N1)", async () => {
+    const assigned = build();
+    assigned.db.executeRef.mockResolvedValueOnce({ success: true, data: [[{ nSesid: S_ASSIGNED, cName: 'mine' }, { nSesid: 'a6a6a6a6-a6a6-4a6a-8a6a-a6a6a6a6a6a6', cName: 'secret' }]] });
+    await expect(assigned.ctrl.getSessionByCaseId({ nCaseid: ASSIGNED_CASE, nUserid: ME } as any, assigned.req(member))).resolves.toEqual([{ nSesid: S_ASSIGNED, cName: 'mine' }]);
+    for (const [nCaseid, user] of [[CASE, member], [OTHER_CASE, admin]] as const) {
       const { db, ctrl, req } = build();
       const q = { nCaseid, nUserid: ME } as any;
       await expect(ctrl.getSessionByCaseId(q, req(user))).resolves.toEqual(SECRET[0]);
