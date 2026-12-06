@@ -64,7 +64,7 @@ export function hasCaseMemberRow(rows: readonly unknown[] | null | undefined): b
 /** $1 = session ids (uuid[]), $2 = the caller: the ids of sessions, not deleted, the caller may list. */
 export const SESSIONS_LIST_ACCESS_SQL = `SELECT r."nSesid" FROM "RSessionMaster" r
  WHERE r."nSesid" = ANY($1::uuid[]) AND r."dDelDt" IS NULL
-   AND (EXISTS (SELECT 1 FROM "RSessionDetail" d WHERE d."nSesid" = r."nSesid" AND d."nUserid" = $2
+   AND (EXISTS (SELECT 1 FROM "RSessionDetail" d WHERE d."nSesid" = r."nSesid" AND d."nUserid" = $2 AND d."dDelDt" IS NULL
                   AND NOT public.et_case_access_ended($2, r."nCaseid"))
      OR EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = r."nCaseid" AND t."nUserid" = $2 AND t."cStatus" = 'A'
                   AND NOT public.et_case_access_ended($2, r."nCaseid")))`;
@@ -77,7 +77,7 @@ export const SESSIONS_LIST_ACCESS_SQL = `SELECT r."nSesid" FROM "RSessionMaster"
  */
 export const SESSIONS_LIST_ACCESS_LIMIT_OFF_SQL = `SELECT r."nSesid" FROM "RSessionMaster" r
  WHERE r."nSesid" = ANY($1::uuid[]) AND r."dDelDt" IS NULL
-   AND (EXISTS (SELECT 1 FROM "RSessionDetail" d WHERE d."nSesid" = r."nSesid" AND d."nUserid" = $2)
+   AND (EXISTS (SELECT 1 FROM "RSessionDetail" d WHERE d."nSesid" = r."nSesid" AND d."nUserid" = $2 AND d."dDelDt" IS NULL)
      OR EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = r."nCaseid" AND t."nUserid" = $2 AND t."cStatus" = 'A'))`;
 
 /** $1 = case ids (uuid[]), $2 = the caller: the cases whose sessions the caller may list. */
@@ -85,7 +85,7 @@ export const CASES_LIST_AUDIENCE_SQL = `SELECT c.id AS "nCaseid" FROM unnest($1:
  WHERE EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = c.id AND t."nUserid" = $2 AND t."cStatus" = 'A'
                  AND NOT public.et_case_access_ended($2, c.id))
     OR EXISTS (SELECT 1 FROM "RSessionMaster" r JOIN "RSessionDetail" d ON d."nSesid" = r."nSesid"
-                WHERE r."nCaseid" = c.id AND r."dDelDt" IS NULL AND d."nUserid" = $2
+                WHERE r."nCaseid" = c.id AND r."dDelDt" IS NULL AND d."nUserid" = $2 AND d."dDelDt" IS NULL
                   AND NOT public.et_case_access_ended($2, c.id))`;
 
 /**
@@ -98,7 +98,7 @@ export const CASES_LIST_AUDIENCE_SQL = `SELECT c.id AS "nCaseid" FROM unnest($1:
 export const CASES_LIST_AUDIENCE_LIMIT_OFF_SQL = `SELECT c.id AS "nCaseid" FROM unnest($1::uuid[]) AS c(id)
  WHERE EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = c.id AND t."nUserid" = $2 AND t."cStatus" = 'A')
     OR EXISTS (SELECT 1 FROM "RSessionMaster" r JOIN "RSessionDetail" d ON d."nSesid" = r."nSesid"
-                WHERE r."nCaseid" = c.id AND r."dDelDt" IS NULL AND d."nUserid" = $2)`;
+                WHERE r."nCaseid" = c.id AND r."dDelDt" IS NULL AND d."nUserid" = $2 AND d."dDelDt" IS NULL)`;
 
 /*
  * Task 20 fix round 2 (review concern B1; owner 2026-12-05 "Yes, own FACTs"): coreapi navigation/sharedusers 'F' also
@@ -117,7 +117,7 @@ export const CASES_LIST_AUDIENCE_LIMIT_OFF_SQL = `SELECT c.id AS "nCaseid" FROM 
 export const FACT_OWNER_SESSION_ASSIGNED_SQL = `SELECT f."nCaseid"::text AS "nCaseid",
   (f."nUserid" = $1::uuid
    AND EXISTS (SELECT 1 FROM "RSessionMaster" r JOIN "RSessionDetail" d ON d."nSesid" = r."nSesid"
-                WHERE r."nCaseid" = f."nCaseid" AND r."dDelDt" IS NULL AND d."nUserid" = $1::uuid
+                WHERE r."nCaseid" = f."nCaseid" AND r."dDelDt" IS NULL AND d."nUserid" = $1::uuid AND d."dDelDt" IS NULL
                   AND NOT public.et_case_access_ended($1::uuid, f."nCaseid"))) AS "bOwnerAssigned"
  FROM "FactMaster" f WHERE f."nFSid" = $2::uuid AND f."nCaseid" IS NOT NULL LIMIT 1`;
 
@@ -133,7 +133,7 @@ export const FACT_OWNER_SESSION_ASSIGNED_SQL = `SELECT f."nCaseid"::text AS "nCa
 export const DOCLINK_OWNER_SESSION_ASSIGNED_SQL = `SELECT dm."nDocid"::text AS "nRefid", dm."nCaseid"::text AS "nCaseid",
   (dm."nUserid" = $1::uuid
    AND EXISTS (SELECT 1 FROM "RSessionMaster" r JOIN "RSessionDetail" d ON d."nSesid" = r."nSesid"
-                WHERE r."nCaseid" = dm."nCaseid" AND r."dDelDt" IS NULL AND d."nUserid" = $1::uuid
+                WHERE r."nCaseid" = dm."nCaseid" AND r."dDelDt" IS NULL AND d."nUserid" = $1::uuid AND d."dDelDt" IS NULL
                   AND NOT public.et_case_access_ended($1::uuid, dm."nCaseid"))) AS "bOwnerAssigned"
  FROM "DocMaster" dm WHERE dm."nDocid" = ANY($2::uuid[]) AND dm."nCaseid" IS NOT NULL`;
 
@@ -149,7 +149,7 @@ export const DOCLINK_OWNER_SESSION_ASSIGNED_SQL = `SELECT dm."nDocid"::text AS "
 export const QUICK_MARK_OWNER_SESSION_ASSIGNED_SQL = `SELECT h."nHid"::text AS "nRefid", h."nCaseid"::text AS "nCaseid",
   (h."nUserid" = $1::uuid
    AND EXISTS (SELECT 1 FROM "RSessionMaster" r JOIN "RSessionDetail" d ON d."nSesid" = r."nSesid"
-                WHERE r."nCaseid" = h."nCaseid" AND r."dDelDt" IS NULL AND d."nUserid" = $1::uuid
+                WHERE r."nCaseid" = h."nCaseid" AND r."dDelDt" IS NULL AND d."nUserid" = $1::uuid AND d."dDelDt" IS NULL
                   AND NOT public.et_case_access_ended($1::uuid, h."nCaseid"))) AS "bOwnerAssigned"
  FROM "RHighlights" h WHERE h."nHid" = ANY($2::uuid[]) AND h."nCaseid" IS NOT NULL`;
 
@@ -157,7 +157,7 @@ export const QUICK_MARK_OWNER_SESSION_ASSIGNED_SQL = `SELECT h."nHid"::text AS "
 export const WEBLINK_OWNER_SESSION_ASSIGNED_SQL = `SELECT w."nWebid"::text AS "nRefid", w."nCaseid"::text AS "nCaseid",
   (w."nUserid" = $1::uuid
    AND EXISTS (SELECT 1 FROM "RSessionMaster" r JOIN "RSessionDetail" d ON d."nSesid" = r."nSesid"
-                WHERE r."nCaseid" = w."nCaseid" AND r."dDelDt" IS NULL AND d."nUserid" = $1::uuid
+                WHERE r."nCaseid" = w."nCaseid" AND r."dDelDt" IS NULL AND d."nUserid" = $1::uuid AND d."dDelDt" IS NULL
                   AND NOT public.et_case_access_ended($1::uuid, w."nCaseid"))) AS "bOwnerAssigned"
  FROM "WebMaster" w WHERE w."nWebid" = ANY($2::uuid[]) AND w."nCaseid" IS NOT NULL`;
 
@@ -165,7 +165,7 @@ export const WEBLINK_OWNER_SESSION_ASSIGNED_SQL = `SELECT w."nWebid"::text AS "n
 export const SAVED_SEARCH_OWNER_SESSION_ASSIGNED_SQL = `SELECT ss."nSearchid"::text AS "nRefid", ss."nCaseid"::text AS "nCaseid",
   (ss."nUserid" = $1::uuid
    AND EXISTS (SELECT 1 FROM "RSessionMaster" r JOIN "RSessionDetail" d ON d."nSesid" = r."nSesid"
-                WHERE r."nCaseid" = ss."nCaseid" AND r."dDelDt" IS NULL AND d."nUserid" = $1::uuid
+                WHERE r."nCaseid" = ss."nCaseid" AND r."dDelDt" IS NULL AND d."nUserid" = $1::uuid AND d."dDelDt" IS NULL
                   AND NOT public.et_case_access_ended($1::uuid, ss."nCaseid"))) AS "bOwnerAssigned"
  FROM "SavedSearch" ss WHERE ss."nSearchid" = ANY($2::uuid[]) AND ss."nCaseid" IS NOT NULL`;
 
@@ -179,7 +179,7 @@ export const SAVED_SEARCH_OWNER_SESSION_ASSIGNED_SQL = `SELECT ss."nSearchid"::t
  */
 export const DOCUMENT_SESSION_ASSIGNED_SQL = `SELECT i.id::text AS "nRefid", t."nCaseid"::text AS "nCaseid",
   (EXISTS (SELECT 1 FROM "RSessionMaster" r JOIN "RSessionDetail" d ON d."nSesid" = r."nSesid"
-                WHERE r."nCaseid" = t."nCaseid" AND r."dDelDt" IS NULL AND d."nUserid" = $1::uuid
+                WHERE r."nCaseid" = t."nCaseid" AND r."dDelDt" IS NULL AND d."nUserid" = $1::uuid AND d."dDelDt" IS NULL
                   AND NOT public.et_case_access_ended($1::uuid, t."nCaseid"))) AS "bOwnerAssigned"
  FROM unnest($2::uuid[]) AS i(id)
  JOIN LATERAL (SELECT s."nCaseid" FROM "BundleDetail" b LEFT JOIN "BundleMaster" bm ON bm."nBundleid" = b."nBundleid"

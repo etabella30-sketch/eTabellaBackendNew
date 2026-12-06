@@ -49,7 +49,7 @@ UNION
 SELECT DISTINCT r."nCaseid"::text AS "nCaseid"
   FROM "RSessionDetail" d
   JOIN "RSessionMaster" r ON r."nSesid" = d."nSesid" AND r."dDelDt" IS NULL
- WHERE d."nUserid" = $1::uuid AND r."nCaseid" = ANY($2::uuid[])`;
+ WHERE d."nUserid" = $1::uuid AND d."dDelDt" IS NULL AND r."nCaseid" = ANY($2::uuid[])`;
 
 /** The rows of a successful `rowQuery`; throws (without echoing the SQL or parameters) when the query failed. */
 function rows(res: any, what: string): any[] {

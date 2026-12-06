@@ -356,3 +356,24 @@ describe('F1 transcript lists and paths: transcript/get_transcripts and the file
     }
   });
 });
+
+describe('Task 30 fix round 1 (Minor M1): an assignment the session editor removed ("dDelDt" set) opens nothing', () => {
+  const TAKEN_OFF = '66666666-6666-4666-8666-666666666666'; // CASE row 'I', assignment to S2 deleted
+  const REMOVED_TAKEN_OFF = '77777777-7777-4777-8777-777777777777'; // no team row, assignment to S2 deleted
+  const M1_WORLD: SessionRuleWorld = {
+    ...WORLD,
+    team: [...WORLD.team, { nUserid: TAKEN_OFF, nCaseid: CASE, cStatus: 'I' }],
+    assigned: [...WORLD.assigned, { nUserid: TAKEN_OFF, nSesid: S2, deleted: true }, { nUserid: REMOVED_TAKEN_OFF, nSesid: S2, deleted: true }],
+  };
+  const db = { rowQuery: sessionRuleRowQuery(M1_WORLD) };
+
+  it('inactive or removed, with only a deleted assignment: the session is not visible', async () => {
+    expect(await callerCanSeeSession(db as any, user(TAKEN_OFF) as any, S2)).toBe(false);
+    expect(await callerCanSeeSession(db as any, user(REMOVED_TAKEN_OFF) as any, S2)).toBe(false);
+  });
+
+  it('a live assignment still opens the session (unchanged)', async () => {
+    expect(await callerCanSeeSession(db as any, user(INACTIVE_ASSIGNED) as any, S2)).toBe(true);
+    expect(await callerCanSeeSession(db as any, user(ACTIVE) as any, S2)).toBe(true);
+  });
+});

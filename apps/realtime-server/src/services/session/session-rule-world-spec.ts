@@ -16,8 +16,8 @@ export interface SessionRuleWorld {
   readonly sessions: Readonly<Record<string, { readonly nCaseid: string; readonly deleted?: boolean }>>;
   /** TeamRelation rows. */
   readonly team: ReadonlyArray<{ readonly nUserid: string; readonly nCaseid: string; readonly cStatus: string }>;
-  /** RSessionDetail rows. */
-  readonly assigned: ReadonlyArray<{ readonly nUserid: string; readonly nSesid: string }>;
+  /** RSessionDetail rows; `deleted` = "dDelDt" set (taken off the session; counts only for a text without the test). */
+  readonly assigned: ReadonlyArray<{ readonly nUserid: string; readonly nSesid: string; readonly deleted?: boolean }>;
   /** (user, case) pairs whose access has ended; as public.et_case_access_ended, only for a user with a team row there. */
   readonly ended?: ReadonlyArray<{ readonly nUserid: string; readonly nCaseid: string }>;
 }
@@ -44,6 +44,11 @@ export function isActiveOnlyRule(text: string): boolean {
   return norm(text).includes(ACTIVE_TEAM);
 }
 
+/** Does the text's assignment clause skip deleted rows (`d."dDelDt" IS NULL`; Task 30 fix round 1, Minor M1)? */
+export function skipsDeletedAssignments(text: string): boolean {
+  return /\bd\."dDelDt" IS NULL/.test(norm(text));
+}
+
 /** Does the text carry the access-limit test (public.et_case_access_ended)? */
 export function hasEndedTest(text: string): boolean {
   return norm(text).includes('public.et_case_access_ended');
@@ -60,7 +65,9 @@ export function answerSessionRule(world: SessionRuleWorld, text: string, params:
     world.team.some((r) => lc(r.nUserid) === user && lc(r.nCaseid) === nCaseid && (!active || r.cStatus === 'A'));
   const ended = (nCaseid: string) =>
     endedTest && hasRow(nCaseid, false) && (world.ended ?? []).some((e) => lc(e.nUserid) === user && lc(e.nCaseid) === nCaseid);
-  const assignedTo = (nSesid: string) => world.assigned.some((a) => lc(a.nUserid) === user && lc(a.nSesid) === nSesid);
+  const liveOnly = skipsDeletedAssignments(text);
+  const assignedTo = (nSesid: string) =>
+    world.assigned.some((a) => lc(a.nUserid) === user && lc(a.nSesid) === nSesid && !(liveOnly && a.deleted));
   const caseOfLive = (nSesid: string): string | null => {
     const row = world.sessions[nSesid];
     return row && !row.deleted ? lc(row.nCaseid) : null;

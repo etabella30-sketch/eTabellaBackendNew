@@ -11,7 +11,7 @@ import { CASES_LIST_AUDIENCE_LIMIT_OFF_SQL, CASES_LIST_AUDIENCE_SQL, SESSIONS_LI
 
 const norm = (sql: string) => sql.replace(/\s+/g, ' ').trim();
 const TEAM_CLAUSE = /EXISTS \(SELECT 1 FROM "TeamRelation" t WHERE ([^]*?) AND NOT public\.et_case_access_ended/;
-const ASSIGNMENT_CLAUSE = /"RSessionDetail" d[^]*?d\."nUserid" = \$2 AND NOT public\.et_case_access_ended/;
+const ASSIGNMENT_CLAUSE = /"RSessionDetail" d[^]*?d\."nUserid" = \$2 AND d\."dDelDt" IS NULL AND NOT public\.et_case_access_ended/;
 
 describe('session-list access texts', () => {
   it.each([['SESSIONS_LIST_ACCESS_SQL', SESSIONS_LIST_ACCESS_SQL], ['CASES_LIST_AUDIENCE_SQL', CASES_LIST_AUDIENCE_SQL]])(
