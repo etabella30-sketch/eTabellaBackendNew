@@ -46,6 +46,14 @@ describe('FACT_CREATE_TARGET_SQL', () => {
     expect(FACT_CREATE_TARGET_SQL).toContain('$4::uuid IS NULL OR');
     expect(FACT_CREATE_TARGET_SQL).toContain('t."nCaseid"::text AS "nCaseid"');
   });
+
+  it('Task 31 fix round 4 (M7): a document resolves through its section OR its bundle\'s section, as FACT_LINKS_SQL (a bundle-only document)', () => {
+    const t = FACT_CREATE_TARGET_SQL.replace(/\s+/g, ' ');
+    const docSection = 'FROM "BundleDetail" bd LEFT JOIN "BundleMaster" bm ON bm."nBundleid" = bd."nBundleid" JOIN "SectionMaster" s ON s."nSectionid" = COALESCE(bd."nSectionid", bm."nSectionid")';
+    // Both uses: the case derived from the document, and the document-in-case test.
+    expect(t.split(docSection)).toHaveLength(3);
+    expect(t).not.toContain('JOIN "SectionMaster" s ON s."nSectionid" = bd."nSectionid"');
+  });
 });
 
 describe('resolveFactCreateTarget / assertCanCreateFact', () => {

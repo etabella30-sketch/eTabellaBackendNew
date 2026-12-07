@@ -4,7 +4,8 @@
  * coreapi fact-access.ts FACT_CREATE_ACCESS_SQL and realtime-server fact-create-gate.ts FACT_CREATE_TARGET_SQL,
  * the same rule in two spellings). realtime.et_fact_insert stores the client's nCaseid, nBDid and nSesid as given,
  * so each is checked against the case before any write:
- *  - the case: $1 when the request names one, else the document's own case (through its section), which is how
+ *  - the case: $1 when the request names one, else the document's own case (through its section, or its bundle's section
+ *    when it has none: Task 31 fix round 4, M7, the FACT_LINKS_SQL rule), which is how
  *    public.et_fact_insert derived it for the v1 routes; it must exist;
  *  - the caller ($2, the verified Caller, never a request value): an active member of that case (a TeamRelation
  *    row with cStatus 'A'; coreapi permission/usermanage sets another value), or a platform admin;
@@ -42,13 +43,15 @@ export const FACT_CREATE_CHECK_FAILED = 'Could not check access to this case';
  */
 export const FACT_CREATE_TARGET_SQL = `WITH target AS (
   SELECT COALESCE($1::uuid, (
-    SELECT s."nCaseid" FROM "BundleDetail" bd JOIN "SectionMaster" s ON s."nSectionid" = bd."nSectionid"
+    SELECT s."nCaseid" FROM "BundleDetail" bd LEFT JOIN "BundleMaster" bm ON bm."nBundleid" = bd."nBundleid"
+      JOIN "SectionMaster" s ON s."nSectionid" = COALESCE(bd."nSectionid", bm."nSectionid")
      WHERE bd."nBundledetailid" = $3::uuid LIMIT 1)) AS "nCaseid")
 SELECT t."nCaseid"::text AS "nCaseid",
   EXISTS (SELECT 1 FROM "CaseMaster" c WHERE c."nCaseid" = t."nCaseid") AS "bCase",
   EXISTS (SELECT 1 FROM "TeamRelation" tr WHERE tr."nCaseid" = t."nCaseid" AND tr."nUserid" = $2::uuid AND tr."cStatus" = 'A') AS "bMember",
   ($3::uuid IS NULL OR EXISTS (
-    SELECT 1 FROM "BundleDetail" bd JOIN "SectionMaster" s ON s."nSectionid" = bd."nSectionid"
+    SELECT 1 FROM "BundleDetail" bd LEFT JOIN "BundleMaster" bm ON bm."nBundleid" = bd."nBundleid"
+      JOIN "SectionMaster" s ON s."nSectionid" = COALESCE(bd."nSectionid", bm."nSectionid")
      WHERE bd."nBundledetailid" = $3::uuid AND s."nCaseid" = t."nCaseid")) AS "bDocInCase",
   ($4::uuid IS NULL OR EXISTS (
     SELECT 1 FROM "RSessionMaster" r

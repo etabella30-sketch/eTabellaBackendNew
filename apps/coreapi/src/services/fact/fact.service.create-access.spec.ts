@@ -191,7 +191,8 @@ describe('coreapi fact/insertfact* need active case membership (TeamRelation cSt
 
     it('the SQL is the shared create rule: the case resolved from $1 or the document, active membership, the document and a live session in it', () => {
         const sql = FACT_CREATE_ACCESS_SQL.replace(/\s+/g, ' ');
-        expect(sql).toContain('COALESCE($1::uuid, ( SELECT s."nCaseid" FROM "BundleDetail" bd JOIN "SectionMaster" s ON s."nSectionid" = bd."nSectionid" WHERE bd."nBundledetailid" = $3::uuid');
+        // Task 31 fix round 4 (M7): through the document's section, or its bundle's section when it has none.
+        expect(sql).toContain('COALESCE($1::uuid, ( SELECT s."nCaseid" FROM "BundleDetail" bd LEFT JOIN "BundleMaster" bm ON bm."nBundleid" = bd."nBundleid" JOIN "SectionMaster" s ON s."nSectionid" = COALESCE(bd."nSectionid", bm."nSectionid") WHERE bd."nBundledetailid" = $3::uuid');
         expect(sql).toContain('EXISTS (SELECT 1 FROM "CaseMaster" c WHERE c."nCaseid" = t."nCaseid")');
         expect(sql).toContain('$3::uuid IS NULL OR EXISTS');
         expect(sql).toContain('AND s."nCaseid" = t."nCaseid"');
