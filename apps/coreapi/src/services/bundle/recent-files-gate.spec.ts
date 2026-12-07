@@ -113,3 +113,14 @@ describe('recentFile: only documents of cases the caller is on (out of scope 2)'
     expect(await filterRecentFiles(db(), err as any, ME, false, () => true)).toBe(err);
   });
 });
+
+describe('the document case resolver (Task 31 fix round 3, M5)', () => {
+  it('every text finds the case through the section or the bundle section (COALESCE), as DOCUMENT_SESSION_ASSIGNED_SQL does', () => {
+    for (const text of [RECENT_INSERT_TARGET_SQL, RECENT_INSERT_TARGET_LIMIT_SQL, RECENT_DOCS_ACCESSIBLE_SQL, RECENT_DOCS_ACCESSIBLE_LIMIT_SQL]) {
+      const t = text.replace(/\s+/g, ' ');
+      expect(t).toContain('LEFT JOIN "BundleMaster" bm ON bm."nBundleid" = bd."nBundleid"');
+      expect(t).toContain('s."nSectionid" = COALESCE(bd."nSectionid", bm."nSectionid")');
+      expect(t).not.toMatch(/s\."nSectionid" = bd\."nSectionid"/);
+    }
+  });
+});

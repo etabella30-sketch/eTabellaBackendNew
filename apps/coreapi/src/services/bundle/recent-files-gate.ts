@@ -13,7 +13,11 @@ import { caseAccessException, isCaseAccessEnforced } from '@app/global/case-acce
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const isUuid = (v: unknown): v is string => typeof v === 'string' && UUID_RE.test(v);
 
-const DOC_CASE = `SELECT s."nCaseid" FROM "BundleDetail" bd JOIN "SectionMaster" s ON s."nSectionid" = bd."nSectionid" WHERE bd."nBundledetailid" = $1::uuid`;
+/** Task 31 fix round 3 (M5): a document's case through its section, else its bundle's (as DOCUMENT_SESSION_ASSIGNED_SQL). */
+const DOC_SECTION = `"BundleDetail" bd LEFT JOIN "BundleMaster" bm ON bm."nBundleid" = bd."nBundleid"
+  JOIN "SectionMaster" s ON s."nSectionid" = COALESCE(bd."nSectionid", bm."nSectionid")`;
+
+const DOC_CASE = `SELECT s."nCaseid" FROM ${DOC_SECTION} WHERE bd."nBundledetailid" = $1::uuid`;
 
 /** $1 nBDid, $2 nCaseid, $3 caller. */
 export const RECENT_INSERT_TARGET_SQL = `SELECT
@@ -27,8 +31,7 @@ export const RECENT_INSERT_TARGET_LIMIT_SQL = RECENT_INSERT_TARGET_SQL.replace(
 );
 
 /** $1 document ids, $2 caller: the ids whose case the caller holds an active row in. */
-export const RECENT_DOCS_ACCESSIBLE_SQL = `SELECT bd."nBundledetailid" FROM "BundleDetail" bd
-  JOIN "SectionMaster" s ON s."nSectionid" = bd."nSectionid"
+export const RECENT_DOCS_ACCESSIBLE_SQL = `SELECT bd."nBundledetailid" FROM ${DOC_SECTION}
  WHERE bd."nBundledetailid" = ANY($1::uuid[])
    AND EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = s."nCaseid" AND t."nUserid" = $2::uuid AND t."cStatus" = 'A')`;
 /** RECENT_DOCS_ACCESSIBLE_SQL with the access limit. */
