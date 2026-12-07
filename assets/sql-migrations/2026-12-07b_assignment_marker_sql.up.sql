@@ -43,6 +43,12 @@
 --       public.et_rtedge_session_split(json, refcursor): c6d6269be5eda8efa778be74eb16dd5c | 58d506c80e50ffd2f912184f776e2dec (only when installed)
 --     Anything else stops with "Drift" and changes nothing. A second run changes nothing.
 --   * Test: 2026-12-07b_assignment_marker_sql.test.sql (a new scratch database only). Rollback: 2026-12-07b_assignment_marker_sql.down.sql.
+--   * Production: NOT applied. It is on the approvals list for a separate yes.
+--   * Install order (fix round 4, M5): 2026-10-01_rt_edge_05_sp_device, 2026-10-01_rt_edge_06_sp_session,
+--     2026-10-02_rt_edge_11_reporter_connection and 2026-10-03_rt_edge_12_reporter_serial CREATE OR REPLACE
+--     et_rtedge_assignments / et_rtedge_session_split with their unmarked bodies. Run this file AGAIN after any later
+--     install of those rt-edge SQL files, or the venue box gets unmarked assignees again. The drift guard accepts the
+--     bodies a full install through rt_edge_12 leaves; any other body (an older file run alone) stops with "Drift".
 -- Run (after reading it, with the owner's approval of this exact operation):
 --   psql ... -d etabella_tech_uuid -v ON_ERROR_STOP=1 -f 2026-12-07b_assignment_marker_sql.up.sql
 
