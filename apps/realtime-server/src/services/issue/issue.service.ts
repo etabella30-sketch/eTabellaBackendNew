@@ -1,5 +1,5 @@
 import { DbService } from '@app/global/db/pg/db.service';
-import { ForbiddenException, Injectable, Logger } from '@nestjs/common';
+import { ForbiddenException, Injectable, InternalServerErrorException, Logger } from '@nestjs/common';
 import { isRefusedUnassignedYellowChange, isReservedUnassignedColor, RESERVED_UNASSIGNED_COLOR_MESSAGE } from '@app/api-kernel';
 import { FactService } from '../fact/fact.service';
 import { assertCanDeleteQuickMark } from '../session/quick-mark-gate';
@@ -66,6 +66,15 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 export const HIGHLIGHT_IDS_OWNED_SQL = `SELECT count(DISTINCT h."nHid")::int AS n
   FROM "RHighlights" h
  WHERE h."nHid" = ANY($1::uuid[]) AND h."nUserid" = $2::uuid AND h."nSessionId" = $3::uuid`;
+
+/**
+ * Task 31 fix round 3 (out of scope 2): how many of the issue ids in $1 are issues of the case of session $2 (and of $3
+ * when the request names a case), or case-less shared issues (the rule ISSUES_IN_CASE_SQL uses for Marks).
+ */
+export const DEF_ISSUES_IN_SESSION_CASE_SQL = `SELECT count(DISTINCT i."nIid")::int AS n
+  FROM public."RIssueMaster" i
+  JOIN "RSessionMaster" r ON r."nSesid" = $2::uuid AND ($3::uuid IS NULL OR r."nCaseid" = $3::uuid)
+ WHERE i."nIid" = ANY($1::uuid[]) AND (i."nCaseid" = r."nCaseid" OR i."nCaseid" IS NULL)`;
 
 function missingCaller() {
   return { msg: -1, value: 'A token is required for authentication', error: 'Missing user' };
@@ -491,12 +500,44 @@ export class IssueService {
     if (owned !== ids.length) throw refuse();
   }
 
+  /**
+   * Task 31 fix round 3 (out of scope 2): the SP stores cDefHIssues on the caller's session row and maps every jHids mark
+   * to each nIid with no case test. Every nIid must be an issue of the named session's case (and of nCaseid when sent),
+   * or a case-less shared issue: 403 otherwise, 500 when the look-up fails. An empty list asks nothing.
+   */
+  private async assertDefaultIssuesInCase(body: updateHighlightIssueIdsReq): Promise<void> {
+    const raw: unknown[] = Array.isArray(body?.cDefHIssues) ? body.cDefHIssues : [];
+    if (!raw.length) return;
+    const refuse = () => new ForbiddenException('An issue in this request is not an issue of this case');
+    const ids: string[] = [];
+    for (const item of raw) {
+      const nIid = item && typeof item === 'object' ? (item as { nIid?: unknown }).nIid : undefined;
+      if (typeof nIid !== 'string' || !UUID_RE.test(nIid)) throw refuse();
+      ids.push(nIid.toLowerCase());
+    }
+    if (typeof body?.nSessionid !== 'string' || !UUID_RE.test(body.nSessionid)) throw refuse();
+    const named = typeof body?.nCaseid === 'string' && UUID_RE.test(body.nCaseid) ? body.nCaseid : null;
+    const distinct = [...new Set(ids)];
+    let res: any;
+    try {
+      res = await this.db.rowQuery(DEF_ISSUES_IN_SESSION_CASE_SQL, [distinct, body.nSessionid, named]);
+    } catch (error) {
+      res = { success: false, error };
+    }
+    if (!res?.success) {
+      logger.error(`default issue look-up failed: ${res?.error?.message ?? res?.error}`);
+      throw new InternalServerErrorException('Could not check the issues of this case');
+    }
+    if (Number(res.data?.[0]?.n ?? -1) !== distinct.length) throw refuse();
+  }
+
   async updateHighlightIssueIds(
     body: updateHighlightIssueIdsReq,
     caller: string | undefined,
   ): Promise<any> {
     if (!caller) return missingCaller();
     await this.assertOwnHighlightsOnSession(body, caller);
+    await this.assertDefaultIssuesInCase(body);
     const res = await this.db.executeRef(
       'realtime_update_default_h_issue',
       { ...body, nUserid: caller, nMasterid: caller },

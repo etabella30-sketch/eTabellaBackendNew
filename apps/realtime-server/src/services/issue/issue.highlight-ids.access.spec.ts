@@ -1,5 +1,5 @@
 import { ForbiddenException } from '@nestjs/common';
-import { IssueService, HIGHLIGHT_IDS_OWNED_SQL } from './issue.service';
+import { IssueService, HIGHLIGHT_IDS_OWNED_SQL, DEF_ISSUES_IN_SESSION_CASE_SQL } from './issue.service';
 import { FactService } from '../fact/fact.service';
 
 /*
@@ -34,6 +34,8 @@ function build(fail = false) {
     executeRef: jest.fn().mockResolvedValue({ success: true, data: [[{ msg: 1 }]] }),
     rowQuery: jest.fn(async (sql: string, params: any[]) => {
       if (fail) return { success: false, error: 'boom' };
+      // Task 31 fix round 3 (OOS2): IID is an issue of the session's case.
+      if (sql === DEF_ISSUES_IN_SESSION_CASE_SQL) return { success: true, data: [{ n: new Set(params[0]).size }] };
       if (sql !== HIGHLIGHT_IDS_OWNED_SQL) return { success: false, error: 'unknown query' };
       const [ids, user, ses] = params as [string[], string, string];
       const n = new Set(MARKS.filter((m) => ids.includes(m.nHid) && m.nUserid === user && m.nSessionId === ses).map((m) => m.nHid)).size;
@@ -101,7 +103,8 @@ describe('issue/updateHighlightIssueIds: every jHids id is the caller\'s own mar
   it('an empty jHids (the preference path) runs the SP with no look-up, as before', async () => {
     const { svc, db } = build();
     await svc.updateHighlightIssueIds(body([]), ME);
-    expect(db.rowQuery).not.toHaveBeenCalled();
+    // No mark look-up (round 3 OOS2 adds the cDefHIssues case check: issue.highlight-issues.case.spec.ts).
+    expect(db.rowQuery.mock.calls.filter((c) => c[0] === HIGHLIGHT_IDS_OWNED_SQL)).toHaveLength(0);
     expect(db.executeRef).toHaveBeenCalledTimes(1);
   });
 
