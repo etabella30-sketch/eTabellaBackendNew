@@ -1,7 +1,7 @@
 import { DbService } from '@app/global/db/pg/db.service';
 import { BadRequestException, ForbiddenException, Injectable, InternalServerErrorException } from '@nestjs/common';
 import { BundleDetailReq, BundleDetailRes, BundleLinksReq, BundleLinksRes, BundleReq, BundleRes, BundleSearchReq, BundleSearchRes, BundleIndexReq, BundleUploadReq, BundlesPermissionReq, BundlesPermissionRes, BundletabReq, BundletabRes, BundletagReq, BundletagRes, FileLinkReq, SectionReq, SectionRes, TeamUsersReq, TeamUsersRes, bundleTypesReq, bundleTypesRes, checkIssuetagReq, deleteRecentReq, deleteRecentRes, displayReq, filedataReq, filedataRes, pagginationReq, pagginationRes, recentFileReq, recentFileRes, shareSectionbundleReq, getbundleSharedReq, shareUserbundleReq, displayFilesReq, getFileids, getFiletypes, insertRecentReq, insertRecentRes, } from '../../interfaces/bundle.interface';
-import { BundleBuildReq, BundleBuildRes, DeleteBundlesReq, DeleteBundlesRes, downloadChangeSerialReq, downloadSFileReq, downloadSFileRes, FileRenameReq, FileRenameRes, PasteBundlesReq, PasteBundlesRes, PermissionReq, PermissionRes, SectionBuildReq, SectionBuildRes, UndoBundlesReq, UndoBundlesRes, updateBundleDetailReq, updateBundleDetailRes, updateBundleReq, updateBundleRes, updateTabReq, updateTabsReq, moveCopyFilesReq, MOVE_COPY_MAX, UserSectionBuildReq, } from '../../interfaces/bundle.management';
+import { BundleBuildReq, BundleBuildRes, DeleteBundlesReq, DeleteBundlesRes, downloadChangeSerialReq, downloadSFileReq, downloadSFileRes, FileRenameReq, FileRenameRes, PasteBundlesReq, PasteBundlesRes, PermissionReq, PermissionRes, SectionBuildReq, SectionBuildRes, UndoBundlesReq, UndoBundlesRes, updateBundleDetailReq, updateBundleDetailRes, updateBundleReq, updateBundleRes, updateTabReq, updateTabsReq, moveCopyFilesReq, MOVE_COPY_MAX, updateDetailsReq, updateDetailsFile, UPDATE_DETAILS_MAX, UserSectionBuildReq, } from '../../interfaces/bundle.management';
 import { Queue } from 'bull';
 import { InjectQueue } from '@nestjs/bull';
 import { LogService } from '@app/global/utility/log/log.service';
@@ -268,6 +268,42 @@ export class BundleCreationService {
         });
         const row = res.success ? res.data?.[0]?.[0] : null;
         return row ?? { msg: -1, value: 'Failed to update the tab references' };
+    }
+
+
+    /**
+     * Admin > Case > Documents "Edit columns": Bundle (folder reference), Tab, Name, Exhibit no. and Date of many rows of
+     * one section, all or nothing. Only a super admin or an admin of this case may; et_admin_update_bundle_details checks
+     * it again, keeps everything in the section, refuses clashing names and logs every change in the batch log.
+     */
+    async updateFileDetails(body: updateDetailsReq, isSuperAdmin: boolean): Promise<updateBundleRes> {
+        if (!isSuperAdmin && !(body.nMasterid && await isCaseAdmin(this.db, body.nCaseid, body.nMasterid))) {
+            throw new ForbiddenException({ msg: -1, value: 'Case Admin rights required' });
+        }
+        const count = body.jFiles.length + body.jFolders.length;
+        if (count < 1 || count > UPDATE_DETAILS_MAX) {
+            throw new BadRequestException({ msg: -1, value: `Send between 1 and ${UPDATE_DETAILS_MAX} rows at a time.` });
+        }
+        const files = body.jFiles.map(f => f.nBundledetailid.toLowerCase());
+        const folders = body.jFolders.map(f => f.nBundleid.toLowerCase());
+        if (new Set(files).size !== files.length || new Set(folders).size !== folders.length) {
+            throw new BadRequestException({ msg: -1, value: 'The same file or folder is listed more than once.' });
+        }
+        const pick = (f: updateDetailsFile) => {
+            const out: Record<string, string> = { nBundledetailid: f.nBundledetailid };
+            for (const k of ['cTab', 'cFilename', 'cExhibitno', 'dIntrestDt'] as const) if (typeof f[k] === 'string') out[k] = f[k];
+            return out;
+        };
+        const res = await this.db.executeRef('admin_update_bundle_details', {
+            nCaseid: body.nCaseid,
+            nSectionid: body.nSectionid,
+            nMasterid: body.nMasterid,
+            cSource: body.cSource ?? null,
+            jFiles: body.jFiles.map(pick),
+            jFolders: body.jFolders.map(f => ({ nBundleid: f.nBundleid, cBundletag: f.cBundletag })),
+        });
+        const row = res.success ? res.data?.[0]?.[0] : null;
+        return row ?? { msg: -1, value: 'Failed to save the changes' };
     }
 
 

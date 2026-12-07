@@ -478,6 +478,72 @@ export class updateTabsReq {
 }
 
 
+/** Most rows (files + folders) one "Edit columns" save may send (et_admin_update_bundle_details checks it again). */
+export const UPDATE_DETAILS_MAX = 500;
+
+/** One file of an "Edit columns" save: a column left out is not changed; '' clears Tab, Exhibit no. and Date. */
+export class updateDetailsFile {
+  @IsUUID()
+  nBundledetailid: string;
+
+  @IsOptional() @IsString() @MaxLength(50)
+  cTab?: string;
+
+  @IsOptional() @IsString() @MaxLength(500)
+  cFilename?: string;
+
+  @IsOptional() @IsString() @MaxLength(100)
+  cExhibitno?: string;
+
+  /** Free text, as the server has always kept it. */
+  @IsOptional() @IsString() @MaxLength(250)
+  dIntrestDt?: string;
+}
+
+/** One folder of an "Edit columns" save: its reference (the Bundle column of its files). */
+export class updateDetailsFolder {
+  @IsUUID()
+  nBundleid: string;
+
+  @IsString() @MaxLength(50)
+  cBundletag: string;
+}
+
+/** POST bundles-creations/updatedetails: Bundle, Tab, Name, Exhibit no. and Date of many rows of one section at once. */
+export class updateDetailsReq {
+  @ApiProperty({ description: 'Case id', required: true })
+  @IsUUID()
+  nCaseid: string;
+
+  @ApiProperty({ description: 'Section (top folder) id the rows belong to', required: true })
+  @IsUUID()
+  nSectionid: string;
+
+  @ApiProperty({ description: 'Files and their changed columns', required: true, type: [updateDetailsFile] })
+  @IsArray()
+  @ArrayMaxSize(UPDATE_DETAILS_MAX)
+  @ValidateNested({ each: true })
+  @Type(() => updateDetailsFile)
+  jFiles: updateDetailsFile[];
+
+  @ApiProperty({ description: 'Folders and their new references', required: true, type: [updateDetailsFolder] })
+  @IsArray()
+  @ArrayMaxSize(UPDATE_DETAILS_MAX)
+  @ValidateNested({ each: true })
+  @Type(() => updateDetailsFolder)
+  jFolders: updateDetailsFolder[];
+
+  @ApiProperty({ description: 'Where the change came from, kept in the batch log', required: false })
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  cSource?: string;
+
+  @IsItUUID()
+  nMasterid?: string;
+}
+
+
 /** Files and folders picked at once for Move to / Copy to (et_admin_move_bundles / et_admin_copy_bundles check it again). */
 export const MOVE_COPY_MAX = 500;
 

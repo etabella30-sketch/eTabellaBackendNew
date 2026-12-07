@@ -1,7 +1,7 @@
 import { Body, Controller, Post, Req, UseInterceptors } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { BundleCreationService } from '../../services/bundle/bundle-creation.service';
-import { BundleBuildReq, BundleBuildRes, DeleteBundlesReq, DeleteBundlesRes, FileRenameReq, FileRenameRes, PasteBundlesReq, PasteBundlesRes, PermissionReq, PermissionRes, SectionBuildReq, SectionBuildRes, UndoBundlesReq, updateBundleDetailReq, updateBundleDetailRes, updateBundleReq, updateBundleRes, updateTabReq, updateTabsReq, moveCopyFilesReq, UserSectionBuildReq } from '../../interfaces/bundle.management';
+import { BundleBuildReq, BundleBuildRes, DeleteBundlesReq, DeleteBundlesRes, FileRenameReq, FileRenameRes, PasteBundlesReq, PasteBundlesRes, PermissionReq, PermissionRes, SectionBuildReq, SectionBuildRes, UndoBundlesReq, updateBundleDetailReq, updateBundleDetailRes, updateBundleReq, updateBundleRes, updateTabReq, updateTabsReq, updateDetailsReq, moveCopyFilesReq, UserSectionBuildReq } from '../../interfaces/bundle.management';
 import { deleteRecentReq, deleteRecentRes, insertRecentReq, insertRecentRes, shareSectionbundleReq } from '../../interfaces/bundle.interface';
 import { LogInterceptor } from '@app/global/interceptor/log.interceptor';
 import { ApiId } from '@app/global/decorator/apiid';
@@ -107,6 +107,15 @@ export class BundleCreationController {
     @Post('updatetabs')
     async updateFileTabs(@Body() body: updateTabsReq, @Req() req: Record<string, unknown>): Promise<updateBundleRes> {
         const res = await this.bundleService.updateFileTabs(body, !!req?.['isAdmin']);
+        if (res?.msg === 1) this.RCService.updateCache(body, ['bundledetail']);
+        return res;
+    }
+
+
+    /** Admin > Case > Documents "Edit columns": Bundle, Tab, Name, Exhibit no., Date of many rows (super admin or case admin). */
+    @Post('updatedetails')
+    async updateFileDetails(@Body() body: updateDetailsReq, @Req() req: Record<string, unknown>): Promise<updateBundleRes> {
+        const res = await this.bundleService.updateFileDetails(body, !!req?.['isAdmin']);
         if (res?.msg === 1) this.RCService.updateCache(body, ['bundledetail']);
         return res;
     }
