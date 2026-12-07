@@ -8,7 +8,7 @@ import { DbService } from '@app/global/db/pg/db.service';
 import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
 import { HttpErrorFilter } from '@app/global/middleware/exception';
 import { MARK_WRITE_HOOK } from '@app/api-kernel';
-import { CASE_OBJECTS_ACCESS_SQL, DOCLINK_DELETE_ACCESS_SQL, FACT_CASE_SQL, OUTSIDE_CALLER_TEAMS_SQL } from '@app/permissions';
+import { CASE_OBJECTS_ACCESS_SQL, DOCLINK_DELETE_ACCESS_SQL, FACT_CASE_SQL, FACT_EDIT_TARGET_SQL, OUTSIDE_CALLER_TEAMS_SQL } from '@app/permissions';
 import { CloudPlatformModule, LegacyEnvelope } from '@app/platform-cloud';
 import { FACTSHEET_LEGACY_SHAPES, FactsheetController, FactsheetLiveController, FactsheetRealtimeHttpModule, FactsheetService } from '@app/rt-features/factsheet';
 import { FactController } from '../controllers/fact/fact.controller';
@@ -121,6 +121,11 @@ const db = {
       return { success: true, data: row ? [{ ...row, aShared: [...row.aShared] }] : [] };
     }
     if (text === FACT_CREATE_TARGET_SQL) return { success: true, data: [{ bCase: true, bMember: world.member, bDocInCase: true, bSessionInCase: true }] };
+    // Task 31 fix round 4: the fact edit rule's look-up (refusals: fact.quickupdate.links.spec.ts,
+    // factsheet.save.links.spec.ts). The caller created the fact, is a member of its case, and the edits add no links.
+    if (text === FACT_EDIT_TARGET_SQL) {
+      return { success: true, data: [{ nCaseid: CASE, bOwner: true, bMember: world.member, bShared: false, jDocs: [], jTasks: [], jContacts: [] }] };
+    }
     if (text === ISSUES_IN_CASE_SQL) return { success: true, data: params[0].map((id: string) => ({ id })) }; // every issue is the case's
     // The shared factsheet service's team rule (D3): the fact's case, and nobody outside the caller's teams.
     if (text === FACT_CASE_SQL) return { success: true, data: [{ nCaseid: CASE }] };
