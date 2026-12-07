@@ -69,7 +69,8 @@ describe('issue/updateHighlightIssueIds: every cDefHIssues issue is of the reque
   it('an empty list (or none) asks nothing and runs the SP as before', async () => {
     for (const list of [[], undefined]) {
       const { svc, db } = build();
-      await svc.updateHighlightIssueIds(body(list), ME);
+      // No nLID either: since fix round 4 a sent nLID is looked up (issue.highlight-nlid.case.spec.ts).
+      await svc.updateHighlightIssueIds(body(list, { nLID: null }), ME);
       expect(issueCalls(db)).toHaveLength(0);
       expect(db.executeRef).toHaveBeenCalledTimes(1);
     }

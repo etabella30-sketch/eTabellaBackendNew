@@ -504,16 +504,25 @@ export class IssueService {
    * Task 31 fix round 3 (out of scope 2): the SP stores cDefHIssues on the caller's session row and maps every jHids mark
    * to each nIid with no case test. Every nIid must be an issue of the named session's case (and of nCaseid when sent),
    * or a case-less shared issue: 403 otherwise, 500 when the look-up fails. An empty list asks nothing.
+   * Task 31 fix round 4 (Low): the SP also writes nLID (the last-used issue) to the caller's marks and session row with
+   * no case test, even when cDefHIssues is empty, so nLID goes into the same look-up under the same rule. An absent,
+   * null or empty nLID (the SP's NULLIF) asks nothing; a non-uuid one is 403.
    */
   private async assertDefaultIssuesInCase(body: updateHighlightIssueIdsReq): Promise<void> {
     const raw: unknown[] = Array.isArray(body?.cDefHIssues) ? body.cDefHIssues : [];
-    if (!raw.length) return;
+    const nLID: unknown = body?.nLID;
+    const hasLID = nLID !== undefined && nLID !== null && nLID !== '';
+    if (!raw.length && !hasLID) return;
     const refuse = () => new ForbiddenException('An issue in this request is not an issue of this case');
     const ids: string[] = [];
     for (const item of raw) {
       const nIid = item && typeof item === 'object' ? (item as { nIid?: unknown }).nIid : undefined;
       if (typeof nIid !== 'string' || !UUID_RE.test(nIid)) throw refuse();
       ids.push(nIid.toLowerCase());
+    }
+    if (hasLID) {
+      if (typeof nLID !== 'string' || !UUID_RE.test(nLID)) throw refuse();
+      ids.push(nLID.toLowerCase());
     }
     if (typeof body?.nSessionid !== 'string' || !UUID_RE.test(body.nSessionid)) throw refuse();
     const named = typeof body?.nCaseid === 'string' && UUID_RE.test(body.nCaseid) ? body.nCaseid : null;
