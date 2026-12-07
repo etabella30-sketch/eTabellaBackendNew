@@ -2,29 +2,16 @@
 -- ROLLBACK of 2026-12-07b: restores the bodies before it (the known bodies below; rt-edge ones only where installed).
 -- Run it BEFORE 2026-12-07a down (the 07b bodies read the column 07a down drops).
 --
--- Why
--- ---
--- Task 31 fix round 3 (review task-31-fix2-review.md I1, I2, out of scope 3; ruling 2026-12-07). 2026-12-07a added
--- "RSessionDetail"."bAssigned" (true only for a real assignment) and the apps read it, but SQL functions that treat a
--- RSessionDetail row as an assignment still read any row, and the venue-box split copied rows without the marker.
---
--- What (CREATE OR REPLACE only; same signatures, language, volatility; not SECURITY DEFINER)
--- ----
---   * rt_entry_eligible: the assignment branch counts only "bAssigned" IS TRUE AND "dDelDt" IS NULL rows.
---   * et_realtime_assignedusers (the assignment dialog's ticked people), et_realtime_notification_users (who is told a
---     live feed starts), et_realtime_livesession_bycaseid (the caller's live session of a case), get_livesession(uuid):
---     the same condition.
---   * et_rtedge_assignments ref4 (session assignees sent to the venue box): the same condition, plus the "dDelDt" test
---     it never had. Replaced only where the rt-edge schema is installed (not on acl).
---   * et_rtedge_session_split: Part 2's copied rows keep "bAssigned" (and, as before, only undeleted rows are copied).
---     Replaced only where installed.
---   Not changed, on purpose:
---   * et_realtime_sessiondata (public, realtime) and realtime.et_sessiondata: their RSessionDetail existence checks are
---     inside a /* ... */ comment; the live reads are the caller's own preference row (cDefHIssues / cDefIssues), which
---     is unmarked by design.
---   * et_dashboard_info ref2, et_realtime_combo_sessionlist: LEFT JOIN that never filters rows (no access decision).
---   * get_livesession(integer): legacy integer ids, cannot match any uuid row.
---   * et_realtime_assignment (item 7, owner decision pending), the preference writers, the issue-delete cleanups.
+-- What this rollback does
+-- ------------------------
+-- Puts back, by CREATE OR REPLACE, the bodies 2026-12-07b replaced (Task 31 fix round 3, review I1, I2, out of scope 3):
+--   * rt_entry_eligible, et_realtime_assignedusers, et_realtime_notification_users, et_realtime_livesession_bycaseid,
+--     get_livesession(uuid): back to their pre-07b RSessionDetail reads, without the "bAssigned" test;
+--   * et_rtedge_assignments ref4 (only where installed): back to the body without the "bAssigned" / "dDelDt" test;
+--   * et_rtedge_session_split (only where installed): back to copying rows without "bAssigned".
+-- Each function is replaced only when its body is the 2026-12-07b one or already the known one (drift guard below), so a
+-- second run changes nothing. et_realtime_assignment is not touched here (2026-12-07c has its own down).
+-- After this rollback a preference-only RSessionDetail row counts as an assignment again in those readers.
 --
 -- Rows
 -- ----

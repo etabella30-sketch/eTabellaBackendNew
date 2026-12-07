@@ -22,7 +22,8 @@
 --     is unmarked by design.
 --   * et_dashboard_info ref2, et_realtime_combo_sessionlist: LEFT JOIN that never filters rows (no access decision).
 --   * get_livesession(integer): legacy integer ids, cannot match any uuid row.
---   * et_realtime_assignment (item 7, owner decision pending), the preference writers, the issue-delete cleanups.
+--   * et_realtime_assignment: item 7 (owner decision 2026-12-07) is its own migration, 2026-12-07c; the preference
+--     writers, the issue-delete cleanups.
 --
 -- Rows
 -- ----
