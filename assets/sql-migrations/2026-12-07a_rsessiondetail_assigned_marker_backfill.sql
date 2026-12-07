@@ -14,9 +14,13 @@
 -- ----
 --   UPDATE "RSessionDetail" SET "bAssigned" = true WHERE "cUsertype" IS NOT NULL AND "bAssigned" IS NOT TRUE.
 --   Only the new column is written. The BEFORE UPDATE trigger that stamps last_modified_at
---   (update_public_rsessiondetail_modtime) is disabled inside this transaction for the update only, so no existing value
---   changes. The SymmetricDS capture triggers stay enabled (as for any update by the app): they add one sym.sym_data row
---   per updated row (the new column is not in their column list).
+--   (update_public_rsessiondetail_modtime) is disabled for the update with ALTER TABLE "RSessionDetail" DISABLE TRIGGER
+--   and re-enabled with ALTER TABLE ... ENABLE TRIGGER in the same transaction, so no existing value changes. ALTER TABLE
+--   takes an ACCESS EXCLUSIVE lock on "RSessionDetail" until COMMIT: every read and write of the table waits for the
+--   transaction (seconds on acl; run it in a quiet window).
+--   The SymmetricDS capture triggers stay enabled. Their AFTER UPDATE trigger (fsym_on_u_for_pblc_rsssndtl_trg_lv_grp)
+--   writes a sym.sym_data row only when its captured columns change ("var_row_data != var_old_data"); "bAssigned" is not
+--   one of them, so the backfill adds NO sym.sym_data row (acl, 2026-12-07: 1805302 rows before and after, delta 0).
 --
 -- Rows
 -- ----
@@ -27,7 +31,9 @@
 --   * One transaction; database guard as the other 2026-12 migrations (etabella.expected_database, default
 --     etabella_tech_uuid). Needs 2026-12-07a (the column must exist).
 --   * A second run changes nothing (only rows still false are touched).
---   * Production: a separate approval item (owner), not part of 2026-12-07a.
+--   * Production: a separate approval item (owner), not part of 2026-12-07a. The approval covers: one UPDATE of the new
+--     column; ALTER TABLE "RSessionDetail" DISABLE / ENABLE TRIGGER update_public_rsessiondetail_modtime (a table lock
+--     for the length of the transaction); no sym.sym_data rows (acl delta 0, see What).
 --   * Undo (only with approval): there is no record of which rows were false before; 2026-12-07a.down drops the column.
 -- Run (after reading it, with the owner's approval of this exact operation):
 --   psql ... -d etabella_tech_uuid -v ON_ERROR_STOP=1 -f 2026-12-07a_rsessiondetail_assigned_marker_backfill.sql
