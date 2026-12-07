@@ -56,6 +56,7 @@ import {
   keepSameTeamUsers,
   outsideCallerTeams,
   factsheetSaveLinks,
+  factsheetSaveShares,
   TEAM_SCOPE_LOOKUP_FAILED,
 } from '@app/permissions';
 
@@ -285,7 +286,8 @@ export class FactsheetService implements FactsheetOperations {
   /** Task 31 fix round 4: the refusal row (forbidden) or the save failure (look-up fault) of the edit rule; null to proceed. */
   private async refuseFactEdit(caller: Caller, body: FactsheetSaveFields): Promise<FactsheetFailure | null> {
     try {
-      await assertFactEditAllowed(this.rows, caller, body.nFSid, factsheetSaveLinks(body));
+      // Fix round 5 (R4-I2): with bIsUserUpdated the save also writes jUsers; an assignee's may name only themself.
+      await assertFactEditAllowed(this.rows, caller, body.nFSid, factsheetSaveLinks(body), factsheetSaveShares(body));
       return null;
     } catch (error) {
       if (!isDomainError(error)) throw error;

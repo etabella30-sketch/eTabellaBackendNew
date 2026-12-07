@@ -81,6 +81,36 @@ describe('factsheet/save: link fields of the edit (Task 31 fix round 4)', () => 
     expect(submitted(calls)).toBe(true);
   });
 
+  describe('Task 31 fix round 5 (R4-I2): the share list (jUsers with bIsUserUpdated, written by et_fact_insert_team)', () => {
+    const OTHER = '99999999-9999-4999-8999-999999999999';
+    const sharing = (users: unknown[]) => ({ ...body(), bIsUserUpdated: true, jUsers: JSON.stringify(users) });
+    const shareWritten = (calls: { fn: string }[]) => calls.some((c) => c.fn === 'fact_insert_team');
+
+    it('a session assignee naming another user is refused and nothing is written (the team rule let it through)', async () => {
+      for (const users of [[{ nUserid: OTHER, bCanEdit: false }], [OTHER], [ME, { nUserid: OTHER }]]) {
+        const { svc, calls } = build([assigneeRow]);
+        expect(await svc.save(CALLER, sharing(users))).toEqual(expect.objectContaining({ msg: -1, value: FACT_EDIT_REFUSED }));
+        expect(submitted(calls)).toBe(false);
+        expect(shareWritten(calls)).toBe(false);
+      }
+    });
+
+    it('a session assignee with an empty share list, or one naming only themself, saves', async () => {
+      for (const users of [[], [{ nUserid: ME, bCanEdit: true }]]) {
+        const { svc, calls } = build([assigneeRow]);
+        await svc.save(CALLER, sharing(users));
+        expect(submitted(calls)).toBe(true);
+      }
+    });
+
+    it('a member is unchanged: the share list is written', async () => {
+      const { svc, calls } = build([memberRow]);
+      await svc.save(CALLER, sharing([{ nUserid: OTHER, bCanEdit: false }]));
+      expect(submitted(calls)).toBe(true);
+      expect(shareWritten(calls)).toBe(true);
+    });
+  });
+
   it('an unreadable link list is refused, and a failed look-up answers the save failure; neither writes', async () => {
     let built = build([memberRow]);
     expect(await built.svc.save(CALLER, { ...body(), jFl: '{nope' })).toEqual(expect.objectContaining({ msg: -1, value: FACT_EDIT_REFUSED }));

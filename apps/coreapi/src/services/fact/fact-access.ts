@@ -149,10 +149,13 @@ export async function assertCanCreateFact(db: RowDb, caller: FactCreateActor | n
  * (@app/permissions fact-edit-links.ts): the links the edit would add must be of the fact's case (tasks: editable by the
  * caller), and a session assignee edits only their own unshared fact with no link field. 403 on a refusal, 500 when the
  * look-up failed. Run it after assertCanEditFact and before the SP; rethrow HttpException in the route.
+ * `shares` (fix round 5, R4-I2): the share list the route writes (undefined: none); an assignee may name only themself.
  */
-export async function assertCanEditFactLinks(db: RowDb, caller: FactCreateActor | null | undefined, nFSid: unknown, links: FactEditLinks | null): Promise<void> {
+export async function assertCanEditFactLinks(
+    db: RowDb, caller: FactCreateActor | null | undefined, nFSid: unknown, links: FactEditLinks | null, shares?: readonly string[] | null,
+): Promise<void> {
     try {
-        await assertFactEditAllowed(new PgRowQuery(db), caller, nFSid, links);
+        await assertFactEditAllowed(new PgRowQuery(db), caller, nFSid, links, shares);
     } catch (error) {
         if (error instanceof HttpException) throw error;
         if (isDomainError(error) && error.code === 'forbidden') {

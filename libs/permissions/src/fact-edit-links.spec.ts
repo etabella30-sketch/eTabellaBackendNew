@@ -6,7 +6,9 @@ import {
   FACT_EDIT_REFUSED,
   FACT_EDIT_TARGET_SQL,
   factsheetSaveLinks,
+  factsheetSaveShares,
   factUpdateLinks,
+  factUpdateShares,
   type FactEditTargetRow,
   quickUpdateLinks,
 } from './fact-edit-links';
@@ -155,6 +157,43 @@ describe('assertFactEditAllowed', () => {
     expect((await caught(() => assertFactEditAllowed(fakeDb([memberRow]), member, 'x', none))).code).toBe('forbidden');
     expect((await caught(() => assertFactEditAllowed(fakeDb([memberRow]), null, FACT, none))).code).toBe('forbidden');
     expect((await caught(() => assertFactEditAllowed(fakeDb([]), member, FACT, none))).code).toBe('forbidden');
+  });
+
+  describe('Task 31 fix round 5 (R4-I2): the share list an edit writes', () => {
+    const OTHER = '88888888-8888-4888-8888-888888888888';
+
+    it('readers: coreapi factupdate jU is a list of user ids; factsheet/save jUsers counts only with bIsUserUpdated', () => {
+      expect(factUpdateShares({ jU: JSON.stringify([OTHER.toUpperCase(), ME, OTHER]) })).toEqual([OTHER, ME]);
+      expect(factUpdateShares({})).toEqual([]);
+      expect(factUpdateShares({ jU: '[' })).toBeNull();
+      expect(factUpdateShares({ jU: JSON.stringify([{ nUserid: OTHER }]) })).toBeNull();
+      expect(factsheetSaveShares({ bIsUserUpdated: true, jUsers: JSON.stringify([{ nUserid: OTHER, bCanEdit: false }, ME]) })).toEqual([OTHER, ME]);
+      expect(factsheetSaveShares({ bIsUserUpdated: false, jUsers: JSON.stringify([{ nUserid: OTHER }]) })).toBeUndefined();
+      expect(factsheetSaveShares({ jUsers: JSON.stringify([{ nUserid: OTHER }]) })).toBeUndefined();
+      expect(factsheetSaveShares({ bIsUserUpdated: true, jUsers: '{' })).toBeNull();
+      expect(factsheetSaveShares({ bIsUserUpdated: true, jUsers: JSON.stringify([{ nUserid: 'x' }]) })).toBeNull();
+    });
+
+    it('a session assignee naming anyone but themself is refused, with no read after the target', async () => {
+      for (const shares of [[OTHER], [ME, OTHER], null] as const) {
+        const db = fakeDb([assigneeOwn]);
+        const err = await caught(() => assertFactEditAllowed(db, member, FACT, none, shares as readonly string[] | null));
+        expect(err.code).toBe('forbidden');
+        expect(db.rows).toHaveBeenCalledTimes(1);
+      }
+    });
+
+    it('a session assignee with an empty share list, or one naming only themself (any case), is served', async () => {
+      for (const shares of [[], [ME], [ME.toUpperCase()], undefined] as const) {
+        await expect(assertFactEditAllowed(fakeDb([assigneeOwn]), member, FACT, none, shares as readonly string[] | undefined)).resolves.toBeUndefined();
+      }
+    });
+
+    it('a member (and a platform admin) is unchanged: the share list is not this rule\'s concern', async () => {
+      await expect(assertFactEditAllowed(fakeDb([memberRow]), member, FACT, none, [OTHER])).resolves.toBeUndefined();
+      await expect(assertFactEditAllowed(fakeDb([memberRow]), member, FACT, none, null)).resolves.toBeUndefined();
+      await expect(assertFactEditAllowed(fakeDb([{ ...assigneeOwn }]), admin, FACT, none, [OTHER])).resolves.toBeUndefined();
+    });
   });
 
   it('a failed look-up answers unavailable, never a pass', async () => {

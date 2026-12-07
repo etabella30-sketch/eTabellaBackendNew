@@ -84,6 +84,33 @@ describe('coreapi fact edit routes: link fields (Task 31 fix round 4)', () => {
         expect(wrote(db, 'fact_update')).toBe(true);
     });
 
+    describe('Task 31 fix round 5 (R4-I2): factupdate jU (et_fact_update replaces FMShared from it)', () => {
+        const OTHER = '99999999-9999-4999-8999-999999999999';
+
+        it('a session assignee whose jU names another user gets 403 and nothing is written', async () => {
+            for (const jU of [[OTHER], [ME, OTHER]]) {
+                const { svc, db } = build({ ...memberRow, bMember: false });
+                await expect(svc.factUpdate(full({ jU: JSON.stringify(jU) }))).rejects.toBeInstanceOf(ForbiddenException);
+                expect(wrote(db, 'fact_update')).toBe(false);
+            }
+        });
+
+        it('a session assignee with an empty jU, or one naming only themself, is served', async () => {
+            for (const jU of ['[]', JSON.stringify([ME])]) {
+                const { svc, db } = build({ ...memberRow, bMember: false });
+                await svc.factUpdate(full({ jU }));
+                expect(wrote(db, 'fact_update')).toBe(true);
+            }
+        });
+
+        it('a member is unchanged: a jU naming another user is written', async () => {
+            const { svc, db } = build(memberRow);
+            await svc.factUpdate(full({ jU: JSON.stringify([OTHER]) }));
+            const call: any[] | undefined = (db.executeRef.mock.calls as any[][]).find((c) => c[0] === 'fact_update');
+            expect(call?.[1]?.jU).toBe(JSON.stringify([OTHER]));
+        });
+    });
+
     it('quickfactupdate: a member adding a contact of another case gets 403; a failed look-up 500; nothing written', async () => {
         let built = build(memberRow, { nDocs: 0, nTasks: 0, nContacts: 0 });
         await expect(built.svc.quickfactUpdate(quick([CONTACT]))).rejects.toBeInstanceOf(ForbiddenException);

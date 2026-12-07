@@ -6,7 +6,7 @@ import { notificationReq } from '../../interfaces/notification.interface';
 import { FactFgaService } from '../fact-fga/fact-fga.service';
 import { assertCanCreateFact, assertCanEditFact, assertCanEditFactLinks, factReadAccess, viewableFactIds } from './fact-access';
 import { isDomainError, type Caller } from '@app/api-kernel';
-import { assertSameTeamRecipients, factCaseOf, factUpdateLinks, quickUpdateLinks } from '@app/permissions';
+import { assertSameTeamRecipients, factCaseOf, factUpdateLinks, factUpdateShares, quickUpdateLinks } from '@app/permissions';
 import { PgRowQuery } from '@app/platform-cloud';
 import { normalizeShareRecipients, shareListJson, shareRecipientIds } from '@app/rt-features/factsheet';
 import { factShareChanges, factShareWriteNotifications, priorFactShares, PriorShare } from '@app/permissions/share-notifications';
@@ -364,7 +364,8 @@ export class FactService {
         const permission = await assertCanEditFact(this.db, body.nMasterid, body.nFSid);
         // Task 31 fix round 4: it also rewrites FMContact (jC) and FMTasks (jT) and adds FMLinks (jL entries without an
         // nFMLid): what it would add is of the fact's case; a session assignee edits only their own unshared fact.
-        await assertCanEditFactLinks(this.db, actorOf(caller, body), body.nFSid, factUpdateLinks(body));
+        // Fix round 5 (R4-I2): and it replaces FMShared from jU: an assignee's jU may name nobody but themself.
+        await assertCanEditFactLinks(this.db, actorOf(caller, body), body.nFSid, factUpdateLinks(body), factUpdateShares(body));
         if (!permission.bCanReshare) {
             // It also replaces FMShared with jU. Only a caller with bCanReshare may change who the
             // fact is shared with (the rule factsheet/submit applies), so keep the current list.

@@ -9,7 +9,9 @@
  *    row for each jL entry `[nFMLid, nBundledetailid, jLinktype, highlights, jOTexts]` whose nFMLid is null.
  * The rule, run after the route's own edit right (bCanEdit) and before the SP:
  *  - a session assignee (not a platform admin, no active team row on the fact's case) may edit only their OWN fact that
- *    is shared with nobody, and may send no link field (B1 own work: a FACT on the session, nothing else);
+ *    is shared with nobody, and may send no link field (B1 own work: a FACT on the session, nothing else); nor may the
+ *    edit's share list (coreapi factupdate jU; factsheet/save jUsers with bIsUserUpdated) name anyone but the caller
+ *    (fix round 5, R4-I2: et_fact_update replaces FMShared from jU, and the creator always has bCanReshare);
  *  - for everyone else, the ids the save would ADD (sent, minus the links the fact already has: the editors send their
  *    full lists) must be of the fact's case: documents through their section or their bundle's section, contacts by
  *    ContactMaster.nCaseid, tasks of the case and editable by the caller (platform admin, or an active member who
@@ -138,6 +140,35 @@ export function factUpdateLinks(body: { jC?: unknown; jT?: unknown; jL?: unknown
   return links(docs, textIds(body?.jT), textIds(body?.jC));
 }
 
+/**
+ * Task 31 fix round 5 (R4-I2): the share list an edit writes, for the assignee rule. coreapi fact/factupdate: jU, a
+ * list of user ids (et_fact_update replaces FMShared with it through jsonb_array_elements_text). Absent = [] (the SP
+ * then keeps no share). null = unreadable.
+ */
+export function factUpdateShares(body: { jU?: unknown } | null | undefined): string[] | null {
+  const ids = textIds(body?.jU);
+  return ids === INVALID ? null : ids;
+}
+
+/**
+ * Task 31 fix round 5 (R4-I2): factsheet/save writes its jUsers (et_fact_insert_team) only with bIsUserUpdated, so
+ * otherwise there is no share list (undefined). Items are user ids or `{ nUserid, ... }`; null = unreadable.
+ */
+export function factsheetSaveShares(body: { bIsUserUpdated?: unknown; jUsers?: unknown } | null | undefined): string[] | null | undefined {
+  if (!body?.bIsUserUpdated) return undefined;
+  const list = listOf(body.jUsers);
+  if (list === INVALID) return null;
+  const ids: unknown[] = [];
+  for (const item of list) {
+    if (item !== null && typeof item === 'object' && !Array.isArray(item)) ids.push((item as Record<string, unknown>).nUserid);
+    else if (typeof item === 'string') ids.push(item);
+    else if (item !== null && item !== undefined) return null;
+  }
+  for (const id of ids) if (!isUuidText(id)) return null;
+  const out = idsOf(ids);
+  return out === INVALID ? null : out;
+}
+
 const refused = (): DomainError => new DomainError('forbidden', FACT_EDIT_REFUSED);
 const failed = (error: unknown): DomainError =>
   new DomainError('unavailable', FACT_EDIT_CHECK_FAILED, { error: (error as Error)?.message ?? String(error) });
@@ -157,6 +188,7 @@ export async function assertFactEditAllowed(
   caller: FactCreateActor | null | undefined,
   nFSid: unknown,
   links: FactEditLinks | null,
+  shares?: readonly string[] | null,
 ): Promise<void> {
   if (!caller || !isUuidText(caller.userId) || !isUuidText(nFSid)) throw refused();
   if (links === null) throw refused();
@@ -173,6 +205,11 @@ export async function assertFactEditAllowed(
     // A session assignee: their own fact, shared with nobody, and no link field at all.
     if (row.bOwner !== true || row.bShared !== false) throw refused();
     if (links.docs.length || links.tasks.length || links.contacts.length) throw refused();
+    // Fix round 5 (R4-I2): nor share it. A share list (undefined: the route writes none) may name only the caller.
+    if (shares !== undefined) {
+      const me = caller.userId.toLowerCase();
+      if (shares === null || shares.some((id) => id.toLowerCase() !== me)) throw refused();
+    }
     return;
   }
   const docs = added(links.docs, row.jDocs);
