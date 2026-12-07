@@ -29,10 +29,17 @@ export interface FactCreateTarget {
 
 const refused = () => new ForbiddenException('You are not permitted to add facts to this case');
 
+/** Task 31 fix round 3 (I3): what a caller of the gate may ask for. */
+export interface FactCreateGateOptions {
+  /** Only the fact-create routes (insertquickfact, insertfact, livecapture-context, captureline) set it. */
+  allowSessionAssignee?: boolean;
+}
+
 export async function assertCanCreateFact(
   db: RowQueryDb,
   user: RealtimeUser | undefined,
   body: FactCreateTarget | undefined,
+  opts: FactCreateGateOptions = {},
 ): Promise<void> {
   if (!user?.userId || !isUuid(user.userId)) throw refused();
   if (!isUuid(body?.nCaseid)) throw refused();
@@ -41,7 +48,7 @@ export async function assertCanCreateFact(
       new PgRowQuery(db),
       { userId: user.userId, isPlatformAdmin: user.isAdmin === true },
       body,
-      { sessionVisible: (nSesid) => callerCanSeeSession(db, user, nSesid) },
+      { sessionVisible: (nSesid) => callerCanSeeSession(db, user, nSesid), allowSessionAssignee: opts.allowSessionAssignee === true },
     );
   } catch (error) {
     if (!isDomainError(error)) throw error;

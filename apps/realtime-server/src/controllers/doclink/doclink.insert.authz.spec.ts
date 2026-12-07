@@ -16,6 +16,8 @@ import { SESSION_ACCESS_SQL } from '../../events/realtime-socket-access';
 import { FACT_CREATE_TARGET_SQL } from '../../services/fact/fact-create-gate';
 import { DOCLINK_TARGETS_IN_CASE_SQL } from '../../services/doclink/doclink-create-gate';
 import { resetMarkDedupe } from '../../services/fact/mark-dedupe';
+import { CaseAccessInterceptor } from '@app/global/case-access/case-access.interceptor';
+import { lastValueFrom, of } from 'rxjs';
 
 // doclink/insertdoc through a real Nest HTTP stack: DoclinkController and DoclinkService as shipped,
 // RealtimeAuthInjectMiddleware wired as TranscriptModule wires it, and main.ts's global ValidationPipe
@@ -36,6 +38,8 @@ const FOREIGN_DOC = '99999999-9999-4999-8999-999999999999';
 /** What the stub database knows: who is on CASE's team, whether the document / session is in CASE, and CASE's documents. */
 const world = {
   members: new Set<string>([ME]),
+  /** Task 31 fix round 3 (I3): people with a live, marked assignment to SES (no team row needed). */
+  assigned: new Set<string>(),
   caseExists: true,
   docInCase: true,
   sessionInCase: true,
@@ -62,6 +66,7 @@ const db = {
           bMember: world.members.has(params[1]),
           bDocInCase: params[2] === null || world.docInCase,
           bSessionInCase: params[3] === null || world.sessionInCase,
+          bAssignedSession: params[3] !== null && world.assigned.has(params[1]),
         }],
       };
     }
@@ -154,6 +159,7 @@ describe('doclink/insertdoc create gate (HTTP pipeline)', () => {
   beforeEach(() => {
     Object.assign(world, { caseExists: true, docInCase: true, sessionInCase: true, sessionVisible: true, gateFails: false, targetsFail: false });
     world.members = new Set([ME]);
+    world.assigned = new Set();
     world.caseDocs = new Set([DOC, TARGET]);
     session = { id: 'browser-1', a: false };
     db.executeRef.mockClear();
@@ -327,6 +333,55 @@ describe('doclink/insertdoc create gate (HTTP pipeline)', () => {
         expect(res.status).toBe(500);
         expect(db.executeRef).not.toHaveBeenCalled();
       });
+    });
+  });
+
+  /*
+   * Task 31 fix round 3 (I3): the session-assignee exception of the shared create rule is opt-in (fact create only). A
+   * person with no team row who is assigned to the session may not create a DocLink there: not through the box relay
+   * (edge-online: the interceptor hands no_access to this handler, so the create gate decides) and not on the cloud
+   * (doclink/insertdoc carries no session scope, so the interceptor refuses first). Members are unchanged.
+   */
+  describe('a session assignee (no team row) may not create a DocLink (Task 31 fix round 3, I3)', () => {
+    beforeEach(() => {
+      world.members = new Set();
+      world.assigned = new Set([ME]);
+    });
+
+    it.each([
+      ['new reader, transcript source, shared with nobody', () => ({ ...readerTranscriptDocLink(), jUsers: '[]' })],
+      ['new realtime page, shared', realtimeDocLink],
+      ['legacy RT doc-link-creation', legacyRtDocLink],
+    ])('box relay route handler: %s -> 403, nothing written', async (_label, payload) => {
+      const res = await post(payload());
+      expect(res.status).toBe(403);
+      expect(db.executeRef).not.toHaveBeenCalled();
+      expect(gateCalls()).toHaveLength(1);
+      expect(gateCalls()[0][1][3]).toBe(SES);
+    });
+
+    it('a member who is also assigned is unchanged (201)', async () => {
+      world.members = new Set([ME]);
+      const res = await post(readerTranscriptDocLink());
+      expect(res.status).toBe(201);
+      expect(db.executeRef.mock.calls.map((c) => c[0])).toEqual(['doc_insert']);
+    });
+
+    it('cloud path: the interceptor refuses no_access on doclink/insertdoc before the handler runs (no session scope)', async () => {
+      const handle = jest.fn(() => of('ok'));
+      const gate = { check: jest.fn(async () => ({ kind: 'no_access', nCaseid: CASE })) };
+      const req = {
+        route: { path: '/doclink/insertdoc' }, method: 'POST', query: {}, body: readerTranscriptDocLink(),
+        etCaller: { userId: ME, family: 'cloud-jwt', isPlatformAdmin: false },
+      };
+      const ctx: any = {
+        getType: () => 'http', switchToHttp: () => ({ getRequest: () => req }),
+        getHandler: () => (DocLinkController.prototype as any).insert,
+      };
+      const err: any = await lastValueFrom(new CaseAccessInterceptor(gate as any, { enforced: () => true }).intercept(ctx, { handle } as any)).catch((e) => e);
+      expect(err?.getStatus?.()).toBe(403);
+      expect(handle).not.toHaveBeenCalled();
+      expect((gate.check.mock.calls[0] as any[])[2]).toEqual({ noAccess: true });
     });
   });
 });

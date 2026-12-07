@@ -116,7 +116,7 @@ async function linesInPlay(feed: FeedDataService, record: CaptureSession, reques
 /** The checks, side by side (each its own call, all at once): the first failure in the step-by-step order is thrown. */
 async function checks(db: DbService, request: LiveQfactCaptureRequest, user: RealtimeUser) {
   const [gate, record, mode, issues] = await Promise.allSettled([
-    assertCanCreateFact(db,user,request),
+    assertCanCreateFact(db,user,request,{ allowSessionAssignee: true }), // captureline (Task 31 fix round 3, I3)
     session(db,request),
     assertCaseModeWrite(new PgRowQuery(db),'fact_insert',{nCaseid:request.nCaseid,nMasterid:user.userId,cFtype:'QF'}),
     markIssueIds({ jIssues: request.jIssues }).length ? assertIssuesInCase(db,{ nCaseid: request.nCaseid, jIssues: request.jIssues }) : Promise.resolve(),

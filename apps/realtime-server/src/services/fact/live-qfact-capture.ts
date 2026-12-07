@@ -137,7 +137,7 @@ export async function session(db: DbService, target: LiveQfactContextRequest): P
 export const runKey = (record: CaptureSession) => record.nEntryEventid || `session:${record.nSesid}`;
 
 export async function liveQfactContext(db: DbService, target: LiveQfactContextRequest, user: RealtimeUser) {
-  await assertCanCreateFact(db,user,target);
+  await assertCanCreateFact(db,user,target,{ allowSessionAssignee: true }); // livecapture-context (Task 31 fix round 3, I3)
   const record = await session(db,target);
   return { msg: 1, cRun: runKey(record) };
 }
@@ -492,7 +492,7 @@ export async function assignCaptureGroup(db: DbService, actor: string, request: 
 /** The step-by-step capture: one transaction, each read and write its own database call. */
 export async function captureStepByStep(db: DbService, feed: FeedDataService, request: LiveQfactCaptureRequest, user: RealtimeUser,
   now: number, timing?: CaptureTiming, assigned?: GroupAssigned): Promise<LiveQfactResult> {
-  await assertCanCreateFact(db,user,request);
+  await assertCanCreateFact(db,user,request,{ allowSessionAssignee: true }); // captureline (Task 31 fix round 3, I3)
   timing?.phase('gate');
   if (!feed) throw new InternalServerErrorException('Live transcript data is unavailable. Please retry.');
   const capture = async () => {

@@ -16,6 +16,9 @@
  * are assigned to (B1 own work): the request names that session ($4), "bAssignedSession" is a live, marked
  * ("bAssigned", 2026-12-07a) RSessionDetail row of the caller there, and the fact is shared with nobody (no jUsers, no
  * private analysis group). Anything else from a non-member stays refused.
+ * Task 31 fix round 3 (I3): that exception is opt-in (`allowSessionAssignee`), set only by the fact-create routes
+ * (realtime-server insertquickfact, insertfact, livecapture-context, captureline). Every other caller of this rule (the
+ * DocLink create gates, coreapi fact / weblink / doclink) stays member-only.
  *
  * Outcomes are DomainErrors the host envelope renders as its old statuses: 'forbidden' (403) on any refusal,
  * 'unavailable' (500) when the lookup failed. Ids that are present but not uuids are refused before the query (they
@@ -80,6 +83,11 @@ export interface FactCreateActor {
 export interface FactCreateOptions {
   /** The host's session-visibility rule (realtime-server callerCanSeeSession); asked only when a session is named. */
   readonly sessionVisible?: (nSesid: string) => Promise<boolean>;
+  /**
+   * Task 31 fix round 3 (I3): let a session assignee (no active team row) create their own, unshared fact on the named
+   * session (fix1-M1). Only the fact-create routes set it; without it the rule is member-only.
+   */
+  readonly allowSessionAssignee?: boolean;
 }
 
 /** The target as the rule resolved it: the case the fact will be stored under. */
@@ -149,7 +157,7 @@ export async function resolveFactCreateTarget(
   if (!row || row.bCase !== true || row.bDocInCase !== true || row.bSessionInCase !== true) throw refused();
   if (caller.isPlatformAdmin !== true && row.bMember !== true) {
     // fix1-M1: the session assignee's own, unshared fact on that session; nothing else.
-    if (nSesid === null || row.bAssignedSession !== true || sharesWithAnyone(body)) throw refused();
+    if (opts.allowSessionAssignee !== true || nSesid === null || row.bAssignedSession !== true || sharesWithAnyone(body)) throw refused();
   }
   if (nSesid !== null && opts.sessionVisible && !(await opts.sessionVisible(nSesid))) throw refused();
   // The case the fact is stored under: the row's resolved one, else the one the request named (a host fake may

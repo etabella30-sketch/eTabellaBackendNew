@@ -11,6 +11,9 @@ import type { CaptureTiming } from './live-qfact-timing';
 import { UtilityService } from '../utility/utility.service';
 import { assertCanEditFact, assertCanViewFact, callerCanViewFact } from '../factsheet/fact-view-gate';
 import { assertCanCreateFact } from './fact-create-gate';
+
+/** Task 31 fix round 3 (I3): insertquickfact / insertfact (and their single-call save) keep the session-assignee exception. */
+const FACT_CREATE_ROUTE = { allowSessionAssignee: true } as const;
 import { assertCanAddQuickMark, assertCanDeleteQuickMark } from '../session/quick-mark-gate';
 import { isDomainError } from '@app/api-kernel';
 import { assertCaseModeWrite, assertQfactShareWrite, assertSameTeamRecipients, FACT_NOT_VIEWABLE, isObjectId, QUICK_MARK_DELETE_REFUSED, QUICK_MARK_OWNER_SESSION_ASSIGNED_SQL, QUICK_MARKS_EXISTING_SQL } from '@app/permissions';
@@ -287,7 +290,7 @@ export class FactService {
   async insertQuickFact(body: InsertQuickFact, user: RealtimeUser | undefined): Promise<any> {
     // et_fact_insert stores the client's nCaseid / nBDid / nSesid as given: case membership (or a
     // global admin) and the document / session belonging to that case are checked first (403 / 500).
-    await assertCanCreateFact(this.db, user, body);
+    await assertCanCreateFact(this.db, user, body, FACT_CREATE_ROUTE);
     await this.assertMarkContent(body, user);
     try {
       const res = await this.db.executeRef(
@@ -313,7 +316,7 @@ export class FactService {
    * The database function runs the existing procedures in the same order, in one transaction: a failure saves nothing.
    */
   async saveFactSingleCall(kind: 'quick' | 'full', body: InsertQuickFact | InsertFact, user: RealtimeUser | undefined): Promise<any> {
-    await assertCanCreateFact(this.db, user, body);
+    await assertCanCreateFact(this.db, user, body, FACT_CREATE_ROUTE);
     await this.assertMarkContent(body, user);
     const list = normalizeShareRecipients(body.jUsers);
     const refusal = await this.refuseCrossTeamShare(body.nCaseid, user?.userId ?? (body as any).nMasterid, list);
@@ -440,7 +443,7 @@ export class FactService {
 
   async insertFact(body: InsertFact, user: RealtimeUser | undefined): Promise<any> {
     // Same create gate as insertQuickFact, before et_fact_insert or any other write.
-    await assertCanCreateFact(this.db, user, body);
+    await assertCanCreateFact(this.db, user, body, FACT_CREATE_ROUTE);
     await this.assertMarkContent(body, user);
     // 7b item 4: the share list is checked against the team rule BEFORE the fact exists, so a refused share writes nothing.
     const refusal = await this.refuseCrossTeamShare(body.nCaseid, user?.userId, body.jUsers);
