@@ -4,7 +4,7 @@ import { ATTENTION_ACCESS, ATTENTION_LIST, ATTENTION_SUMMARY } from './attention
 import { CaseLSReq, ConnectionsReq, dwdpathReq, ScanPaginationReq, UserLlogReq, UserLSReq } from '../../interfaces/caseactivity.interface';
 import { DbService } from '@app/global/db/pg/db.service';
 import { assertCaseAccessLimit, CaseAccessGateService } from '@app/global/case-access';
-import { CASE_MEMBER_SQL, caseMemberParams, hasCaseMemberRow, isUuidText } from '@app/permissions';
+import { ACTIVE_CASE_MEMBER_SQL, caseMemberParams, hasCaseMemberRow, isUuidText } from '@app/permissions';
 import { DownloadexcelService } from './downloadexcel/downloadexcel.service';
 import { parseCaseActivityDownload, resolveInsideAssets } from './caseactivity-download-path';
 import { S3Client, ListObjectsV2Command, HeadObjectCommand } from '@aws-sdk/client-s3';
@@ -242,7 +242,7 @@ export class CaseactivityService {
      * GET caseactivity/download serves only the case export downlaodscan_paginate wrote (parseCaseActivityDownload),
      * to the verified caller (`nUserid` from the stamped etCaller, `isAdmin` from the sign-in middleware; never the
      * query's nMasterid). The producer has no case check of its own, so the rule is: a platform admin, or a member of
-     * the export's case (CASE_MEMBER_SQL); then the per-case access limit; then the file must resolve inside ASSETS.
+     * the export's case (ACTIVE_CASE_MEMBER_SQL: an active row of an active account, G2); then the per-case access limit; then the file must resolve inside ASSETS.
      * Nothing touches the file system before the path is accepted; a failed look-up refuses.
      */
     async downloadFile(query: dwdpathReq, res: any, nUserid: unknown, isAdmin?: boolean): Promise<void> {
@@ -255,7 +255,7 @@ export class CaseactivityService {
             if (!params) throw new ForbiddenException(caseRefused());
             let found: any;
             try {
-                found = await this.db.rowQuery(CASE_MEMBER_SQL, [params[0], params[1]]);
+                found = await this.db.rowQuery(ACTIVE_CASE_MEMBER_SQL, [params[0], params[1]]);
             } catch {
                 found = null;
             }

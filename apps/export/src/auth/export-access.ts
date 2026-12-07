@@ -47,14 +47,14 @@ WITH x AS (
 SELECT EXISTS (
     SELECT 1
     FROM x
-    WHERE EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true)
-       OR EXISTS (SELECT 1 FROM "TeamRelation" tr WHERE tr."nCaseid" = x."nCaseid" AND tr."nUserid" = $1::uuid AND tr."cStatus" = 'A')
+    WHERE EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true AND u."cStatus" = 'A')
+       OR EXISTS (SELECT 1 FROM "TeamRelation" tr JOIN "UserMaster" um ON um."nUserid" = tr."nUserid" AND um."cStatus" = 'A' WHERE tr."nCaseid" = x."nCaseid" AND tr."nUserid" = $1::uuid AND tr."cStatus" = 'A')
 ) AS "bAllowed",
-EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true) AS "bAdmin",
+EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true AND u."cStatus" = 'A') AS "bAdmin",
 ARRAY(
     SELECT DISTINCT x."nCaseid"::text
     FROM x
-    WHERE EXISTS (SELECT 1 FROM "TeamRelation" tr WHERE tr."nCaseid" = x."nCaseid" AND tr."nUserid" = $1::uuid AND tr."cStatus" = 'A')
+    WHERE EXISTS (SELECT 1 FROM "TeamRelation" tr JOIN "UserMaster" um ON um."nUserid" = tr."nUserid" AND um."cStatus" = 'A' WHERE tr."nCaseid" = x."nCaseid" AND tr."nUserid" = $1::uuid AND tr."cStatus" = 'A')
 ) AS "aCases"
 `;
 
@@ -71,11 +71,11 @@ SELECT EXISTS (
     WHERE em."nExportid" = $2::uuid
       AND em."nUserid" = $1::uuid
       AND (
-        EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true)
-        OR EXISTS (SELECT 1 FROM "TeamRelation" tr WHERE tr."nCaseid" = em."nCaseid" AND tr."nUserid" = $1::uuid AND tr."cStatus" = 'A')
+        EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true AND u."cStatus" = 'A')
+        OR EXISTS (SELECT 1 FROM "TeamRelation" tr JOIN "UserMaster" um ON um."nUserid" = tr."nUserid" AND um."cStatus" = 'A' WHERE tr."nCaseid" = em."nCaseid" AND tr."nUserid" = $1::uuid AND tr."cStatus" = 'A')
       )
 ) AS "bAllowed",
-EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true) AS "bAdmin",
+EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true AND u."cStatus" = 'A') AS "bAdmin",
 (SELECT em."nCaseid"::text FROM "ExportMaster" em WHERE em."nExportid" = $2::uuid) AS "nCaseid"
 `;
 
@@ -92,11 +92,11 @@ SELECT EXISTS (
     WHERE o."nExportid" = $2::uuid
       AND o."nCreateId" = $1::uuid
       AND (
-        EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true)
-        OR EXISTS (SELECT 1 FROM "TeamRelation" tr WHERE tr."nCaseid" = o."nCaseid" AND tr."nUserid" = $1::uuid AND tr."cStatus" = 'A')
+        EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true AND u."cStatus" = 'A')
+        OR EXISTS (SELECT 1 FROM "TeamRelation" tr JOIN "UserMaster" um ON um."nUserid" = tr."nUserid" AND um."cStatus" = 'A' WHERE tr."nCaseid" = o."nCaseid" AND tr."nUserid" = $1::uuid AND tr."cStatus" = 'A')
       )
 ) AS "bAllowed",
-EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true) AS "bAdmin",
+EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true AND u."cStatus" = 'A') AS "bAdmin",
 (SELECT o."nCaseid"::text FROM "OutputDataExport" o WHERE o."nExportid" = $2::uuid) AS "nCaseid"
 `;
 
@@ -111,11 +111,11 @@ SELECT EXISTS (
     FROM "OutputDataExport" o
     WHERE o."nExportid" = $2::uuid
       AND (
-        EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true)
-        OR EXISTS (SELECT 1 FROM "TeamRelation" tr WHERE tr."nCaseid" = o."nCaseid" AND tr."nUserid" = $1::uuid AND tr."cStatus" = 'A')
+        EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true AND u."cStatus" = 'A')
+        OR EXISTS (SELECT 1 FROM "TeamRelation" tr JOIN "UserMaster" um ON um."nUserid" = tr."nUserid" AND um."cStatus" = 'A' WHERE tr."nCaseid" = o."nCaseid" AND tr."nUserid" = $1::uuid AND tr."cStatus" = 'A')
       )
 ) AS "bAllowed",
-EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true) AS "bAdmin",
+EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true AND u."cStatus" = 'A') AS "bAdmin",
 (SELECT o."nCaseid"::text FROM "OutputDataExport" o WHERE o."nExportid" = $2::uuid) AS "nCaseid"
 `;
 

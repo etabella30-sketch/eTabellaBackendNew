@@ -16,7 +16,10 @@ const logger = new Logger('ModulePermission');
 /** Owner wording (decision P4, 2026-12-05) for a refused Export / Download. */
 export const ED_REFUSED_TEXT = 'You do not have permission to export or download from this case.';
 
-const REFUSED_TEXT: Readonly<Record<string, string>> = Object.freeze({ ED: ED_REFUSED_TEXT });
+/** Owner wording (2026-12-05) for a refused upload: the same sentence for Upload (UL) and Upload to master bundle (UM). */
+export const UPLOAD_REFUSED_TEXT = 'You do not have permission to upload to this case.';
+
+const REFUSED_TEXT: Readonly<Record<string, string>> = Object.freeze({ ED: ED_REFUSED_TEXT, UL: UPLOAD_REFUSED_TEXT, UM: UPLOAD_REFUSED_TEXT });
 
 const refused = (code: string) =>
     new ForbiddenException({ msg: -1, value: REFUSED_TEXT[code] ?? 'You do not have permission to do this in this case.' });
@@ -57,6 +60,18 @@ async function readRow(reader: ModulePermissionReader, nMasterid: string, nCasei
  */
 export async function assertModuleAllowed(reader: ModulePermissionReader, nMasterid: string, nCaseid: string, code: string): Promise<void> {
     if (isModuleBlocked(await readRow(reader, nMasterid, nCaseid), code)) throw refused(code);
+}
+
+/**
+ * Upload: UL then UM for the user in the case, from one read (the upload window needs both, owner decision
+ * 2026-12-04). 403 with the upload sentence when either is denied and switched on; 503 "Try again" when the read
+ * fails. Call it after the route's membership check and the access limit, before anything is claimed or written.
+ */
+export async function assertUploadAllowed(reader: ModulePermissionReader, nMasterid: string, nCaseid: string): Promise<void> {
+    const row = await readRow(reader, nMasterid, nCaseid);
+    for (const code of ['UL', 'UM']) {
+        if (isModuleBlocked(row, code)) throw refused(code);
+    }
 }
 
 /**

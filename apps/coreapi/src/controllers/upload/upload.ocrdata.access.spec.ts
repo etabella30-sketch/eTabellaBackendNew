@@ -8,8 +8,9 @@ import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
 import { HttpErrorFilter } from '@app/global/middleware/exception';
 import { EventLogService } from '@app/global/utility/event-log/event-log.service';
 import {
-    ADMIN, bearer, CASE_A, CASE_B, caseObjectWorld, ENDED, INACTIVE, jwtConfig, MEMBER, STRANGER,
+    ADMIN, bearer, CASE_A, CASE_B, caseObjectRows, caseObjectWorld, ENDED, INACTIVE, jwtConfig, MEMBER, STRANGER,
 } from '@app/global/testing/case-object-world';
+import { UPLOAD_CASE_INVALID, UPLOAD_CASE_REFUSED, UPLOAD_ROUTE_ACCESS_SQL } from './upload-access';
 import { UploadModule } from '../../modules/upload/upload.module';
 import { UploadService } from '../../services/upload/upload.service';
 import { UploadController } from './upload.controller';
@@ -27,9 +28,28 @@ const U_B = 'e0000000-0000-4000-8000-00000000000b';
 const U_NONE = 'e0000000-0000-4000-8000-00000000000e'; // an upload row whose job has no case
 const U_UNKNOWN = 'e0000000-0000-4000-8000-00000000000f';
 
-const world = caseObjectWorld({ uploadRow: { [U_A]: CASE_A, [U_B]: CASE_B, [U_NONE]: null } });
+const OBJECTS = { uploadRow: { [U_A]: CASE_A, [U_B]: CASE_B, [U_NONE]: null } };
+const world = caseObjectWorld(OBJECTS);
+/**
+ * The merge with fix/rt-qa-2026-10-28 (SEC-U1) runs UploadController.allow() first: UPLOAD_ROUTE_ACCESS_SQL, answered
+ * here from the same world (the route names an upload row only). Its refusals are SEC-U1's ('Case access required',
+ * 400 'Invalid case or upload id.'); this rule (Task 19 / 20) then runs as before. world.lookups() lists this rule's
+ * look-ups only.
+ */
+const routeRowQuery = jest.fn(async (sql: string, p: any[]): Promise<any> => {
+    if (sql !== UPLOAD_ROUTE_ACCESS_SQL) return world.rowQuery(sql, p);
+    const [user, , , , , nUDid] = p;
+    const [row] = caseObjectRows(OBJECTS, 'uploadRow', user, [nUDid]);
+    return {
+        success: true,
+        data: [{
+            nCaseCase: null, nSectionCase: null, aBundleCases: [], nUploadCase: null, nUploadRowCase: row.nCaseid,
+            aCases: row.nCaseid ? [row.nCaseid] : [], bAdmin: row.bAdmin, bMember: row.bMember,
+        }],
+    };
+});
 const ROWS = [{ nBundledetailid: 'd0000000-0000-4000-8000-0000000000a1', cFilename: 'a.pdf', cStatus: 'C', nTotal: 3, nDone: 3 }];
-const db = { rowQuery: world.rowQuery, executeRef: jest.fn(async (..._args: any[]) => ({ success: true, data: ROWS })) };
+const db = { rowQuery: routeRowQuery, executeRef: jest.fn(async (..._args: any[]) => ({ success: true, data: ROWS })) };
 
 @Module({
     controllers: [UploadController],
@@ -48,8 +68,9 @@ class HarnessModule implements NestModule {
     }
 }
 
-const REFUSED = { msg: -1, value: 'You are not permitted to read this upload' };
-const REQUIRED = { msg: -1, value: 'Upload id is required' };
+// SEC-U1's allow() answers first; Task 20's own texts: 'You are not permitted to read this upload', 'Upload id is required'.
+const REFUSED = UPLOAD_CASE_REFUSED();
+const REQUIRED = UPLOAD_CASE_INVALID();
 
 describe('GET /upload/ocrdata: only an active member of the upload\'s case (or a platform admin) reads its OCR log', () => {
     let app: INestApplication;

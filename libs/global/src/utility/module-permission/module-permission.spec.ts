@@ -1,7 +1,7 @@
 import { ForbiddenException, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { ModulePermissionReader } from '@app/permissions';
 import {
-    ED_REFUSED_TEXT, assertExportAllowed, assertModuleAllowed, assertModuleAllowedInScope, dbModulePermissionReader,
+    ED_REFUSED_TEXT, UPLOAD_REFUSED_TEXT, assertExportAllowed, assertModuleAllowed, assertModuleAllowedInScope, assertUploadAllowed, dbModulePermissionReader,
 } from './module-permission';
 
 const USER = '10000000-0000-4000-8000-000000000001';
@@ -123,5 +123,45 @@ describe('assertExportAllowed (ED through et_pm_get_user_permission)', () => {
         const err = await assertExportAllowed(db, USER, { bAdmin: false, nCaseids: [CASE] }).catch((e) => e);
         expect(err).toBeInstanceOf(ForbiddenException);
         expect(db.executeRef).toHaveBeenCalledWith('pm_get_user_permission', { nCaseid: CASE, nMasterid: USER });
+    });
+});
+describe('assertUploadAllowed (UL then UM, one read)', () => {
+    const refusal = async (p: Promise<unknown>) => p.then(() => null, (e) => e);
+
+    it('uses the owner sentence for UL and UM', () => {
+        expect(UPLOAD_REFUSED_TEXT).toBe('You do not have permission to upload to this case.');
+    });
+
+    it.each([
+        ['UL denied and switched on', { jPermission: ['UL'], jEnforced: ['UL'] }],
+        ['UM denied and switched on', { jPermission: ['UM'], jEnforced: ['UM'] }],
+        ['both denied and switched on', { jPermission: ['UL', 'UM'], jEnforced: ['UL', 'UM', 'ED'] }],
+    ])('refuses with 403 and the upload sentence when %s', async (_label, row) => {
+        const r = reader({ [CASE]: row });
+        const e = await refusal(assertUploadAllowed(r, USER, CASE));
+        expect(e).toBeInstanceOf(ForbiddenException);
+        expect((e as ForbiddenException).getResponse()).toEqual({ msg: -1, value: UPLOAD_REFUSED_TEXT });
+        expect(r.read).toHaveBeenCalledTimes(1);
+        expect(r.read).toHaveBeenCalledWith(USER, CASE);
+    });
+
+    it.each([
+        ['UL and UM denied but switched off', { jPermission: ['UL', 'UM'], jEnforced: [] }],
+        ['only another module blocked', { jPermission: ['ED'], jEnforced: ['ED', 'UL', 'UM'] }],
+        ['a super admin row', { jPermission: null, jEnforced: ['UL', 'UM'] }],
+        ['no row', undefined],
+    ])('allows when %s', async (_label, row) => {
+        await expect(assertUploadAllowed(reader({ [CASE]: row }), USER, CASE)).resolves.toBeUndefined();
+    });
+
+    it('fails closed with 503 "Try again" when the read fails', async () => {
+        const e = await refusal(assertUploadAllowed(reader({ [CASE]: new Error('db down') }), USER, CASE));
+        expect(e).toBeInstanceOf(ServiceUnavailableException);
+        expect((e as ServiceUnavailableException).getResponse()).toEqual({ msg: -1, value: 'Try again' });
+    });
+
+    it('the ED sentence is unchanged', async () => {
+        const e = await refusal(assertModuleAllowed(reader({ [CASE]: blocked }), USER, CASE, 'ED'));
+        expect((e as ForbiddenException).getResponse()).toEqual({ msg: -1, value: ED_REFUSED_TEXT });
     });
 });

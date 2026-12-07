@@ -12,6 +12,7 @@ import { JOB_ACCESS_SQL, JOB_CASE_SQL } from './auth/job-access';
 import { DownloadapiModule } from './downloadapi.module';
 import { DownloadapiService } from './downloadapi.service';
 import { S3FileService } from './services/s3-file.service';
+import { withActiveAccountCache } from '@app/global/middleware/account-status.testing';
 
 // A real Nest HTTP app built from DownloadapiModule's own controller list and configure() (the
 // JwtMiddleware wiring), with main.ts's global ValidationPipe. The database, Redis, config and the
@@ -62,7 +63,7 @@ const rowQuery = jest.fn(async (sql: string, p: any[]) => {
 const db = { rowQuery, executeRef };
 const gate = { check: jest.fn(async (..._args: unknown[]): Promise<any> => ({ kind: 'pass' })) };
 const rds = {
-    getValue: jest.fn(async (key: string) => JSON.stringify(BROWSERS[key.replace('user/', '')] ?? null)),
+    getValue: jest.fn(withActiveAccountCache(async (key: string) => JSON.stringify(BROWSERS[key.replace('user/', '')] ?? null))),
     deleteValue: jest.fn(),
 };
 const jobsService = {

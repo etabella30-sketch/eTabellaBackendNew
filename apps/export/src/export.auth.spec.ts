@@ -18,6 +18,7 @@ import { ExportModule } from './export.module';
 import { ExportService } from './export.service';
 import { ExportFileService } from './services/export-file/export-file.service';
 import { DataExportService } from './services/data-export/data-export.service';
+import { withActiveAccountCache } from '@app/global/middleware/account-status.testing';
 
 // A real Nest HTTP app built from the export app's own controller list and its own
 // ExportModule.configure() (the middleware wiring), with the global pipe, filter and cookie parser
@@ -130,7 +131,7 @@ const lookups = async (sql: string, p: any[]) => {
 const gate = { check: jest.fn(async (..._args: unknown[]): Promise<any> => ({ kind: 'pass' })) };
 const rowQuery = jest.fn(lookups);
 const db = { rowQuery, executeRef };
-const boundBrowser = async (key: string) => JSON.stringify(BROWSERS[key.replace('user/', '')] ?? null);
+const boundBrowser = withActiveAccountCache(async (key: string) => JSON.stringify(BROWSERS[key.replace('user/', '')] ?? null));
 const rds = {
     getValue: jest.fn(boundBrowser),
     deleteValue: jest.fn(),

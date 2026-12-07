@@ -8,8 +8,9 @@ import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
 import { HttpErrorFilter } from '@app/global/middleware/exception';
 import { EventLogService } from '@app/global/utility/event-log/event-log.service';
 import {
-    ADMIN, bearer, CASE_A, CASE_B, caseObjectWorld, ENDED, INACTIVE, jwtConfig, MEMBER, STRANGER,
+    ADMIN, bearer, CASE_A, CASE_B, caseObjectRows, caseObjectWorld, ENDED, INACTIVE, jwtConfig, MEMBER, STRANGER,
 } from '@app/global/testing/case-object-world';
+import { UPLOAD_CASE_INVALID, UPLOAD_CASE_REFUSED, UPLOAD_ROUTE_ACCESS_SQL } from './upload-access';
 import { UploadModule } from '../../modules/upload/upload.module';
 import { UploadService } from '../../services/upload/upload.service';
 import { UploadController } from './upload.controller';
@@ -28,8 +29,29 @@ const U_B = 'e0000000-0000-4000-8000-00000000000b';
 const U_NONE = 'e0000000-0000-4000-8000-00000000000e'; // an upload row whose job has no case
 const U_UNKNOWN = 'e0000000-0000-4000-8000-00000000000f';
 
-const world = caseObjectWorld({ uploadRow: { [U_A]: CASE_A, [U_B]: CASE_B, [U_NONE]: null } });
-const db = { rowQuery: world.rowQuery, executeRef: jest.fn(async (..._args: any[]) => ({ success: true, data: [[{ msg: 1 }]] })) };
+const OBJECTS = { uploadRow: { [U_A]: CASE_A, [U_B]: CASE_B, [U_NONE]: null } };
+const world = caseObjectWorld(OBJECTS);
+/**
+ * The merge with fix/rt-qa-2026-10-28 (SEC-U1) runs UploadController.allow() first: UPLOAD_ROUTE_ACCESS_SQL, answered
+ * here from the same world (the route names an upload row only). Its refusals are SEC-U1's ('Case access required',
+ * 400 'Invalid case or upload id.'); this rule (Task 19 / 20) then runs as before. world.lookups() lists this rule's
+ * look-ups only.
+ */
+const routeRowQuery = jest.fn(async (sql: string, p: any[]): Promise<any> => {
+    if (sql !== UPLOAD_ROUTE_ACCESS_SQL) return world.rowQuery(sql, p);
+    const [user, , , , , nUDid] = p;
+    const [row] = caseObjectRows(OBJECTS, 'uploadRow', user, [nUDid]);
+    return {
+        success: true,
+        data: [{
+            nCaseCase: null, nSectionCase: null, aBundleCases: [], nUploadCase: null, nUploadRowCase: row.nCaseid,
+            aCases: row.nCaseid ? [row.nCaseid] : [], bAdmin: row.bAdmin, bMember: row.bMember,
+        }],
+    };
+});
+const db = { rowQuery: routeRowQuery, executeRef: jest.fn(async (..._args: any[]) => ({ success: true, data: [[{ msg: 1 }]] })) };
+/** The stored-procedure calls (replacefile also reads UL / UM through pm_get_user_permission since SEC-U1). */
+const spCalls = () => db.executeRef.mock.calls.filter(([fn]) => fn !== 'pm_get_user_permission');
 
 @Module({
     controllers: [UploadController],
@@ -48,7 +70,7 @@ class HarnessModule implements NestModule {
     }
 }
 
-const REFUSED = { msg: -1, value: 'You are not permitted to replace this file' };
+const REFUSED = UPLOAD_CASE_REFUSED(); // SEC-U1's allow() answers first; Task 19's own text: 'You are not permitted to replace this file'
 const file = (nUDid: unknown, extra: Record<string, unknown> = {}) => ({ nUDid, cName: 'Exhibit 4.pdf', cSize: '2048', cType: 'application/pdf', ...extra });
 
 describe('POST /upload/replacefile: only an active member of the upload\'s case (or a platform admin) overwrites the row', () => {
@@ -94,7 +116,7 @@ describe('POST /upload/replacefile: only an active member of the upload\'s case 
         const res = await replace(MEMBER, file(U_A, { cStatus: 'CF' }));
         expect(res.status).toBe(201);
         expect(res.body).toEqual({ msg: 1 });
-        expect(db.executeRef.mock.calls).toEqual([['upload_replacefile', { ...file(U_A, { cStatus: 'CF' }), nMasterid: MEMBER }]]);
+        expect(spCalls()).toEqual([['upload_replacefile', { ...file(U_A, { cStatus: 'CF' }), nMasterid: MEMBER }]]);
         expect(world.gate.check).toHaveBeenCalledWith({ userId: MEMBER, isAdmin: false }, [{ nCaseid: CASE_A }]);
     });
 
@@ -126,14 +148,17 @@ describe('POST /upload/replacefile: only an active member of the upload\'s case 
         expect(res.status).toBe(500);
         expect(JSON.parse(res.body.detailedError)).toEqual({ msg: -1, value: 'Could not check access to this case' });
         expect(JSON.stringify(res.body)).not.toMatch(/ECONNREFUSED|secret_table|select/i);
-        expect(db.executeRef).not.toHaveBeenCalled();
+        // allow() read UL / UM (pm_get_user_permission) before this rule's look-up failed; no procedure ran.
+        expect(spCalls()).toEqual([]);
     });
 
     it('checks the token user, whatever user id the body carries', async () => {
         expect((await replace(STRANGER, file(U_A, { nMasterid: MEMBER }))).status).toBe(403);
         expect(db.executeRef).not.toHaveBeenCalled();
         expect((await replace(MEMBER, file(U_A, { nMasterid: STRANGER }))).status).toBe(201);
-        expect(db.executeRef.mock.calls[0][1]).toEqual({ ...file(U_A), nMasterid: MEMBER });
-        expect(world.lookups()).toEqual([['uploadRow', STRANGER, [U_A]], ['uploadRow', MEMBER, [U_A]]]);
+        expect(spCalls()[0][1]).toEqual({ ...file(U_A), nMasterid: MEMBER });
+        // STRANGER is refused by allow() before this rule's look-up; both look-ups ran as the token user.
+        expect(world.lookups()).toEqual([['uploadRow', MEMBER, [U_A]]]);
+        expect(routeRowQuery.mock.calls.filter(([sql]) => sql === UPLOAD_ROUTE_ACCESS_SQL).map(([, p]) => p[0])).toEqual([STRANGER, MEMBER]);
     });
 });

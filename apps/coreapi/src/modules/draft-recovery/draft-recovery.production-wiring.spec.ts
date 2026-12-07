@@ -8,6 +8,7 @@ import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
 import { draftRecoveryRecordKey } from '@app/global/db/redis-db/draft-recovery-keys';
 import { SharedModule } from '../../shared/shared.module';
 import { DraftRecoveryModule } from './draft-recovery.module';
+import { withActiveAccountCache } from '@app/global/middleware/account-status.testing';
 
 const USER = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const OTHER = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
@@ -22,7 +23,7 @@ const db = {
   executeRef: jest.fn(async () => ({ success: true })),
 };
 const redis = {
-  getValue: jest.fn(async (key: string) => key.startsWith('user/') ? JSON.stringify({ id: 'browser', a: false }) : records.get(key) ?? null),
+  getValue: jest.fn(withActiveAccountCache(async (key: string) => key.startsWith('user/') ? JSON.stringify({ id: 'browser', a: false }) : records.get(key) ?? null)),
   getDraftRecoveryEpoch: jest.fn(async () => '0'),
   putDraftRecoveryIfEpoch: jest.fn(async (user: string, _b: string, _h: string, id: string, epoch: string, value: string) => {
     if (epoch !== '0') return false;

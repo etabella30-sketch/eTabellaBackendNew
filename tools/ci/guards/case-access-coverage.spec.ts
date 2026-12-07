@@ -125,6 +125,20 @@ const CASE_OBJECT_TEAM_READ_LIMITS = [
   'await assertCaseAccessLimit(gate, db, userId, [...verdict.cases].map((nCaseid) => ({ nCaseid })), undefined, verdict.isAdmin, OWN_WORK_LIMIT);',
   'if (asked.some((id) => !verdict.kept.has(id))) throw refusal;',
 ];
+const EMAIL_CONTROLLER = 'apps/coreapi/src/controllers/email/email/email.controller.ts';
+// The e-mail routes' case is inside cPath (a bucket key): EmailController.allow() works it out and runs the limit itself.
+// CommonModule mounts the controller in coreapi, download and export, so each app credits it.
+const EMAIL_CHECKS: Record<string, [string, string]> = {
+  'GET /email/getattechment': [EMAIL_CONTROLLER, 'assertCaseAccessLimit(this.gate'],
+  'GET /email/getemailparse': [EMAIL_CONTROLLER, 'assertCaseAccessLimit(this.gate'],
+};
+// coreapi's /upload routes (SEC-U1): UploadController.allow() works the case out from the ids and runs the limit itself.
+const UPLOAD_CONTROLLER = 'apps/coreapi/src/controllers/upload/upload.controller.ts';
+const UPLOAD_ROUTE_CHECKS: Record<string, [string, string]> = Object.fromEntries([
+  'GET /upload/bundle', 'GET /upload/casedetail', 'GET /upload/ocrdata', 'GET /upload/sectiondetail', 'GET /upload/uploaddetail',
+  'GET /upload/uploadfilter', 'GET /upload/uploadsummary', 'POST /upload/checkduplicacy', 'POST /upload/clear-completed',
+  'POST /upload/replacefile', 'POST /upload/uploadlog',
+].map((route) => [route, [UPLOAD_CONTROLLER, 'assertCaseAccessLimit(this.gate'] as [string, string]]));
 const EXPLICIT_CHECKS: Record<string, Record<string, [string, string, ...string[]]>> = {
   upload: {
     'GET /upload/status': [CHUNKS_SERVICE, 'assertUploadWithinLimit(this.gate'],
@@ -132,14 +146,19 @@ const EXPLICIT_CHECKS: Record<string, Record<string, [string, string, ...string[
     'GET /realtime-upload/status': [CHUNKS_SERVICE, 'assertUploadWithinLimit(this.gate'],
     'POST /realtime-upload/complete-upload': [CHUNKS_SERVICE, 'assertUploadWithinLimit(this.gate'],
     // Task 20: the request names upload jobs only; the service resolves each job's case, checks membership (all or
-    // nothing) and then runs assertUploadWithinLimit (upload-access.ts assertCanUseUploadJobs).
-    'POST /upload/set-upload-status': [CHUNKS_SERVICE, 'assertCanUseUploadJobs(this.db, this.gate'],
-    'POST /upload/upload-job': [CHUNKS_SERVICE, 'assertCanUseUploadJobs(this.db, this.gate'],
+    // nothing) and then runs assertUploadWithinLimit (upload-access.ts assertCanUseUploadJobs). SEC-U1, as well:
+    // assertUploadJobsAccess finds their cases (active accounts) and runs the limit. Both run.
+    'POST /upload/set-upload-status': [CHUNKS_SERVICE, 'assertCanUseUploadJobs(this.db, this.gate', 'assertUploadJobsAccess(this.db, this.gate'],
+    'POST /upload/upload-job': [CHUNKS_SERVICE, 'assertCanUseUploadJobs(this.db, this.gate', 'assertUploadJobsAccess(this.db, this.gate'],
   },
   // The interceptor cannot read this route's case (it is inside cPath, a file path): downloadFile works it out and
   // runs the helper itself.
   coreapi: {
     'GET /caseactivity/download': [CASEACTIVITY_SERVICE, 'assertCaseAccessLimit(this.gate'],
+    // SEC-U1 (fix/rt-qa-2026-10-28): the e-mail and /upload routes' own allow(); the Task 19/20/31 entries below
+    // override the routes both branches pin, with both branches' texts.
+    ...EMAIL_CHECKS,
+    ...UPLOAD_ROUTE_CHECKS,
     // Task 26 (class A, audit §4): ATTENTION_ACCESS already requires an active member or a platform admin; the service
     // then runs the access limit of the case. The attention routes read nCaseid from a Record query (no DTO, so the
     // static scan sees no key); draft-recovery carries the case as `caseId` in the body / the stored key.
@@ -149,19 +168,21 @@ const EXPLICIT_CHECKS: Record<string, Record<string, [string, string, ...string[
     'GET /draft-recovery/keys/:draftId': [DRAFT_RECOVERY_SERVICE, 'await this.assertWithinLimit(userId, p);', 'return assertCaseAccessLimit(this.gate, this.db, userId, [{ nCaseid: source.caseId }]);'],
     // Same: the case is inside cPath (a storage key); the handler runs the download app's helper itself. In download
     // and export the same CommonModule handler is credited by LIMIT_HELPERS (HELPER_APPS).
-    'GET /email/getemailparse': ['apps/coreapi/src/controllers/email/email/email.controller.ts', 'assertKeyWithinLimit(this.gate'],
+    'GET /email/getemailparse': [EMAIL_CONTROLLER, 'assertKeyWithinLimit(this.gate', 'assertCaseAccessLimit(this.gate'],
     // Task 31 (review C2): getattechment ran no check; it now runs getemailparse's rule (download / export: LIMIT_HELPERS).
     // Behaviour: email.access.spec.ts "GET /email/getattechment". Both handlers carry the same three calls, so the
     // getattechment signature (it takes the admin answer only for them) is pinned as well.
     'GET /email/getattechment': [
-      'apps/coreapi/src/controllers/email/email/email.controller.ts',
-      'async getattechment(@Query() query: EmailAttachment, @Res() res: Response, @CallerIsAdmin() isAdmin?: boolean): Promise<any> {',
-      'await assertKeyWithinLimit(this.gate, this.db, query.nMasterid, query.cPath, isAdmin);',
+      EMAIL_CONTROLLER,
+      'async getattechment(@Query() query: EmailAttachment, @Req() req: unknown, @Res() res: Response, @CallerIsAdmin() isAdmin?: boolean): Promise<any> {',
+      "await this.allow('getattechment', query.cPath, req, isAdmin);",
+      'await assertKeyWithinLimit(this.gate, this.db, nMasterid, cPath, isAdmin);',
+      'assertCaseAccessLimit(this.gate',
     ],
     // Task 19: the request names the object only (a contact, an upload row, a document); the handler resolves its
     // case, checks membership and then runs assertCaseAccessLimit (case-object-change-gate.ts, weblink-create-gate.ts).
     'POST /contact/contactdelete': ['apps/coreapi/src/controllers/contact/contact.controller.ts', "assertCanChangeCaseObject(this.gate, this.db, 'contact'"],
-    'POST /upload/replacefile': ['apps/coreapi/src/controllers/upload/upload.controller.ts', "assertCanChangeCaseObject(this.gate, this.db, 'uploadRow'"],
+    'POST /upload/replacefile': [UPLOAD_CONTROLLER, "assertCanChangeCaseObject(this.gate, this.db, 'uploadRow'", 'assertCaseAccessLimit(this.gate'],
     'POST /weblink/insertweb': ['apps/coreapi/src/controllers/weblink/weblink.controller.ts', 'assertCanAddWebLink(this.db, this.gate'],
     // Task 26 (C1 writes): deleteweb names the link only; the team rule (platform admin, active member, or the
     // session-assigned owner) and the access limit of its case run before et_web_delete. Before: uncovered.
@@ -186,7 +207,7 @@ const EXPLICIT_CHECKS: Record<string, Record<string, [string, string, ...string[
     'POST /assign/unassigntag': [ASSIGN_CONTROLLER, 'await this.assertCanChangeDocs(body?.nMasterid, idArray(body?.jBDids));', ASSIGN_TEAM_WRITE],
     'GET /export/getfiledata': ['apps/coreapi/src/controllers/export/export.controller.ts', 'assertCanReadCaseObjects(this.gate, this.db'],
     // Same, for an upload row, a contact and web links.
-    'GET /upload/ocrdata': ['apps/coreapi/src/controllers/upload/upload.controller.ts', "assertCanReadCaseObjects(this.gate, this.db, body?.nMasterid, [{ kind: 'uploadRow'"],
+    'GET /upload/ocrdata': [UPLOAD_CONTROLLER, "assertCanReadCaseObjects(this.gate, this.db, body?.nMasterid, [{ kind: 'uploadRow'", 'assertCaseAccessLimit(this.gate'],
     'GET /contact/getcontactdetail': ['apps/coreapi/src/controllers/contact/contact.controller.ts', "assertCanReadCaseObjects(this.gate, this.db, query?.nMasterid, [{ kind: 'contact'"],
     'GET /weblink/getweblinklist': ['apps/coreapi/src/controllers/weblink/weblink.controller.ts', "assertCanReadCaseObjects(this.gate, this.db, query?.nMasterid, [{ kind: 'webLink'"],
     // 'D' and 'F' first run the neighbour's view rule; then every type ('D', 'F', 'W') resolves the object's case and
@@ -312,6 +333,8 @@ const EXPLICIT_CHECKS: Record<string, Record<string, [string, string, ...string[
       'if (jHids.length) await this.facts.assertCanDeleteQuickMarksAsTeam(caller, jHids);',
     ],
   },
+  download: { ...EMAIL_CHECKS },
+  export: { ...EMAIL_CHECKS },
 };
 
 /**

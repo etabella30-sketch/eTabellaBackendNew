@@ -8,6 +8,7 @@ import * as request from 'supertest';
 import { DbService } from '@app/global/db/pg/db.service';
 import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
 import { TeamSetupModule } from '../../modules/team/team-setup.module';
+import { withActiveAccountCache } from '@app/global/middleware/account-status.testing';
 
 const SECRET = 'team-module-test-secret';
 const USER = '11111111-1111-4111-8111-111111111111';
@@ -26,7 +27,7 @@ describe('production TeamSetupModule access control', () => {
     executeRef: jest.fn(async () => ({ success: true, data: [[{ msg: 1 }]] })),
   };
   const redis = {
-    getValue: jest.fn(async () => JSON.stringify({ id: 'browser-1', a: admin })),
+    getValue: jest.fn(withActiveAccountCache(async () => JSON.stringify({ id: 'browser-1', a: admin }))),
     deleteValue: jest.fn(async () => undefined),
   };
 

@@ -15,6 +15,8 @@ import { ChunksUploadService } from '../../services/chunks-upload/chunks-upload.
 import { UtilityService } from '../../services/utility/utility.service';
 import { QueueManageService } from '../../services/queue-manage/queue-manage.service';
 import { ChunkManagementController } from './chunk-management.controller';
+import { UPLOAD_JOBS_ACCESS_SQL } from '../../auth/upload-access';
+import { withActiveAccountCache } from '@app/global/middleware/account-status.testing';
 
 /*
  * Task 20 item 11: POST /upload/set-upload-status and POST /upload/upload-job (chunk-management.controller.ts) name
@@ -55,6 +57,20 @@ let failLookup: 'throw' | 'fail' | null = null;
 const rowQuery = jest.fn(async (sql: string, params: any[]): Promise<any> => {
     if (failLookup === 'throw') throw new Error('connect ECONNREFUSED 10.0.0.9:5432 relation "secret_table"');
     if (failLookup === 'fail') return { success: false, error: 'relation "secret_table" does not exist' };
+    if (sql === UPLOAD_JOBS_ACCESS_SQL) {
+        // SEC-U1 (fix/rt-qa-2026-10-28), kept beside Task 20's rule: every job is an UploadMaster row, and the caller an
+        // active admin or a member of every job's case. Not one of ruleLookups() (two params).
+        const [user, ids] = params as [string, string[]];
+        const cases = ids.map((id) => (id in JOB_CASE ? JOB_CASE[id] : undefined));
+        return {
+            success: true,
+            data: [{
+                bFound: cases.every((c) => c !== undefined), bAdmin: user === ADMIN,
+                bAllowed: user === ADMIN || cases.every((c) => !!c && mayUse(user, c)),
+                aCases: [...new Set(cases.filter((c): c is string => !!c))],
+            }],
+        };
+    }
     if (params.length === 1 && Array.isArray(params[0]) && sql.includes('"UploadMaster"')) {
         return { success: true, data: params[0].map((id: string) => ({ nUPid: id, nCaseid: id in JOB_CASE ? JOB_CASE[id] : null })) };
     }
@@ -75,10 +91,10 @@ const rowQuery = jest.fn(async (sql: string, params: any[]): Promise<any> => {
 const ruleLookups = () => rowQuery.mock.calls.filter(([, p]) => p.length === 7 || (p.length === 1 && Array.isArray(p[0])));
 
 const rds = {
-    getValue: jest.fn(async (key: string) => {
+    getValue: jest.fn(withActiveAccountCache(async (key: string) => {
         const user = /^user\/(.+)$/.exec(key)?.[1];
         return user ? JSON.stringify({ id: 'browser-1', a: user === ADMIN }) : null;
-    }),
+    })),
     setValue: jest.fn(async () => undefined),
     deleteValue: jest.fn(async () => undefined),
     count: jest.fn(async () => 0),

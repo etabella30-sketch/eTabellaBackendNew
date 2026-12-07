@@ -8,6 +8,7 @@
  */
 import * as jwt from 'jsonwebtoken';
 import { CASE_OBJECTS_ACCESS_SQL, CASE_OBJECTS_CASE_ADMIN_SQL, CaseObjectKind } from '@app/permissions';
+import { withActiveAccountCache } from '../middleware/account-status.testing';
 
 export const SECRET = 'case-object-world-secret';
 export const CASE_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -116,7 +117,9 @@ export function caseObjectWorld(objects: CaseObjects) {
       (ENDED_USERS.has(caller?.userId) ? { kind: 'ended', nCaseid: sources[0]?.nCaseid } : { kind: 'pass' })),
   };
   const rds = {
-    getValue: jest.fn(async (key: string) => JSON.stringify(BROWSERS[key.replace('user/', '')] ?? null)),
+    // Every account of this world is active: the sign-in check's account read (`ustatus/<id>`, G2) is answered from
+    // the session's admin flag, so the database stand-in is not asked for it.
+    getValue: jest.fn(withActiveAccountCache(async (key: string) => JSON.stringify(BROWSERS[key.replace('user/', '')] ?? null))),
     deleteValue: jest.fn(),
   };
   return {

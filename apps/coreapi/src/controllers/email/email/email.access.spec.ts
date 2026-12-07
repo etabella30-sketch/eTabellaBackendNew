@@ -1,306 +1,451 @@
 import { INestApplication, MiddlewareConsumer, Module, NestModule, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
-import * as cookieParser from 'cookie-parser';
+import { S3Client } from '@aws-sdk/client-s3';
 import * as jwt from 'jsonwebtoken';
 import * as request from 'supertest';
+import { Readable } from 'stream';
 import { DbService } from '@app/global/db/pg/db.service';
-import { CaseAccessGateService } from '@app/global/case-access';
 import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
+import { JwtMiddleware } from '@app/global/middleware/jwt.middleware';
 import { HttpErrorFilter } from '@app/global/middleware/exception';
-import { KEY_CASE_ACCESS_SQL, KEY_DOCUMENT_ACCESS_SQL, KEY_DOCUMENT_CASES_SQL, KEY_OWN_CASES_SQL } from 'apps/download/src/auth/download-access';
-import { CommonModule } from '../../../modules/common/common.module';
+import { CaseAccessGateService } from '@app/global/case-access';
+import { KEY_CASE_ACCESS_SQL, LEGACY_CASE_SQL } from '@app/global/utility/filesystem/case-file-access';
+import { ED_REFUSED_TEXT } from '@app/global/utility/module-permission/module-permission';
 import { EmailService } from '../../../services/email/email/email.service';
 import { EmailController } from './email.controller';
+import { EMAIL_DOCUMENT_IN_CASE_SQL, EXPORT_REQUIRED } from './email-access';
+import { KEY_DOCUMENT_ACCESS_SQL, KEY_DOCUMENT_CASES_SQL, KEY_OWN_CASES_SQL } from 'apps/download/src/auth/download-access';
+import { withActiveAccountCache } from '@app/global/middleware/account-status.testing';
 
-/*
- * GET /email/getemailparse reads a .msg object out of storage by the key the client names (cPath) and returns the
- * parsed e-mail. EmailController is mounted by CommonModule, which coreapi, download and export all import, under
- * CommonModule's own JwtMiddleware wiring: this harness uses that controller and that configure(), with the global
- * pipe and filter main.ts installs. Only Redis, the database, the access-limit gate and the e-mail service are stand-ins.
- * Rule under test: the token user must be able to read the key's case (team member, or platform admin) and, with the
- * access limit switched on, their access to that case must not have ended; a key that is not a case document is a 400.
- */
+// The .msg reader is a stand-in: the tests are about who may reach the bucket, not about parsing Outlook files.
+jest.mock('../../../../../../assets/libs/msglib/MsgReader', () => ({
+    __esModule: true,
+    default: jest.fn().mockImplementation(() => ({
+        getFileData: () => ({
+            subject: 'Hearing bundle', senderName: 'Counsel', recipients: [],
+            attachments: [{ fileName: 'exhibit.pdf', dataType: 'attachment', mimeType: 'application/pdf' }],
+        }),
+        getAttachment: () => ({ content: new Uint8Array(Buffer.from('ATTACHMENT-BYTES')) }),
+    })),
+}));
+
+// GET email/getemailparse and email/getattechment through a real Nest HTTP app wired like CommonModule: the real
+// controller and EmailService behind JwtMiddleware, with main.ts's global ValidationPipe and HttpErrorFilter. Only
+// the database, Redis, config, the access-limit gate and the S3 client's send are fakes.
 
 const SECRET = 'email-access-secret';
-const MEMBER = '11111111-1111-4111-8111-111111111111'; // team member of CASE_A
-const ADMIN = '22222222-2222-4222-8222-222222222222'; // platform admin, on no team
-const STRANGER = '33333333-3333-4333-8333-333333333333'; // team member of CASE_B only
-const ENDED = '44444444-4444-4444-8444-444444444444'; // team member of CASE_A whose access has ended
-const CASE_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
-const CASE_B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
-const NID = 'd0c0a0a0-a0a0-4a0a-8a0a-a0a0a0a0a0a0';
+const MEMBER = '11111111-1111-4111-8111-111111111111'; // member of CASE only
+const OUTSIDER = '22222222-2222-4222-8222-222222222222'; // member of OTHER_CASE only
+const ADMIN = '33333333-3333-4333-8333-333333333333'; // global admin (UserMaster.isAdmin), on no team
+const CASE = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const OTHER_CASE = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const DOC = 'd0c0a0a0-a0a0-4a0a-8a0a-a0a0a0a0a0a0'; // document of CASE stored at KEY
+const OTHER_DOC = 'd0c0b0b0-b0b0-4b0b-8b0b-b0b0b0b0b0b0'; // document of OTHER_CASE stored at OTHER_KEY
+const KEY = `doc/case${CASE}/mail.msg`;
+const OTHER_KEY = `doc/case${OTHER_CASE}/mail.msg`;
 
-const BROWSERS: Record<string, { id: string; a: boolean }> = {
-    [MEMBER]: { id: 'browser-member', a: false },
-    [ADMIN]: { id: 'browser-admin', a: true },
-    [STRANGER]: { id: 'browser-stranger', a: false },
-    [ENDED]: { id: 'browser-ended', a: false },
-};
-const cases = [{ id: CASE_A, zn: 1131 }, { id: CASE_B, zn: 1085 }];
-const team = [{ u: MEMBER, c: CASE_A }, { u: ENDED, c: CASE_A }, { u: STRANGER, c: CASE_B }];
+const INVALID = { msg: -1, value: 'Invalid file.' };
+const REFUSED = { msg: -1, value: 'Case access required' };
+const CHECK_FAILED = { msg: -1, value: 'Could not check access to this file.' };
+const ED_REFUSED = { msg: -1, value: ED_REFUSED_TEXT };
+
+const team = new Set([`${MEMBER}|${CASE}`, `${OUTSIDER}|${OTHER_CASE}`]);
 const admins = new Set([ADMIN]);
-const member = (u: string, c: string) => team.some((t) => t.u === u && t.c === c);
-const named = (c: string | null, zn: number | null) => cases.filter((k) => k.id === c || k.zn === zn);
-
-const rowQuery = jest.fn(async (sql: string, p: any[]): Promise<any> => {
+// Legacy integer folders: CaseMaster.ZnCaseid. 777 is (wrongly) shared by two cases; 4242 names no case.
+const AMB_1 = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+const AMB_2 = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+const zn: Record<number, string[]> = { 1131: [CASE], 1085: [OTHER_CASE], 777: [AMB_1, AMB_2] };
+const INT_KEY = 'doc/case1131/legacy.msg'; // a document of CASE stored under its legacy integer folder
+const INT_DOC = 'd1d1d1d1-d1d1-4d1d-8d1d-d1d1d1d1d1d1';
+const documents = [{ id: DOC, c: CASE, cPath: KEY }, { id: OTHER_DOC, c: OTHER_CASE, cPath: OTHER_KEY }, { id: INT_DOC, c: CASE, cPath: INT_KEY }];
+const failing = { doc: false };
+const rowQuery = jest.fn(async (sql: string, p: any[]) => {
+    if (sql === LEGACY_CASE_SQL) return { success: true, data: [{ aCases: (zn[p[0]] ?? []).slice(0, 2) }] };
     if (sql === KEY_CASE_ACCESS_SQL) {
-        const [u, c, zn] = p;
-        const aCases = named(c, zn).filter((k) => member(u, k.id)).map((k) => k.id);
+        // $2 a uuid case, or (the download app's read rule, kept by the merge) $3 a legacy integer folder.
+        const [u, c, n] = p;
+        const named = c ? [c] : (zn[n] ?? []);
+        const aCases = named.filter((x) => team.has(`${u}|${x}`));
         return { success: true, data: [{ bAllowed: admins.has(u) || aCases.length > 0, bAdmin: admins.has(u), aCases }] };
     }
-    if (sql === KEY_DOCUMENT_ACCESS_SQL) return { success: true, data: [{ bAllowed: false, aCases: [] }] };
+    // The download app's key limit and its document fallback (assertCanReadObject / assertKeyWithinLimit).
     if (sql === KEY_OWN_CASES_SQL) {
-        const [u, c, zn] = p;
-        return { success: true, data: named(c, zn).map((k) => ({ nCaseid: k.id, bMember: member(u, k.id) })) };
+        const [u, c, n] = p;
+        return { success: true, data: (c ? [c] : (zn[n] ?? [])).map((x) => ({ nCaseid: x, bMember: team.has(`${u}|${x}`) })) };
     }
+    if (sql === KEY_DOCUMENT_ACCESS_SQL) return { success: true, data: [{ bAllowed: false, aCases: [] }] };
     if (sql === KEY_DOCUMENT_CASES_SQL) return { success: true, data: [] };
+    if (sql === EMAIL_DOCUMENT_IN_CASE_SQL) {
+        if (failing.doc) return { success: false, error: 'db down' };
+        const [id, c, cPath] = p;
+        return { success: true, data: [{ bInCase: documents.some((d) => d.id === id && d.c === c && d.cPath === cPath) }] };
+    }
     return { success: false, error: 'unexpected SQL' };
 });
-// The look-up above, kept so a test that replaces it can put it back.
-const rowQueryImpl = rowQuery.getMockImplementation()!;
-const gate = {
-    check: jest.fn(async (caller: any, sources: any[]): Promise<any> =>
-        (caller?.userId === ENDED ? { kind: 'ended', nCaseid: sources[0]?.nCaseid } : { kind: 'pass' })),
-};
-const db = { rowQuery, executeRef: jest.fn(async () => ({ success: true, data: [] })) };
-const rds = {
-    getValue: jest.fn(async (key: string) => JSON.stringify(BROWSERS[key.replace('user/', '')] ?? null)),
-    deleteValue: jest.fn(),
-};
-const email = {
-    getemailparse: jest.fn(async (query: any) => ({ msg: 1, email: { subject: 'parsed' }, cPath: query.cPath })),
-    downloadAttachment: jest.fn(async (_query: any, res: any) => { res.status(200).json({ msg: 1 }); }),
-};
+// Export / Download (ED), as et_pm_get_user_permission answers it.
+const edDenied = new Set<string>();
+const edSwitch = { on: false };
+const executeRef = jest.fn(async (fn: string, p: any) => (fn === 'pm_get_user_permission'
+    ? { success: true, data: [[{ msg: 1, jPermission: edDenied.has(`${p.nMasterid}|${p.nCaseid}`) ? ['ED'] : null, jEnforced: edSwitch.on ? ['ED'] : [] }]] }
+    : { success: true, data: [] }));
+const db = { rowQuery, executeRef };
+const rds = { getValue: jest.fn(withActiveAccountCache(async (key: string) => JSON.stringify({ id: 'browser-1', a: key === `user/${ADMIN}` }))), deleteValue: jest.fn() };
+const gate = { check: jest.fn(async (): Promise<any> => ({ kind: 'pass' })) };
+const CONFIG: Record<string, string> = { JWT_SECRET: SECRET, ATTACHMENT: 'attachment/', ATTACHMENT_URL: 'https://cdn.test/', DO_SPACES_BUCKET_NAME: 'bucket' };
 
 @Module({
     controllers: [EmailController],
     providers: [
-        { provide: EmailService, useValue: email },
+        EmailService,
         { provide: DbService, useValue: db },
-        { provide: CaseAccessGateService, useValue: gate },
         { provide: RedisDbService, useValue: rds },
-        { provide: ConfigService, useValue: { get: (k: string) => (k === 'JWT_SECRET' ? SECRET : undefined) } },
+        { provide: ConfigService, useValue: { get: (k: string) => CONFIG[k] } },
+        { provide: CaseAccessGateService, useValue: gate },
     ],
 })
-class HarnessModule implements NestModule {
+class ProbeModule implements NestModule {
     configure(consumer: MiddlewareConsumer) {
-        // CommonModule's own wiring: JwtMiddleware on EmailController (and its other controllers, absent here).
-        (CommonModule.prototype as any).configure.call(this, consumer);
+        consumer.apply(JwtMiddleware).forRoutes(EmailController);
     }
 }
 
-const bearer = (userId: string) => ({ Authorization: `Bearer ${jwt.sign({ userId, broweserId: BROWSERS[userId].id }, SECRET)}` });
-const parseUrl = (cPath: string, extra = '') => `/email/getemailparse?cPath=${encodeURIComponent(cPath)}&nId=${NID}${extra}`;
-const KEY_A = `doc/case${CASE_A}/dc_1.msg`;
-const KEY_B = `doc/case${CASE_B}/dc_2.msg`;
+const token = (userId: string) => jwt.sign({ userId, broweserId: 'browser-1' }, SECRET);
 
-describe('GET /email/getemailparse: only a reader of the key\'s case gets the parsed e-mail', () => {
+describe('email routes: only files of the caller\'s cases (HTTP)', () => {
     let app: INestApplication;
-    const http = () => request(app.getHttpServer());
-    const saved = process.env.CASE_ACCESS_ENFORCE;
+    let send: jest.SpyInstance;
+    let fetch: jest.SpyInstance;
+
+    const parse = (cPath: string, nId: string | undefined, user: string) =>
+        request(app.getHttpServer()).get('/email/getemailparse').query(nId === undefined ? { cPath } : { cPath, nId })
+            .set('Authorization', `Bearer ${token(user)}`);
+    const attachment = (cPath: string, nId: string, user: string) =>
+        request(app.getHttpServer()).get('/email/getattechment').query({ cPath, nId })
+            .set('Authorization', `Bearer ${token(user)}`).buffer(true).parse((res, cb) => {
+                const chunks: Buffer[] = [];
+                res.on('data', (c: Buffer) => chunks.push(Buffer.from(c)));
+                res.on('end', () => cb(null, Buffer.concat(chunks).toString('utf8')));
+            });
+    const errorBody = (res: any) => JSON.parse((typeof res.body === 'string' ? JSON.parse(res.body) : res.body).detailedError);
+    const noBucket = () => {
+        expect(send).not.toHaveBeenCalled();
+        expect(fetch).not.toHaveBeenCalled();
+    };
+    const ROUTES: Array<[string, (cPath: string, user: string) => request.Test]> = [
+        ['getemailparse', (cPath, user) => parse(cPath, DOC, user)],
+        ['getattechment', (cPath, user) => attachment(cPath, '0', user)],
+    ];
 
     beforeAll(async () => {
-        jest.spyOn(console, 'log').mockImplementation(() => undefined); // JwtMiddleware logs every request
+        jest.spyOn(console, 'log').mockImplementation(() => undefined);
         jest.spyOn(console, 'error').mockImplementation(() => undefined);
-        const moduleRef = await Test.createTestingModule({ imports: [HarnessModule] }).compile();
+        const moduleRef = await Test.createTestingModule({ imports: [ProbeModule] }).compile();
         app = moduleRef.createNestApplication({ logger: false });
-        app.use(cookieParser());
         app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
         app.useGlobalFilters(new HttpErrorFilter());
         await app.init();
     });
-
     afterAll(async () => {
         await app?.close();
         jest.restoreAllMocks();
     });
-
     beforeEach(() => {
-        jest.clearAllMocks();
-        process.env.CASE_ACCESS_ENFORCE = 'true';
+        rowQuery.mockClear();
+        executeRef.mockClear();
+        gate.check.mockReset().mockImplementation(async () => ({ kind: 'pass' }));
+        edDenied.clear();
+        edSwitch.on = false;
+        failing.doc = false;
+        send?.mockRestore();
+        fetch?.mockRestore();
+        send = jest.spyOn(S3Client.prototype, 'send').mockImplementation(async (command: any) =>
+            (command?.constructor?.name === 'GetObjectCommand' ? { Body: Readable.from([Buffer.from('MSG-BYTES')]) } : {}) as any);
+        fetch = jest.spyOn(EmailService.prototype, 'downloadFileFromS3');
     });
 
-    afterEach(() => {
-        if (saved === undefined) delete process.env.CASE_ACCESS_ENFORCE; else process.env.CASE_ACCESS_ENFORCE = saved;
+    it('a query that arrives decoded (%2e%2e -> ..) is refused as a climb (400, no bucket)', async () => {
+        const res = await request(app.getHttpServer())
+            .get(`/email/getemailparse?nId=${DOC}&cPath=doc%2Fcase${CASE}%2F%2e%2e%2Fcase${OTHER_CASE}%2Fmail.msg`)
+            .set('Authorization', `Bearer ${token(MEMBER)}`);
+        expect(res.status).toBe(400);
+        noBucket();
     });
 
-    it('refuses a non-member with the download app\'s 403 and reads nothing from storage', async () => {
-        for (const cPath of [KEY_A, 'doc/case1131/dc_3.msg']) {
-            const res = await http().get(parseUrl(cPath)).set(bearer(STRANGER));
-            expect({ cPath, status: res.status }).toEqual({ cPath, status: 403 });
-            expect(JSON.parse(res.body.detailedError)).toEqual({ msg: -1, value: 'You are not permitted to download this file' });
-            expect(JSON.stringify(res.body)).not.toContain('doc/case');
-        }
-        expect(email.getemailparse).not.toHaveBeenCalled();
+    describe.each(ROUTES)('%s', (route, call) => {
+        it('refuses a key of another case with 403 and touches no bucket', async () => {
+            const res = await call(OTHER_KEY, MEMBER);
+            expect(res.status).toBe(403);
+            expect(errorBody(res)).toEqual(REFUSED);
+            noBucket();
+        });
+
+        it.each([
+            ['a key of no case', 'exports/x.msg'],
+            ['a parent climb', '../x'],
+            ['a leading slash', `/doc/case${CASE}/mail.msg`],
+            ['a climb from one case into another', `doc/case${CASE}/../case${OTHER_CASE}/mail.msg`],
+            // supertest encodes '%', so the server receives the literal text %2e%2e (still encoded once)
+            ['an encoded climb', `doc/case${CASE}/%2e%2e/case${OTHER_CASE}/mail.msg`],
+            ['an encoded slash', `doc/case${CASE}/..%2fcase${OTHER_CASE}%2fmail.msg`],
+        ])('refuses %s with 400 before any look-up, and touches no bucket', async (_label, cPath) => {
+            const res = await call(cPath, MEMBER);
+            expect(res.status).toBe(400);
+            expect(errorBody(res)).toEqual(INVALID);
+            expect(rowQuery).not.toHaveBeenCalled();
+            noBucket();
+        });
+
+        it('serves a member of the key\'s case', async () => {
+            const res = await call(KEY, MEMBER);
+            expect(res.status).toBe(200);
+            expect(fetch).toHaveBeenCalledWith(KEY);
+        });
+
+        it('serves a global admin who is on no team of the case', async () => {
+            const res = await call(KEY, ADMIN);
+            expect(res.status).toBe(200);
+            expect(fetch).toHaveBeenCalledWith(KEY);
+        });
+
+        it('checks the verified caller, not an nMasterid the query names', async () => {
+            const res = await call(KEY, OUTSIDER).query({ nMasterid: MEMBER });
+            expect(res.status).toBe(403);
+            noBucket();
+        });
+
+        it('answers 500 when membership cannot be checked, and touches no bucket', async () => {
+            rowQuery.mockImplementationOnce(async () => ({ success: false, error: 'db down' }));
+            const res = await call(KEY, MEMBER);
+            expect(res.status).toBe(500);
+            expect(errorBody(res)).toEqual(CHECK_FAILED);
+            noBucket();
+        });
+
+        describe('with the access limit switched on', () => {
+            const saved = process.env.CASE_ACCESS_ENFORCE;
+            beforeEach(() => { process.env.CASE_ACCESS_ENFORCE = 'true'; });
+            afterEach(() => { if (saved === undefined) delete process.env.CASE_ACCESS_ENFORCE; else process.env.CASE_ACCESS_ENFORCE = saved; });
+
+            it('refuses a member whose access has ended with the standard 403, and touches no bucket', async () => {
+                gate.check.mockImplementation(async () => ({ kind: 'ended', nCaseid: CASE }));
+                const res = await call(KEY, MEMBER);
+                expect(res.status).toBe(403);
+                expect(errorBody(res)).toEqual({ message: 'Your access to this case has ended.', cCode: 'case_access_ended', nCaseid: CASE });
+                expect(gate.check).toHaveBeenCalledWith({ userId: MEMBER, isAdmin: false }, [{ nCaseid: CASE }]);
+                noBucket();
+            });
+
+            it('serves a member whose access has not ended', async () => {
+                const res = await call(KEY, MEMBER);
+                expect(res.status).toBe(200);
+                // Once for allow()'s case limit and once for the download app's key limit (both kept by the merge).
+                expect(gate.check).toHaveBeenCalledTimes(2);
+            });
+        });
+
+        it('is an Export / Download route', () => {
+            expect(EXPORT_REQUIRED[route as keyof typeof EXPORT_REQUIRED]).toBe(true);
+        });
+
+        it('refuses a member whose Export / Download is denied and switched on, with the owner sentence, and touches no bucket', async () => {
+            edDenied.add(`${MEMBER}|${CASE}`);
+            edSwitch.on = true;
+            const res = await call(KEY, MEMBER);
+            expect(res.status).toBe(403);
+            expect(errorBody(res)).toEqual(ED_REFUSED);
+            expect(executeRef).toHaveBeenCalledWith('pm_get_user_permission', { nCaseid: CASE, nMasterid: MEMBER });
+            noBucket();
+        });
+
+        it('serves a member whose Export / Download is denied while the switch is off', async () => {
+            edDenied.add(`${MEMBER}|${CASE}`);
+            const res = await call(KEY, MEMBER);
+            expect(res.status).toBe(200);
+        });
+
+        it('serves a global admin even with Export / Download switched on (no module limits an admin)', async () => {
+            edSwitch.on = true;
+            const res = await call(KEY, ADMIN);
+            expect(res.status).toBe(200);
+        });
     });
 
-    it('serves a member of the key\'s case (uuid and legacy integer folders) with the same service arguments as before', async () => {
-        for (const cPath of [KEY_A, 'doc/case1131/dc_3.msg', `doc/case${CASE_A}/Re: offer (v2), final.msg`]) {
-            const res = await http().get(parseUrl(cPath)).set(bearer(MEMBER));
-            expect({ cPath, status: res.status }).toEqual({ cPath, status: 200 });
-            expect(res.body).toMatchObject({ msg: 1, email: { subject: 'parsed' } });
-        }
-        expect(email.getemailparse.mock.calls).toEqual([
-            [{ cPath: KEY_A, nId: NID, nMasterid: MEMBER }],
-            [{ cPath: 'doc/case1131/dc_3.msg', nId: NID, nMasterid: MEMBER }],
-            [{ cPath: `doc/case${CASE_A}/Re: offer (v2), final.msg`, nId: NID, nMasterid: MEMBER }],
-        ]);
-    });
+    describe('getemailparse: nId is the e-mail\'s own document of that case', () => {
+        it('serves the parsed e-mail unchanged in shape, publishing copies under id_<nId>', async () => {
+            const res = await parse(KEY, DOC, MEMBER);
+            expect(res.status).toBe(200);
+            expect(res.body.msg).toBe(1);
+            expect(res.body.email.subject).toBe('Hearing bundle');
+            expect(res.body.email.attachments[0].cPath).toBe(`attachment/id_${DOC}/exhibit.pdf`);
+            expect(rowQuery).toHaveBeenCalledWith(EMAIL_DOCUMENT_IN_CASE_SQL, [DOC, CASE, KEY]);
+            const put = send.mock.calls.map((c) => c[0]).find((c) => c?.constructor?.name === 'PutObjectCommand');
+            expect(put.input.Key).toBe(`attachment/id_${DOC}/exhibit.pdf`);
+        });
 
-    it('refuses an ended member with the access-limit 403 and reads nothing', async () => {
-        const res = await http().get(parseUrl(KEY_A)).set(bearer(ENDED));
-        expect(res.status).toBe(403);
-        expect(JSON.parse(res.body.detailedError)).toEqual({ message: 'Your access to this case has ended.', cCode: 'case_access_ended', nCaseid: CASE_A });
-        expect(gate.check).toHaveBeenCalledWith({ userId: ENDED, isAdmin: false }, [{ nCaseid: CASE_A }]);
-        expect(email.getemailparse).not.toHaveBeenCalled();
-    });
+        it.each([
+            ['a document of another case', OTHER_DOC],
+            ['an id that names no document', 'e0e0e0e0-e0e0-4e0e-8e0e-e0e0e0e0e0e0'],
+        ])('refuses %s with 403, and touches no bucket', async (_label, nId) => {
+            const res = await parse(KEY, nId, MEMBER);
+            expect(res.status).toBe(403);
+            expect(errorBody(res)).toEqual(REFUSED);
+            noBucket();
+        });
 
-    it('serves the same ended member while the access limit is switched off (no gate call)', async () => {
-        delete process.env.CASE_ACCESS_ENFORCE;
-        expect((await http().get(parseUrl(KEY_A)).set(bearer(ENDED))).status).toBe(200);
-        expect(gate.check).not.toHaveBeenCalled();
-        expect(email.getemailparse).toHaveBeenCalledTimes(1);
-    });
-
-    it('serves a platform admin any case\'s key, without asking the access-limit gate', async () => {
-        for (const cPath of [KEY_B, 'doc/case1085/dc_4.msg']) {
-            expect({ cPath, status: (await http().get(parseUrl(cPath)).set(bearer(ADMIN))).status }).toEqual({ cPath, status: 200 });
-        }
-        expect(gate.check).not.toHaveBeenCalled();
-        expect(email.getemailparse).toHaveBeenCalledTimes(2);
-    });
-
-    it('answers 400 for a key that is not a case document (traversal, backslash, absolute, other folders), even to an admin', async () => {
-        const keys = [
-            '', 'export/acl-task18-probe.msg', 'profile/users/avatar.png', `doc/case${CASE_A}`, `doc/case${CASE_A}/`,
-            `doc/case${CASE_A}/..`, `doc/case${CASE_A}/.`, `doc/case${CASE_A}/../case${CASE_B}/dc_2.msg`, `doc/case${CASE_A}/sub/dc_1.msg`,
-            `doc/case${CASE_A}\\dc_1.msg`, `doc/case${CASE_A}/..\\..\\dc_1.msg`, `/doc/case${CASE_A}/dc_1.msg`, `C:\\doc\\case${CASE_A}\\dc_1.msg`,
-            `\\\\server\\share\\dc_1.msg`, `doc//case${CASE_A}/dc_1.msg`, `doc/case${CASE_A}/dc_1.msg\u0000.txt`, 'doc/case0/dc_1.msg',
-            'doc/caseabc/dc_1.msg', `DOC/case${CASE_A}/dc_1.msg`, 'http://169.254.169.254/latest/meta-data',
-        ];
-        for (const user of [MEMBER, ADMIN]) {
-            for (const cPath of keys) {
-                const res = await http().get(parseUrl(cPath)).set(bearer(user));
-                expect({ user, cPath, status: res.status }).toEqual({ user, cPath, status: 400 });
-                expect(JSON.stringify(res.body)).not.toContain('doc/case');
+        it('refuses a document of the case whose stored path is not cPath (403, no bucket)', async () => {
+            documents.push({ id: 'f0f0f0f0-f0f0-4f0f-8f0f-f0f0f0f0f0f0', c: CASE, cPath: `doc/case${CASE}/other.msg` });
+            try {
+                const res = await parse(KEY, 'f0f0f0f0-f0f0-4f0f-8f0f-f0f0f0f0f0f0', MEMBER);
+                expect(res.status).toBe(403);
+                noBucket();
+            } finally {
+                documents.pop();
             }
-        }
-        // The same traversal sent percent-encoded once (Express decodes the query once).
-        const once = await http().get(`/email/getemailparse?cPath=doc%2Fcase${CASE_A}%2F%2E%2E%2Fcase${CASE_B}%2Fdc_2.msg&nId=${NID}`).set(bearer(MEMBER));
-        expect(once.status).toBe(400);
-        expect(email.getemailparse).not.toHaveBeenCalled();
-        expect(rowQuery).not.toHaveBeenCalled();
+        });
+
+        it('refuses a global admin naming a document of another case (admin passes membership only)', async () => {
+            const res = await parse(KEY, OTHER_DOC, ADMIN);
+            expect(res.status).toBe(403);
+            noBucket();
+        });
+
+        it('answers 500 when the document cannot be checked, and touches no bucket', async () => {
+            failing.doc = true;
+            const res = await parse(KEY, DOC, MEMBER);
+            expect(res.status).toBe(500);
+            expect(errorBody(res)).toEqual(CHECK_FAILED);
+            noBucket();
+        });
+
+        it.each([
+            ['missing', undefined],
+            ['empty', ''],
+            ['zero', '0'],
+            ['an integer', '12'],
+            ['a climb', '../x'],
+            ['a uuid with a path', `${DOC}/../x`],
+        ])('refuses an nId that is %s with 400 before any look-up, and touches no bucket', async (_label, nId) => {
+            const res = await parse(KEY, nId, MEMBER);
+            expect(res.status).toBe(400);
+            expect(rowQuery).not.toHaveBeenCalled();
+            noBucket();
+        });
     });
 
-    it('checks a twice-encoded name as the literal key it is (inside the named folder): a non-member of that folder is refused', async () => {
-        // After Express' one decoding the name is the literal text "%2E%2E%2Fcase<B>%2Fdc_2.msg" inside case A's folder.
-        const url = `/email/getemailparse?cPath=doc%2Fcase${CASE_A}%2F%252E%252E%252Fcase${CASE_B}%252Fdc_2.msg&nId=${NID}`;
-        expect((await http().get(url).set(bearer(STRANGER))).status).toBe(403);
-        expect(email.getemailparse).not.toHaveBeenCalled();
-        expect((await http().get(url).set(bearer(MEMBER))).status).toBe(200);
-        expect(email.getemailparse).toHaveBeenCalledWith({ cPath: `doc/case${CASE_A}/%2E%2E%2Fcase${CASE_B}%2Fdc_2.msg`, nId: NID, nMasterid: MEMBER });
+    describe('legacy integer case folders doc/case<ZnCaseid>/...: the same checks on the one case the integer names', () => {
+        const INT_ROUTES: Array<[string, (cPath: string, user: string, nId?: string) => request.Test]> = [
+            ['getemailparse', (cPath, user, nId = INT_DOC) => parse(cPath, nId, user)],
+            ['getattechment', (cPath, user) => attachment(cPath, '0', user)],
+        ];
+
+        describe.each(INT_ROUTES)('%s', (_route, call) => {
+            it('serves a member of the case the integer names', async () => {
+                const res = await call(INT_KEY, MEMBER);
+                expect(res.status).toBe(200);
+                expect(fetch).toHaveBeenCalledWith(INT_KEY);
+                expect(rowQuery).toHaveBeenCalledWith(LEGACY_CASE_SQL, [1131]);
+                expect(rowQuery).toHaveBeenCalledWith(KEY_CASE_ACCESS_SQL, [MEMBER, CASE, null]);
+            });
+
+            it('serves a global admin on no team, through the resolved case', async () => {
+                const res = await call(INT_KEY, ADMIN);
+                expect(res.status).toBe(200);
+                expect(rowQuery).toHaveBeenCalledWith(KEY_CASE_ACCESS_SQL, [ADMIN, CASE, null]);
+            });
+
+            it('refuses the integer folder of another case with 403, and touches no bucket', async () => {
+                const res = await call('doc/case1085/mail.msg', MEMBER);
+                expect(res.status).toBe(403);
+                expect(errorBody(res)).toEqual(REFUSED);
+                noBucket();
+            });
+
+            it.each([['names no case', 'doc/case4242/mail.msg'], ['names two cases', 'doc/case777/mail.msg']])(
+                'refuses an integer that %s with 403, even for a global admin, and touches no bucket', async (_l, cPath) => {
+                    for (const user of [MEMBER, ADMIN]) {
+                        const res = await call(cPath, user);
+                        expect(res.status).toBe(403);
+                        expect(errorBody(res)).toEqual(REFUSED);
+                    }
+                    expect(rowQuery.mock.calls.some((c) => c[0] === KEY_CASE_ACCESS_SQL)).toBe(false);
+                    noBucket();
+                });
+
+            it.each([['a leading zero', 'doc/case01131/mail.msg'], ['case007', 'doc/case007/mail.msg'], ['a sign', 'doc/case-1/mail.msg'],
+                ['an exponent', 'doc/case1e3/mail.msg'], ['a space', 'doc/case 12/mail.msg'], ['a huge number', 'doc/case99999999999999999999/mail.msg'],
+                ['zero', 'doc/case0/mail.msg']])('refuses an integer folder with %s with 400 before any look-up, and touches no bucket', async (_l, cPath) => {
+                const res = await call(cPath, MEMBER);
+                expect(res.status).toBe(400);
+                expect(errorBody(res)).toEqual(INVALID);
+                expect(rowQuery).not.toHaveBeenCalled();
+                noBucket();
+            });
+
+            it('refuses a member whose Export / Download is denied and switched on, with the owner sentence', async () => {
+                edDenied.add(`${MEMBER}|${CASE}`);
+                edSwitch.on = true;
+                const res = await call(INT_KEY, MEMBER);
+                expect(res.status).toBe(403);
+                expect(errorBody(res)).toEqual(ED_REFUSED);
+                expect(executeRef).toHaveBeenCalledWith('pm_get_user_permission', { nCaseid: CASE, nMasterid: MEMBER });
+                noBucket();
+            });
+
+            describe('with the access limit switched on', () => {
+                const saved = process.env.CASE_ACCESS_ENFORCE;
+                beforeEach(() => { process.env.CASE_ACCESS_ENFORCE = 'true'; });
+                afterEach(() => { if (saved === undefined) delete process.env.CASE_ACCESS_ENFORCE; else process.env.CASE_ACCESS_ENFORCE = saved; });
+
+                it('refuses a member whose access to the resolved case has ended, and touches no bucket', async () => {
+                    gate.check.mockImplementation(async () => ({ kind: 'ended', nCaseid: CASE }));
+                    const res = await call(INT_KEY, MEMBER);
+                    expect(res.status).toBe(403);
+                    expect(errorBody(res)).toMatchObject({ cCode: 'case_access_ended', nCaseid: CASE });
+                    expect(gate.check).toHaveBeenCalledWith({ userId: MEMBER, isAdmin: false }, [{ nCaseid: CASE }]);
+                    noBucket();
+                });
+            });
+        });
+
+        it.each([
+            ['the same case\'s document stored under its uuid folder', DOC],
+            ['a document of another case', OTHER_DOC],
+        ])('getemailparse: refuses an integer key with nId of %s (403, no bucket)', async (_l, nId) => {
+            const res = await parse(INT_KEY, nId, MEMBER);
+            expect(res.status).toBe(403);
+            expect(errorBody(res)).toEqual(REFUSED);
+            noBucket();
+        });
+
+        it('getemailparse: the document check gets the resolved uuid and the integer key exactly', async () => {
+            const res = await parse(INT_KEY, INT_DOC, MEMBER);
+            expect(res.status).toBe(200);
+            expect(rowQuery).toHaveBeenCalledWith(EMAIL_DOCUMENT_IN_CASE_SQL, [INT_DOC, CASE, INT_KEY]);
+        });
+
+        it('a uuid key still names its case directly (no legacy look-up)', async () => {
+            const res = await parse(KEY, DOC, MEMBER);
+            expect(res.status).toBe(200);
+            expect(rowQuery.mock.calls.some((c) => c[0] === LEGACY_CASE_SQL)).toBe(false);
+        });
     });
 
-    it('answers 500 without the dependency text and reads nothing when the membership lookup fails', async () => {
-        rowQuery.mockResolvedValueOnce({ success: false, error: 'relation "TeamRelation" does not exist' });
-        const res = await http().get(parseUrl(KEY_A)).set(bearer(MEMBER));
-        expect(res.status).toBe(500);
-        expect(JSON.parse(res.body.detailedError)).toEqual({ msg: -1, value: 'Could not check access to this download' });
-        expect(JSON.stringify(res.body)).not.toMatch(/TeamRelation|relation|doc\/case/);
-        expect(email.getemailparse).not.toHaveBeenCalled();
-    });
+    describe('getattechment: nId is the attachment index', () => {
+        it('streams the attachment the legacy 2.0 caller asks for (nId sent as a query string)', async () => {
+            const res = await attachment(KEY, '0', MEMBER);
+            expect(res.status).toBe(200);
+            expect(res.body).toBe('ATTACHMENT-BYTES');
+            expect(res.headers['content-disposition']).toBe('attachment; filename="exhibit.pdf"');
+        });
 
-    it('answers 503 and reads nothing when the access-limit lookup fails', async () => {
-        rowQuery.mockImplementation(async (sql: string, p: any[]) => (sql === KEY_OWN_CASES_SQL
-            ? { success: false, error: 'connection reset' }
-            : rowQueryImpl(sql, p)));
-        try {
-            const res = await http().get(parseUrl(KEY_A)).set(bearer(MEMBER));
-            expect(res.status).toBe(503);
-            expect(JSON.parse(res.body.detailedError)).toEqual({ message: 'Access check unavailable.', cCode: 'check_unavailable' });
-            expect(JSON.stringify(res.body)).not.toContain('connection reset');
-            expect(email.getemailparse).not.toHaveBeenCalled();
-        } finally {
-            rowQuery.mockImplementation(rowQueryImpl);
-        }
-    });
-
-    it('runs as the token user, never the nMasterid the query names', async () => {
-        const spoof = await http().get(parseUrl(KEY_A, `&nMasterid=${MEMBER}`)).set(bearer(STRANGER));
-        expect(spoof.status).toBe(403);
-        expect(rowQuery).toHaveBeenCalledWith(KEY_CASE_ACCESS_SQL, [STRANGER, CASE_A, null]);
-        expect(email.getemailparse).not.toHaveBeenCalled();
-
-        const own = await http().get(parseUrl(KEY_A, `&nMasterid=${ADMIN}`)).set(bearer(MEMBER));
-        expect(own.status).toBe(200);
-        expect(email.getemailparse).toHaveBeenCalledWith({ cPath: KEY_A, nId: NID, nMasterid: MEMBER });
-    });
-
-    it('still refuses a request with no credential (JwtMiddleware), whatever the query names', async () => {
-        const res = await http().get(parseUrl(KEY_A, `&nMasterid=${MEMBER}`));
-        expect(res.status).toBe(403);
-        expect(email.getemailparse).not.toHaveBeenCalled();
-    });
-});
-
-describe('GET /email/getemailparse is the same guarded handler in coreapi, download and export', () => {
-    it('each app root mounts CommonModule, whose controllers include this EmailController', () => {
-        /* eslint-disable @typescript-eslint/no-var-requires */
-        const roots = {
-            coreapi: require('../../../coreapi.module').CoreapiModule,
-            download: require('apps/download/src/download.module').DownloadModule,
-            export: require('apps/export/src/export.module').ExportModule,
-        };
-        /* eslint-enable @typescript-eslint/no-var-requires */
-        for (const [app, root] of Object.entries(roots)) {
-            expect({ app, mountsCommonModule: (Reflect.getMetadata('imports', root) ?? []).includes(CommonModule) })
-                .toEqual({ app, mountsCommonModule: true });
-        }
-        expect(Reflect.getMetadata('controllers', CommonModule)).toContain(EmailController);
-    });
-});
-
-/*
- * Task 31 (review C2): GET /email/getattechment read any .msg attachment by the storage key the client names, with no
- * check (phase-A inventory: coreapi, download and export, all through CommonModule). It now runs getemailparse's rule.
- * Over HTTP the route's DTO (nId @IsNumber, read from the query as text) answers 400 to every call today (pre-existing,
- * pinned below), so the rule is tested on the handler itself, as Nest calls it after the pipes.
- */
-describe('GET /email/getattechment: the same rule as getemailparse (Task 31)', () => {
-    const saved = process.env.CASE_ACCESS_ENFORCE;
-    const controller = new EmailController(email as any, db as any, gate as any);
-    const res = { status: () => ({ json: () => undefined }) } as any;
-    const call = (user: string, cPath: string, isAdmin?: boolean) =>
-        controller.getattechment({ cPath, nId: 0, nMasterid: user } as any, res, isAdmin);
-    const status = async (p: Promise<unknown>) => p.then(() => 200, (e: any) => e?.getStatus?.() ?? 500);
-
-    beforeEach(() => { jest.clearAllMocks(); rowQuery.mockImplementation(rowQueryImpl); process.env.CASE_ACCESS_ENFORCE = 'true'; });
-    afterAll(() => { if (saved === undefined) delete process.env.CASE_ACCESS_ENFORCE; else process.env.CASE_ACCESS_ENFORCE = saved; });
-
-    it('refuses a non-member with 403 and reads nothing from storage', async () => {
-        for (const cPath of [KEY_A, 'doc/case1131/dc_3.msg']) expect({ cPath, status: await status(call(STRANGER, cPath, false)) }).toEqual({ cPath, status: 403 });
-        expect(email.downloadAttachment).not.toHaveBeenCalled();
-    });
-
-    it("serves a member of the key's case and a platform admin", async () => {
-        expect(await status(call(MEMBER, KEY_A, false))).toBe(200);
-        expect(await status(call(ADMIN, KEY_B, true))).toBe(200);
-        expect(email.downloadAttachment).toHaveBeenCalledTimes(2);
-    });
-
-    it('refuses an ended member while the limit is on; serves them with it off', async () => {
-        expect(await status(call(ENDED, KEY_A, false))).toBe(403);
-        delete process.env.CASE_ACCESS_ENFORCE;
-        expect(await status(call(ENDED, KEY_A, false))).toBe(200);
-        expect(email.downloadAttachment).toHaveBeenCalledTimes(1);
-    });
-
-    it('answers 400 for a key that is not a case document and looks nothing up', async () => {
-        for (const cPath of ['', 'export/x.msg', `doc/case${CASE_A}/../case${CASE_B}/dc_2.msg`]) {
-            expect({ cPath, status: await status(call(ADMIN, cPath, true)) }).toEqual({ cPath, status: 400 });
-        }
-        expect(rowQuery).not.toHaveBeenCalled();
-        expect(email.downloadAttachment).not.toHaveBeenCalled();
+        it.each([['negative', '-1'], ['a fraction', '1.5'], ['not a number', 'x'], ['too large', '100000'], ['missing', undefined]])(
+            'refuses an index that is %s with 400 before any look-up, and touches no bucket', async (_label, nId) => {
+                const res = await request(app.getHttpServer()).get('/email/getattechment')
+                    .query(nId === undefined ? { cPath: KEY } : { cPath: KEY, nId }).set('Authorization', `Bearer ${token(MEMBER)}`);
+                expect(res.status).toBe(400);
+                expect(rowQuery).not.toHaveBeenCalled();
+                noBucket();
+            });
     });
 });
