@@ -478,6 +478,44 @@ export class updateTabsReq {
 }
 
 
+/** Files and folders picked at once for Move to / Copy to (et_admin_move_bundles / et_admin_copy_bundles check it again). */
+export const MOVE_COPY_MAX = 500;
+
+/**
+ * POST bundles-creations/movefiles and /copyfiles (Admin > Case > Documents): move or copy files and folders to a folder
+ * of the same case. nToBundleid null = the top of the section nToSectionid.
+ */
+export class moveCopyFilesReq {
+  @ApiProperty({ description: 'Case id', required: true })
+  @IsUUID()
+  nCaseid: string;
+
+  @ApiProperty({ description: 'Folder ids (whole trees are moved / copied)', required: true, type: [String] })
+  @IsArray()
+  @ArrayMaxSize(MOVE_COPY_MAX)
+  @IsUUID(undefined, { each: true })
+  jFolders: string[];
+
+  @ApiProperty({ description: 'Document ids', required: true, type: [String] })
+  @IsArray()
+  @ArrayMaxSize(MOVE_COPY_MAX)
+  @IsUUID(undefined, { each: true })
+  jFiles: string[];
+
+  @ApiProperty({ description: 'Destination section (top folder) id', required: true })
+  @IsUUID()
+  nToSectionid: string;
+
+  @ApiProperty({ description: 'Destination folder id; null = the top of the section', required: false })
+  @IsOptional()
+  @IsUUID()
+  nToBundleid?: string | null;
+
+  @IsItUUID()
+  nMasterid?: string;
+}
+
+
 export class updateBundleRes {
   msg: Number;
   value: string;

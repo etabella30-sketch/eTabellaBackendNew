@@ -41,3 +41,27 @@ describe('BundleCreationController updatetabs (admin bulk tab save)', () => {
     expect(cache.updateCache).not.toHaveBeenCalled();
   });
 });
+
+describe('BundleCreationController movefiles / copyfiles (Admin > Case > Documents)', () => {
+  const body = { nCaseid: 'c', jFolders: [], jFiles: ['d'], nToSectionid: 's', nMasterid: 'u' } as never;
+
+  function make(result: unknown) {
+    const service = { moveFiles: jest.fn().mockResolvedValue(result), copyFiles: jest.fn().mockResolvedValue(result) };
+    const cache = { updateCache: jest.fn() };
+    return { controller: new BundleCreationController(service as never, cache as never), service, cache };
+  }
+
+  it.each(['moveFiles', 'copyFiles'] as const)('%s passes the super-admin flag and clears the document list cache after a change', async (fn) => {
+    const { controller, service, cache } = make({ msg: 1, value: 'done' });
+    await expect(controller[fn](body, { isAdmin: true } as never)).resolves.toEqual({ msg: 1, value: 'done' });
+    expect(service[fn]).toHaveBeenCalledWith(body, true);
+    expect(cache.updateCache).toHaveBeenCalledWith(body, ['bundledetail']);
+  });
+
+  it.each(['moveFiles', 'copyFiles'] as const)('%s treats a request without the flag as not a super admin, and keeps the cache after a refusal', async (fn) => {
+    const { controller, service, cache } = make({ msg: -1, value: 'refused' });
+    await controller[fn](body, {} as never);
+    expect(service[fn]).toHaveBeenCalledWith(body, false);
+    expect(cache.updateCache).not.toHaveBeenCalled();
+  });
+});

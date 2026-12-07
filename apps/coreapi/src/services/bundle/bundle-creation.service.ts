@@ -1,7 +1,7 @@
 import { DbService } from '@app/global/db/pg/db.service';
 import { BadRequestException, ForbiddenException, Injectable, InternalServerErrorException } from '@nestjs/common';
 import { BundleDetailReq, BundleDetailRes, BundleLinksReq, BundleLinksRes, BundleReq, BundleRes, BundleSearchReq, BundleSearchRes, BundleIndexReq, BundleUploadReq, BundlesPermissionReq, BundlesPermissionRes, BundletabReq, BundletabRes, BundletagReq, BundletagRes, FileLinkReq, SectionReq, SectionRes, TeamUsersReq, TeamUsersRes, bundleTypesReq, bundleTypesRes, checkIssuetagReq, deleteRecentReq, deleteRecentRes, displayReq, filedataReq, filedataRes, pagginationReq, pagginationRes, recentFileReq, recentFileRes, shareSectionbundleReq, getbundleSharedReq, shareUserbundleReq, displayFilesReq, getFileids, getFiletypes, insertRecentReq, insertRecentRes, } from '../../interfaces/bundle.interface';
-import { BundleBuildReq, BundleBuildRes, DeleteBundlesReq, DeleteBundlesRes, downloadChangeSerialReq, downloadSFileReq, downloadSFileRes, FileRenameReq, FileRenameRes, PasteBundlesReq, PasteBundlesRes, PermissionReq, PermissionRes, SectionBuildReq, SectionBuildRes, UndoBundlesReq, UndoBundlesRes, updateBundleDetailReq, updateBundleDetailRes, updateBundleReq, updateBundleRes, updateTabReq, updateTabsReq, UserSectionBuildReq, } from '../../interfaces/bundle.management';
+import { BundleBuildReq, BundleBuildRes, DeleteBundlesReq, DeleteBundlesRes, downloadChangeSerialReq, downloadSFileReq, downloadSFileRes, FileRenameReq, FileRenameRes, PasteBundlesReq, PasteBundlesRes, PermissionReq, PermissionRes, SectionBuildReq, SectionBuildRes, UndoBundlesReq, UndoBundlesRes, updateBundleDetailReq, updateBundleDetailRes, updateBundleReq, updateBundleRes, updateTabReq, updateTabsReq, moveCopyFilesReq, MOVE_COPY_MAX, UserSectionBuildReq, } from '../../interfaces/bundle.management';
 import { Queue } from 'bull';
 import { InjectQueue } from '@nestjs/bull';
 import { LogService } from '@app/global/utility/log/log.service';
@@ -268,6 +268,70 @@ export class BundleCreationService {
         });
         const row = res.success ? res.data?.[0]?.[0] : null;
         return row ?? { msg: -1, value: 'Failed to update the tab references' };
+    }
+
+
+    /**
+     * Admin > Case > Documents "Move to": files and folders to a folder of the same case. Only a super admin or an admin
+     * of this case may; et_admin_move_bundles checks it again, keeps everything in the case, moves whole trees, refuses
+     * same names and never widens access. Unlike the legacy cutbundles it trusts nothing from the caller.
+     */
+    async moveFiles(body: moveCopyFilesReq, isSuperAdmin: boolean): Promise<updateBundleRes> {
+        await this.assertMoveCopy(body, isSuperAdmin);
+        const res = await this.db.executeRef('admin_move_bundles', this.moveCopyParams(body));
+        const row = res.success ? res.data?.[0]?.[0] : null;
+        return row ?? { msg: -1, value: 'Failed to move' };
+    }
+
+    /**
+     * Admin > Case > Documents "Copy to": same checks as moveFiles (et_admin_copy_bundles), then the stored files are
+     * copied by the existing copy-files queue. The copies exist in the list at once; their files follow.
+     */
+    async copyFiles(body: moveCopyFilesReq, isSuperAdmin: boolean): Promise<updateBundleRes> {
+        await this.assertMoveCopy(body, isSuperAdmin);
+        const res = await this.db.executeRef('admin_copy_bundles', this.moveCopyParams(body));
+        const row = res.success ? res.data?.[0]?.[0] : null;
+        if (!row) return { msg: -1, value: 'Failed to copy' };
+        if (row.msg !== 1) return row;
+        const { jCopyFiles, ...answer } = row;
+        const files = Array.isArray(jCopyFiles) ? jCopyFiles : [];
+        if (files.length) {
+            try {
+                await this.copyFileQueue.add({ jFiles: files }, { removeOnComplete: true, removeOnFail: false, timeout: 1000 * 60 * 60, attempts: 3, backoff: 1000 * 60 * 5 });
+            } catch (error) {
+                // The rows are saved; the files can be copied again from CopyFileLog. Say so instead of hiding it.
+                this.logService.error(`copyfiles: queue add failed for ${files.length} file(s): ${(error as Error)?.message}`, 'copyfile');
+                return { ...answer, msg: 1, value: 'Copied, but the files could not be queued for copying. Tell support.' };
+            }
+        }
+        return answer;
+    }
+
+    private async assertMoveCopy(body: moveCopyFilesReq, isSuperAdmin: boolean): Promise<void> {
+        if (!isSuperAdmin && !(body.nMasterid && await isCaseAdmin(this.db, body.nCaseid, body.nMasterid))) {
+            throw new ForbiddenException({ msg: -1, value: 'Case Admin rights required' });
+        }
+        const count = body.jFolders.length + body.jFiles.length;
+        if (count < 1 || count > MOVE_COPY_MAX) {
+            throw new BadRequestException({ msg: -1, value: `Pick between 1 and ${MOVE_COPY_MAX} files or folders at a time.` });
+        }
+        for (const list of [body.jFolders, body.jFiles]) {
+            const ids = list.map(id => id.toLowerCase());
+            if (new Set(ids).size !== ids.length) {
+                throw new BadRequestException({ msg: -1, value: 'The same file or folder is listed more than once.' });
+            }
+        }
+    }
+
+    private moveCopyParams(body: moveCopyFilesReq): Record<string, unknown> {
+        return {
+            nMasterid: body.nMasterid,
+            nCaseid: body.nCaseid,
+            nToSectionid: body.nToSectionid,
+            nToBundleid: body.nToBundleid ?? null,
+            jFolders: body.jFolders,
+            jFiles: body.jFiles,
+        };
     }
 
 
