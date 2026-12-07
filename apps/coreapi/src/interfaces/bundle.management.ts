@@ -2,7 +2,7 @@ import { IsItUUID } from "@app/global/decorator/is-uuid-nullable.decorator";
 import { ApiProperty } from "@nestjs/swagger";
 import { is } from "cheerio/lib/api/traversing";
 import { Transform, Type } from "class-transformer";
-import { ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsNotEmpty, IsNumber, IsOptional, IsString, IsUUID, MaxLength, ValidateNested } from "class-validator";
+import { ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsIn, IsNotEmpty, IsNumber, IsOptional, IsString, IsUUID, MaxLength, ValidateNested } from "class-validator";
 
 
 export class SectionBuildReq {
@@ -459,6 +459,32 @@ export class paginationOverviewReq {
   @ApiProperty({ description: 'Section (top folder) id', required: true })
   @IsUUID()
   nSectionid: string;
+
+  /** Set by the JWT middleware from the token. */
+  @IsOptional()
+  @IsUUID()
+  nMasterid?: string;
+}
+
+/** The two lists behind the figures of the pagination strip (GET bundles-creations/paginationfiles). */
+export const PAGINATION_FILE_STATES = ['unnumbered', 'notab'] as const;
+export type PaginationFileState = (typeof PAGINATION_FILE_STATES)[number];
+/** At most this many files are sent; the answer says how many there are in all. */
+export const PAGINATION_FILES_MAX = 500;
+
+/** Admin > Case > Documents: the files of one section not paginated / without a tab, with their folders (read only). */
+export class paginationFilesReq {
+  @ApiProperty({ description: 'Case id', required: true })
+  @IsUUID()
+  nCaseid: string;
+
+  @ApiProperty({ description: 'Section (top folder) id', required: true })
+  @IsUUID()
+  nSectionid: string;
+
+  @ApiProperty({ description: "'unnumbered' (not paginated) or 'notab' (without a tab reference)", required: true })
+  @IsIn(PAGINATION_FILE_STATES as unknown as string[])
+  cState: PaginationFileState;
 
   /** Set by the JWT middleware from the token. */
   @IsOptional()

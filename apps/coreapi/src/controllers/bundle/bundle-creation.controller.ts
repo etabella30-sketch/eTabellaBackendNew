@@ -1,7 +1,7 @@
 import { Body, Controller, Get, Post, Query, Req, UseInterceptors } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { BundleCreationService } from '../../services/bundle/bundle-creation.service';
-import { BundleBuildReq, BundleBuildRes, DeleteBundlesReq, DeleteBundlesRes, FileRenameReq, FileRenameRes, PasteBundlesReq, PasteBundlesRes, PermissionReq, PermissionRes, SectionBuildReq, SectionBuildRes, UndoBundlesReq, updateBundleDetailReq, updateBundleDetailRes, updateBundleReq, updateBundleRes, updateTabReq, updateTabsReq, paginationOverviewReq, updateDetailsReq, moveCopyFilesReq, UserSectionBuildReq } from '../../interfaces/bundle.management';
+import { BundleBuildReq, BundleBuildRes, DeleteBundlesReq, DeleteBundlesRes, FileRenameReq, FileRenameRes, PasteBundlesReq, PasteBundlesRes, PermissionReq, PermissionRes, SectionBuildReq, SectionBuildRes, UndoBundlesReq, updateBundleDetailReq, updateBundleDetailRes, updateBundleReq, updateBundleRes, updateTabReq, updateTabsReq, paginationOverviewReq, paginationFilesReq, updateDetailsReq, moveCopyFilesReq, UserSectionBuildReq } from '../../interfaces/bundle.management';
 import { deleteRecentReq, deleteRecentRes, insertRecentReq, insertRecentRes, shareSectionbundleReq } from '../../interfaces/bundle.interface';
 import { LogInterceptor } from '@app/global/interceptor/log.interceptor';
 import { ApiId } from '@app/global/decorator/apiid';
@@ -108,6 +108,12 @@ export class BundleCreationController {
     @Get('paginationoverview')
     async paginationOverview(@Query() query: paginationOverviewReq, @Req() req: Record<string, unknown>): Promise<Record<string, unknown>> {
         return this.bundleService.paginationOverview(query, !!req?.['isAdmin']);
+    }
+
+    /** Admin > Case > Documents: the files behind "not paginated" / "without a tab reference" (read only; super admin or case admin). */
+    @Get('paginationfiles')
+    async paginationFiles(@Query() query: paginationFilesReq, @Req() req: Record<string, unknown>): Promise<Record<string, unknown>> {
+        return this.bundleService.paginationFiles(query, !!req?.['isAdmin']);
     }
 
     @Post('updatetabs')
