@@ -17,6 +17,7 @@
     "GET /assign/viewcontact",
     "GET /assign/viewcustombundle",
     "GET /assign/viewtag",
+    "GET /bundles-creations/paginationoverview",
     "GET /bundles/bundle_links",
     "GET /bundles/bundledetail",
     "GET /bundles/bundledetail-search",

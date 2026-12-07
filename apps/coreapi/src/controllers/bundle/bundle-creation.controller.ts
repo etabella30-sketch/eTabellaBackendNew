@@ -1,7 +1,7 @@
-import { Body, Controller, Post, Req, UseInterceptors } from '@nestjs/common';
+import { Body, Controller, Get, Post, Query, Req, UseInterceptors } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { BundleCreationService } from '../../services/bundle/bundle-creation.service';
-import { BundleBuildReq, BundleBuildRes, DeleteBundlesReq, DeleteBundlesRes, FileRenameReq, FileRenameRes, PasteBundlesReq, PasteBundlesRes, PermissionReq, PermissionRes, SectionBuildReq, SectionBuildRes, UndoBundlesReq, updateBundleDetailReq, updateBundleDetailRes, updateBundleReq, updateBundleRes, updateTabReq, updateTabsReq, updateDetailsReq, moveCopyFilesReq, UserSectionBuildReq } from '../../interfaces/bundle.management';
+import { BundleBuildReq, BundleBuildRes, DeleteBundlesReq, DeleteBundlesRes, FileRenameReq, FileRenameRes, PasteBundlesReq, PasteBundlesRes, PermissionReq, PermissionRes, SectionBuildReq, SectionBuildRes, UndoBundlesReq, updateBundleDetailReq, updateBundleDetailRes, updateBundleReq, updateBundleRes, updateTabReq, updateTabsReq, paginationOverviewReq, updateDetailsReq, moveCopyFilesReq, UserSectionBuildReq } from '../../interfaces/bundle.management';
 import { deleteRecentReq, deleteRecentRes, insertRecentReq, insertRecentRes, shareSectionbundleReq } from '../../interfaces/bundle.interface';
 import { LogInterceptor } from '@app/global/interceptor/log.interceptor';
 import { ApiId } from '@app/global/decorator/apiid';
@@ -104,6 +104,12 @@ export class BundleCreationController {
 
 
     /** Admin > Case > Documents: many tab references at once (super admin or case admin; checked in the service). */
+    /** Admin > Case > Documents: page-numbering figures of one section (read only; super admin or case admin). */
+    @Get('paginationoverview')
+    async paginationOverview(@Query() query: paginationOverviewReq, @Req() req: Record<string, unknown>): Promise<Record<string, unknown>> {
+        return this.bundleService.paginationOverview(query, !!req?.['isAdmin']);
+    }
+
     @Post('updatetabs')
     async updateFileTabs(@Body() body: updateTabsReq, @Req() req: Record<string, unknown>): Promise<updateBundleRes> {
         const res = await this.bundleService.updateFileTabs(body, !!req?.['isAdmin']);

@@ -28,7 +28,7 @@ def get_date():
 
 lgfile = get_date()
 
-log_dir = f'{os.getenv('ROOT_PATH')}logs/{get_date()}/'
+log_dir = f"{os.getenv('ROOT_PATH')}logs/{get_date()}/"
 lgfile = get_date()
 
 log_file = os.path.join(log_dir, f'{lgfile}.log')
@@ -41,6 +41,33 @@ def hex_to_rgba(hex_color):
     g = int(hex_color[2:4], 16) / 255.0
     b = int(hex_color[4:6], 16) / 255.0
     return (r, g, b)
+
+# Stamp style (Admin > Case > Documents, 2026-12-07): the fonts PyMuPDF has built in, and the 2.0 names mapped to the
+# nearest one. Anything else gets the default, Helvetica.
+FONTS = {
+    'helv': 'helv', 'helvetica': 'helv', 'arial': 'helv', 'verdana': 'helv', 'hebo': 'hebo',
+    'tiro': 'tiro', 'times': 'tiro', 'georgia': 'tiro', 'tibo': 'tibo',
+    'cour': 'cour', 'courier': 'cour', 'cobo': 'cobo',
+}
+
+
+def font_for(ft):
+    return FONTS.get(str(ft or '').strip().lower(), 'helv')
+
+
+def colour_or_none(value, default):
+    """A colour for the stamp: None when transparent ('transparent' or '#rrggbb00'), the colour of '#rrggbb' or
+    '#rrggbbaa', and `default` for anything else (as before: short forms such as '#fff' keep the default)."""
+    v = str(value or '').strip().lower()
+    if v == 'transparent' or (len(v) == 9 and v.startswith('#') and v[7:9] == '00'):
+        return None
+    if len(v) > 6:
+        try:
+            return hex_to_rgba(v)
+        except ValueError:
+            return default
+    return default
+
 
 def rotate_rect(rect, angle, center):
     # Calculate the coordinates of the four corners of the rectangle
@@ -151,7 +178,7 @@ def add_footer_polygon(doc, start_page, end_page, footer_text,old_prefix,old_pre
     # Open the PDF
 
     # Define the font
-        font_name = "helv"
+        font_name = font_name_cfg
         font = fitz.Font(font_name)  # Create a font object
 
         batch_start_time = time.time()  # Start time for the batch        
@@ -285,7 +312,8 @@ def add_footer_polygon(doc, start_page, end_page, footer_text,old_prefix,old_pre
                 fitz.Point(poly_rotated_rect[2],poly_rotated_rect[3]), 
                 fitz.Point(poly_rotated_rect[0], poly_rotated_rect[3])
             ]
-            annot = page.draw_rect(poly_rotated_rect, color=border_color, fill=background_color, overlay=True)  # 'Square'
+            if border_color is not None or background_color is not None:  # a transparent box draws nothing
+                annot = page.draw_rect(poly_rotated_rect, color=border_color, fill=background_color, overlay=True)  # 'Square'
 
             insert_txt = page.insert_textbox(rotated_rect, text, fontname=font_name, fontsize=font_size, align=fitz.TEXT_ALIGN_CENTER,rotate=rotation,color=text_color)
 
@@ -353,6 +381,7 @@ margin_h = 0
 text_color=(1.0, 0.49411764705882355, 0.38823529411764707,1.0)
 background_color = hex_to_rgba('#ffffff')   
 border_color = hex_to_rgba('#ffffff')
+font_name_cfg = 'helv'
 
 jsonData_str = sys.argv[1]
 data = json.loads(jsonData_str)
@@ -384,12 +413,11 @@ if "cRefpage" in data and "cTab" in data and data["cRefpage"] and len(data["cRef
     pg_position =jPagination["position"]
     margin_v = 0
     margin_h = 25
-    if "fc" in jPagination and jPagination["fc"]!='' and len(jPagination["fc"]) > 6:        
-        text_color= hex_to_rgba(jPagination["fc"])    
-    if "bc" in jPagination  and jPagination["bc"]!='' and len(jPagination["bc"]) > 6:
-         background_color = hex_to_rgba(jPagination["bc"])        
-    if "cb" in jPagination and jPagination["cb"]!='' and len(jPagination["cb"]) > 6:
-        border_color = hex_to_rgba(jPagination["cb"])        
+    # the number itself is never transparent; the box and its border may be (2026-12-07)
+    text_color = colour_or_none(jPagination.get("fc"), text_color) or text_color
+    background_color = colour_or_none(jPagination.get("bc"), background_color)
+    border_color = colour_or_none(jPagination.get("cb"), border_color)
+    font_name_cfg = font_for(jPagination.get("ft"))
     if data.get('bislater', False) and data['bislater'] and data['bislater'] == True:  
         bIslater =data['bislater']      
         startPg = data['suffix']

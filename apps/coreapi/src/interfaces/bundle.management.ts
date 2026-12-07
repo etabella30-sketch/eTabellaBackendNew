@@ -450,6 +450,22 @@ export class updateTabsItem {
 }
 
 /** POST bundles-creations/updatetabs: set the tab references of many documents of one case folder at once. */
+/** Admin > Case > Documents page-numbering overview of one section (GET bundles-creations/paginationoverview). */
+export class paginationOverviewReq {
+  @ApiProperty({ description: 'Case id', required: true })
+  @IsUUID()
+  nCaseid: string;
+
+  @ApiProperty({ description: 'Section (top folder) id', required: true })
+  @IsUUID()
+  nSectionid: string;
+
+  /** Set by the JWT middleware from the token. */
+  @IsOptional()
+  @IsUUID()
+  nMasterid?: string;
+}
+
 export class updateTabsReq {
   @ApiProperty({ description: 'Case id', required: true })
   @IsUUID()

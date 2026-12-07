@@ -61,6 +61,7 @@ export class PaginationdataModule implements NestModule {
             .forRoutes(
                 { path: 'paginationdata/pagination', method: RequestMethod.POST },
                 { path: 'paginationdata/paginationNonPaginated', method: RequestMethod.POST },
+                { path: 'paginationdata/paginationSection', method: RequestMethod.POST },
                 { path: 'paginationdata/stoppagination', method: RequestMethod.POST },
             );
     }
