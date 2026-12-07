@@ -8,7 +8,7 @@
 #        powershell -ExecutionPolicy Bypass -File .\apply-admin-update-details-2026-12-07.ps1
 #   3. Smoke (after the apply): calls both with a made-up user in a transaction that is rolled back; expects
 #      'Case Admin rights required.' from each; writes nothing:
-#        powershell -ExecutionPolicy Bypass -File .pply-admin-update-details-2026-12-07.ps1 -Smoke
+#        powershell -ExecutionPolicy Bypass -File .\apply-admin-update-details-2026-12-07.ps1 -Smoke
 #      (run order: 1, 2, 3)
 #   2. Apply (checks again, then creates both functions; each script is one transaction):
 #        powershell -ExecutionPolicy Bypass -File .\apply-admin-update-details-2026-12-07.ps1 -Apply
