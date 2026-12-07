@@ -2,7 +2,11 @@ import { ForbiddenException, HttpException, InternalServerErrorException, Logger
 import { DbService } from '@app/global/db/pg/db.service';
 import { isDomainError } from '@app/api-kernel';
 import {
+  assertFactEditAllowed,
   FACT_CREATE_TARGET_SQL,
+  FACT_EDIT_CHECK_FAILED,
+  FACT_EDIT_REFUSED,
+  type FactEditLinks,
   type FactCreateActor,
   type FactCreateResolved,
   type FactCreateTarget,
@@ -137,5 +141,24 @@ export async function assertCanCreateFact(db: RowDb, caller: FactCreateActor | n
         }
         logger.error(`fact create access lookup failed: ${(error as Error)?.message ?? error}`);
         throw new InternalServerErrorException({ msg: -1, value: 'Could not check access to this case' });
+    }
+}
+
+/**
+ * Task 31 fix round 4 (Medium open item): the edit rule of fact/factupdate and fact/quickfactupdate
+ * (@app/permissions fact-edit-links.ts): the links the edit would add must be of the fact's case (tasks: editable by the
+ * caller), and a session assignee edits only their own unshared fact with no link field. 403 on a refusal, 500 when the
+ * look-up failed. Run it after assertCanEditFact and before the SP; rethrow HttpException in the route.
+ */
+export async function assertCanEditFactLinks(db: RowDb, caller: FactCreateActor | null | undefined, nFSid: unknown, links: FactEditLinks | null): Promise<void> {
+    try {
+        await assertFactEditAllowed(new PgRowQuery(db), caller, nFSid, links);
+    } catch (error) {
+        if (error instanceof HttpException) throw error;
+        if (isDomainError(error) && error.code === 'forbidden') {
+            throw new ForbiddenException({ msg: -1, value: FACT_EDIT_REFUSED });
+        }
+        logger.error(`fact edit access lookup failed: ${(error as Error)?.message ?? error}`);
+        throw new InternalServerErrorException({ msg: -1, value: FACT_EDIT_CHECK_FAILED });
     }
 }

@@ -1,6 +1,6 @@
 import { Logger } from '@nestjs/common';
 import { DomainError } from '@app/api-kernel';
-import { FACT_CASE_SQL, OUTSIDE_CALLER_TEAMS_SQL } from '@app/permissions';
+import { FACT_CASE_SQL, FACT_EDIT_TARGET_SQL, OUTSIDE_CALLER_TEAMS_SQL } from '@app/permissions';
 import { FACT_DELETE_OWNER_SQL, FACT_SHARE_LOCK_SQL, FACT_SHARE_RECIPIENTS_SQL, FACT_NEW_SHARE_USERS_SQL, FACT_RESHARE_OWNER_SQL, FACT_SHARE_CHANGE_USERS_SQL } from '@app/permissions/share-notifications';
 import { FACTSHEET_NOT_EDITABLE, FACTSHEET_NOT_RESHAREABLE, FACTSHEET_NOT_VIEWABLE, FactsheetService, isFactCreator, mergeShareRecipients, NO_SHARE_TO_REMOVE, withActor } from './factsheet.service';
 import { normalizeShareRecipients } from './share-recipients';
@@ -179,8 +179,8 @@ describe('rt-features factsheet FactsheetService', () => {
         [FACT_SHARE_CHANGE_USERS_SQL]: [CHANGE_ROW(FRIEND)],
       });
       await w.svc.save(CALLER, { ...SAVE_BODY, jUsers: JSON.stringify([{ nUserid: FRIEND, bCanEdit: true }]) });
-      expect(w.queries.map(q => q.sql)).toEqual([FACT_CASE_SQL, OUTSIDE_CALLER_TEAMS_SQL, FACT_SHARE_LOCK_SQL, FACT_SHARE_RECIPIENTS_SQL, FACT_SHARE_CHANGE_USERS_SQL]);
-      expect(w.queries[4].params).toEqual([FACT, [FRIEND], ME]);
+      expect(w.queries.map(q => q.sql)).toEqual([FACT_CASE_SQL, OUTSIDE_CALLER_TEAMS_SQL, FACT_EDIT_TARGET_SQL, FACT_SHARE_LOCK_SQL, FACT_SHARE_RECIPIENTS_SQL, FACT_SHARE_CHANGE_USERS_SQL]);
+      expect(w.queries[5].params).toEqual([FACT, [FRIEND], ME]);
       expect(w.published).toEqual([{ kind: 'notification', toUserIds: [FRIEND], template: 'FS-LEVEL', data: {
         nUserid: FRIEND, cToken: null, nCaseid: CASE, nFSid: FACT, cType: 'FS-LEVEL', cTitle: 'Mark access changed',
         cMsg: 'Me Myself changed your access to a Fact (p12:4) to Can edit', jTarget: ANNOTATION, nRefuserid: ME,
@@ -193,8 +193,8 @@ describe('rt-features factsheet FactsheetService', () => {
         [FACT_SHARE_CHANGE_USERS_SQL]: [CHANGE_ROW(OWNER)],
       });
       await w.svc.save(CALLER, { ...SAVE_BODY });
-      expect(w.queries.map(q => q.sql)).toEqual([FACT_CASE_SQL, OUTSIDE_CALLER_TEAMS_SQL, FACT_SHARE_LOCK_SQL, FACT_SHARE_RECIPIENTS_SQL, FACT_NEW_SHARE_USERS_SQL, FACT_SHARE_CHANGE_USERS_SQL]);
-      expect(w.queries[4].params).toEqual([FACT, [FRIEND], ME]);
+      expect(w.queries.map(q => q.sql)).toEqual([FACT_CASE_SQL, OUTSIDE_CALLER_TEAMS_SQL, FACT_EDIT_TARGET_SQL, FACT_SHARE_LOCK_SQL, FACT_SHARE_RECIPIENTS_SQL, FACT_NEW_SHARE_USERS_SQL, FACT_SHARE_CHANGE_USERS_SQL]);
+      expect(w.queries[5].params).toEqual([FACT, [FRIEND], ME]);
       expect(w.published).toEqual([
         { kind: 'notification', toUserIds: [FRIEND], template: 'FS', data: { ...SHARE_NOTICE, nRefuserid: ME } },
         { kind: 'notification', toUserIds: [OWNER], template: 'FS-REMOVED', data: {
@@ -357,16 +357,17 @@ describe('rt-features factsheet FactsheetService', () => {
       const { svc, calls, queries } = build();
       expectConformant('save', await svc.save(CALLER, { ...SAVE_BODY }), EXPECTED_HAPPY.save);
       expect(calls.map((c) => c.fn)).toEqual(['fact_permissions', 'factsheet_submit', 'fact_insert_team']);
-      expect(queries.map((q) => q.sql)).toEqual([FACT_CASE_SQL, OUTSIDE_CALLER_TEAMS_SQL, FACT_SHARE_LOCK_SQL, FACT_SHARE_RECIPIENTS_SQL, FACT_NEW_SHARE_USERS_SQL]);
+      expect(queries.map((q) => q.sql)).toEqual([FACT_CASE_SQL, OUTSIDE_CALLER_TEAMS_SQL, FACT_EDIT_TARGET_SQL, FACT_SHARE_LOCK_SQL, FACT_SHARE_RECIPIENTS_SQL, FACT_NEW_SHARE_USERS_SQL]);
     });
 
     it('save: no team lookup when the share list is not being replaced, or names only the caller', async () => {
       const kept = build();
       await kept.svc.save(CALLER, { ...SAVE_BODY, bIsUserUpdated: false });
-      expect(kept.queries).toEqual([]);
+      // No team lookup; only the fact read of the edit rule (Task 31 fix round 4).
+      expect(kept.queries.map(q => q.sql)).toEqual([FACT_EDIT_TARGET_SQL]);
       const self = build();
       await self.svc.save(CALLER, { ...SAVE_BODY, jUsers: JSON.stringify([{ nUserid: ME.toUpperCase(), bCanEdit: true }]) });
-      expect(self.queries.map(q => q.sql)).toEqual([FACT_SHARE_LOCK_SQL, FACT_SHARE_RECIPIENTS_SQL]);
+      expect(self.queries.map(q => q.sql)).toEqual([FACT_EDIT_TARGET_SQL, FACT_SHARE_LOCK_SQL, FACT_SHARE_RECIPIENTS_SQL]);
       expect(self.calls.map((c) => c.fn)).toEqual(['fact_permissions', 'factsheet_submit', 'fact_insert_team']);
     });
 
@@ -421,9 +422,9 @@ describe('rt-features factsheet FactsheetService', () => {
         { fn: 'fact_insert_team', params: { ...params, bMerge: true, jUsers: MERGED_USERS }, schema: 'realtime' },
       ]);
       // The team rule checks the list the SP gets (the owner is not a recipient); the creator is then told.
-      expect(queries.map((q) => q.sql)).toEqual([FACT_CASE_SQL, OUTSIDE_CALLER_TEAMS_SQL, FACT_SHARE_LOCK_SQL, FACT_SHARE_RECIPIENTS_SQL, FACT_NEW_SHARE_USERS_SQL, FACT_RESHARE_OWNER_SQL]);
+      expect(queries.map((q) => q.sql)).toEqual([FACT_CASE_SQL, OUTSIDE_CALLER_TEAMS_SQL, FACT_EDIT_TARGET_SQL, FACT_SHARE_LOCK_SQL, FACT_SHARE_RECIPIENTS_SQL, FACT_NEW_SHARE_USERS_SQL, FACT_RESHARE_OWNER_SQL]);
       expect(queries[1].params).toEqual([CASE, ME, [FRIEND]]);
-      expect(queries[5].params).toEqual([FACT, ME]);
+      expect(queries[6].params).toEqual([FACT, ME]);
       // FRIEND was granted edit (clamped to the resharer's own rights), so his notice says so (R4-004).
       expect(published).toEqual([
         { kind: 'notification', toUserIds: [FRIEND], template: 'FS', data: { ...SHARE_NOTICE, cMsg: 'A colleague shared a Fact with you · Can edit', nRefuserid: ME } },

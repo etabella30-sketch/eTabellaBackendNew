@@ -79,8 +79,8 @@ export class FactController {
   @MarkWrite({ kind: 'F', op: 'update', idFrom: 'body.nFSid' })
   @UsePipes(new ValidationPipe({ transform: true }))
   @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
-  async quickfactupdate(@Body() body: quickfactUpdate): Promise<any> {
-    return this.factservice.quickfactUpdate(body);
+  async quickfactupdate(@Body() body: quickfactUpdate, @Req() req?: RealtimeRequest): Promise<any> {
+    return this.factservice.quickfactUpdate(body, req?.user);
   }
 
   @Get('factcontact')

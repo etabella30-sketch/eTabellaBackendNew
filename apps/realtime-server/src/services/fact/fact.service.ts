@@ -10,13 +10,13 @@ import { captureLiveQfact, liveQfactContext } from './live-qfact-capture';
 import type { CaptureTiming } from './live-qfact-timing';
 import { UtilityService } from '../utility/utility.service';
 import { assertCanEditFact, assertCanViewFact, callerCanViewFact } from '../factsheet/fact-view-gate';
-import { assertCanCreateFact } from './fact-create-gate';
+import { assertCanCreateFact, assertCanEditFactLinks } from './fact-create-gate';
 
 /** Task 31 fix round 3 (I3): insertquickfact / insertfact (and their single-call save) keep the session-assignee exception. */
 const FACT_CREATE_ROUTE = { allowSessionAssignee: true } as const;
 import { assertCanAddQuickMark, assertCanDeleteQuickMark } from '../session/quick-mark-gate';
 import { isDomainError } from '@app/api-kernel';
-import { assertCaseModeWrite, assertQfactShareWrite, assertSameTeamRecipients, FACT_NOT_VIEWABLE, isObjectId, QUICK_MARK_DELETE_REFUSED, QUICK_MARK_OWNER_SESSION_ASSIGNED_SQL, QUICK_MARKS_EXISTING_SQL } from '@app/permissions';
+import { assertCaseModeWrite, assertQfactShareWrite, assertSameTeamRecipients, FACT_NOT_VIEWABLE, isObjectId, QUICK_MARK_DELETE_REFUSED, QUICK_MARK_OWNER_SESSION_ASSIGNED_SQL, QUICK_MARKS_EXISTING_SQL, quickUpdateLinks } from '@app/permissions';
 import { PgRowQuery } from '@app/platform-cloud';
 import { normalizeShareRecipients, shareListJson, shareRecipientIds } from '@app/rt-features/factsheet';
 import { factShareChanges, factShareWriteNotifications, priorFactShares, PriorShare } from '@app/permissions/share-notifications';
@@ -192,10 +192,14 @@ export class FactService {
     }
   }
 
-  async quickfactUpdate(body: quickfactUpdate): Promise<any> {
+  async quickfactUpdate(body: quickfactUpdate, user?: RealtimeUser): Promise<any> {
     // et_fact_quick_update rewrites FactDetail / FMContact / FMIssue by nFSid alone, so the edit
     // right is checked first: the bCanEdit rule factsheet/save uses (owner or edit share).
     await assertCanEditFact(this.db, body.nMasterid, body.nFSid);
+    // Task 31 fix round 4: it also rewrites FMContact from jContacts. The contacts it would add are of the fact's case,
+    // and a session assignee edits only their own unshared fact with no contact. The actor is the token user (the
+    // auth middleware replaced any client nMasterid with it), as the edit right above.
+    await assertCanEditFactLinks(this.db, user ?? { userId: body.nMasterid, isAdmin: false }, body.nFSid, quickUpdateLinks(body));
     try {
       const res = await this.db.executeRef(
         'fact_quick_update',

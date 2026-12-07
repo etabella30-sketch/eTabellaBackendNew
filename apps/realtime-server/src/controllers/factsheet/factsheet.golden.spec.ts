@@ -17,7 +17,7 @@ import * as request from 'supertest';
 import { DomainEvent, EVENT_DELIVERY, HttpErrorFilter, responseArgumentsHost } from '@app/api-kernel';
 import { DbService } from '@app/global/db/pg/db.service';
 import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
-import { FACT_CASE_SQL, OUTSIDE_CALLER_TEAMS_SQL } from '@app/permissions';
+import { FACT_CASE_SQL, FACT_EDIT_TARGET_SQL, OUTSIDE_CALLER_TEAMS_SQL } from '@app/permissions';
 import { FACT_NEW_SHARE_USERS_SQL } from '@app/permissions/share-notifications';
 import { CloudPlatformModule, LegacyEnvelope, notificationMessages } from '@app/platform-cloud';
 import { FACTSHEET_LEGACY_SHAPES, FactsheetController, FactsheetLiveController, FactsheetRealtimeHttpModule, FactsheetService } from '@app/rt-features/factsheet';
@@ -64,6 +64,10 @@ const db = {
     if (sql === FACT_CASE_SQL) return { success: true, data: [{ nCaseid: CASE }] };
     if (sql === FACT_NEW_SHARE_USERS_SQL) return { success: true, data: [{ ...SHARE_NOTICE }] };
     if (sql === OUTSIDE_CALLER_TEAMS_SQL) return { success: true, data: outsiders.map((nUserid) => ({ nUserid })) };
+    // Task 31 fix round 4: the save's edit rule reads the fact; ME is an active member of its case and adds no link.
+    if (sql === FACT_EDIT_TARGET_SQL) {
+      return { success: true, data: [{ nCaseid: CASE, bOwner: true, bMember: true, bShared: false, jDocs: [], jTasks: [], jContacts: [] }] };
+    }
     return { success: true, data: [] };
   }),
 };

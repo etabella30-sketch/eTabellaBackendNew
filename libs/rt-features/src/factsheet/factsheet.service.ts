@@ -34,19 +34,28 @@
  *  - a save that replaces the share list refuses, BEFORE anything is written, a `jUsers` list naming anyone outside
  *    the caller's teams: the refusal row `{ msg: -1, value, error }` (201, like every refusal of the route) so the
  *    editor keeps the selection and shows why; et_fact_insert_team itself checks nothing.
+ * Task 31 fix round 4 (Medium open item): et_factsheet_submit rewrites the fact's FMLinks / FMTasks / FMContact from
+ * jFl / jTasks / jContacts by nFSid alone. After bCanEdit and before anything is written, assertFactEditAllowed
+ * (@app/permissions fact-edit-links.ts) checks the ids the save would add against the fact's case (FACT_LINKS_SQL, as
+ * create), and holds a session assignee to their own unshared fact with no link field: the refusal row
+ * `{ msg: -1, value: FACT_EDIT_REFUSED }` (201, like every refusal of the route); a failed look-up is the save failure.
  * Not bound on the box (no database there): the box binds a relay adapter to the same operations port.
  */
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { Caller, EVENT_DELIVERY, EventDelivery, isDomainError, ROW_QUERY, RowQuery, SP_EXECUTOR, SpExecutor, SpOutcome } from '@app/api-kernel';
 import {
+  assertFactEditAllowed,
   assertSameTeamRecipients,
   callerCanViewFact,
   FACT_NOT_VIEWABLE,
+  FACT_EDIT_CHECK_FAILED,
+  FACT_EDIT_REFUSED,
   FACT_PERMISSIONS_SP,
   factCaseOf,
   FactPermissionRow,
   keepSameTeamUsers,
   outsideCallerTeams,
+  factsheetSaveLinks,
   TEAM_SCOPE_LOOKUP_FAILED,
 } from '@app/permissions';
 
@@ -77,6 +86,8 @@ export const SAVE_FAILED = 'Failed to save';
 /** The save refusal for a share list that names someone outside the caller's teams (D3); shown by the editor as is. */
 export const CROSS_TEAM_SHARE = 'Share recipients must be on your team';
 export const CROSS_TEAM_SHARE_REFUSAL: FactsheetFailure = Object.freeze({ msg: -1, value: CROSS_TEAM_SHARE, error: CROSS_TEAM_SHARE });
+/** Task 31 fix round 4: the save refusal for a link outside the fact's case, or an assignee's edit beyond their own unshared fact. */
+export const FACT_EDIT_REFUSAL: FactsheetFailure = Object.freeze({ msg: -1, value: FACT_EDIT_REFUSED, error: 'fact_edit_refused' });
 
 /** The SPs, by route, all in the realtime schema. */
 export const FACTSHEET_SP = Object.freeze({
@@ -253,6 +264,10 @@ export class FactsheetService implements FactsheetOperations {
       const refusal = await this.refuseCrossTeamRecipients(caller, { nFSid: body.nFSid, jUsers: shareParams.jUsers as string | undefined });
       if (refusal) return refusal;
     }
+    // Task 31 fix round 4, the last check before the write: the links it would add are of the fact's case, and a
+    // session assignee edits only their own unshared fact, with no link field.
+    const linkRefusal = await this.refuseFactEdit(caller, body);
+    if (linkRefusal) return linkRefusal;
     const outcome = await this.sp.call(FACTSHEET_SP.save, params, 'realtime');
     if (outcome.ok === false) return saveFailed(outcome.error);
     if (replacingShares) await this.replaceShares(caller, shareParams, !creator);
@@ -265,6 +280,22 @@ export class FactsheetService implements FactsheetOperations {
    */
   static shareRecipientsOf(body: Pick<FactsheetSaveFields, 'jUsers'>, callerId: string): string[] {
     return shareRecipientIds(normalizeShareRecipients(body.jUsers), callerId);
+  }
+
+  /** Task 31 fix round 4: the refusal row (forbidden) or the save failure (look-up fault) of the edit rule; null to proceed. */
+  private async refuseFactEdit(caller: Caller, body: FactsheetSaveFields): Promise<FactsheetFailure | null> {
+    try {
+      await assertFactEditAllowed(this.rows, caller, body.nFSid, factsheetSaveLinks(body));
+      return null;
+    } catch (error) {
+      if (!isDomainError(error)) throw error;
+      if (error.code === 'forbidden') {
+        this.logger.warn(`[factsheet] save of ${body.nFSid} refused: a link outside the fact's case or an assignee's edit beyond their own unshared fact`);
+        return { ...FACT_EDIT_REFUSAL };
+      }
+      this.logger.error(`[factsheet] save of ${body.nFSid}: ${FACT_EDIT_CHECK_FAILED}`);
+      return saveFailed(FACT_EDIT_CHECK_FAILED);
+    }
   }
 
   /** The refusal row when the share list names someone outside the caller's teams; the failure row on a lookup fault; null to proceed. */

@@ -141,6 +141,12 @@ describe('FactService.quickfactUpdate edit gate (bCanEdit, as factsheet/save)', 
         if (name === 'fact_quick_update') return { success: true, data: [UPDATED] };
         return { success: true, data: [[]] };
       }),
+      // Task 31 fix round 4: the edit rule then reads the fact; this world's caller is an active member of its case and
+      // sends no contact. The rule itself is covered in fact.quickupdate.links.spec.ts.
+      rowQuery: jest.fn(async () => ({
+        success: true,
+        data: [{ nCaseid: CASE, bOwner: true, bMember: true, bShared: false, jDocs: [], jTasks: [], jContacts: [] }],
+      })),
     };
     return { svc: new FactService(db as any, {} as any), db };
   }

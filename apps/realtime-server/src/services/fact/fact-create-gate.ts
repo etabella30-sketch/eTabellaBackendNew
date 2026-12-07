@@ -1,6 +1,6 @@
 import { ForbiddenException, InternalServerErrorException } from '@nestjs/common';
 import { isDomainError } from '@app/api-kernel';
-import { FACT_CREATE_TARGET_SQL as SHARED_FACT_CREATE_TARGET_SQL, resolveFactCreateTarget } from '@app/permissions';
+import { assertFactEditAllowed, FACT_CREATE_TARGET_SQL as SHARED_FACT_CREATE_TARGET_SQL, FACT_EDIT_CHECK_FAILED, FACT_EDIT_REFUSED, type FactEditLinks, resolveFactCreateTarget } from '@app/permissions';
 import { PgRowQuery } from '@app/platform-cloud';
 import type { RowQueryDb } from '../../events/realtime-socket-access';
 import type { RealtimeUser } from '../../middleware/realtime-auth.middleware';
@@ -54,5 +54,26 @@ export async function assertCanCreateFact(
     if (!isDomainError(error)) throw error;
     if (error.code === 'forbidden') throw refused();
     throw new InternalServerErrorException('Could not check access to this case');
+  }
+}
+
+/**
+ * Task 31 fix round 4 (Medium open item): the edit rule of the fact edit routes (@app/permissions fact-edit-links.ts) over
+ * this app's DbService: the links an edit would add must be of the fact's case, and a session assignee edits only their
+ * own unshared fact with no link field. 403 on a refusal, 500 when the look-up failed; run after bCanEdit, before the SP.
+ */
+export async function assertCanEditFactLinks(
+  db: RowQueryDb,
+  user: RealtimeUser | undefined,
+  nFSid: unknown,
+  links: FactEditLinks | null,
+): Promise<void> {
+  if (!user?.userId || !isUuid(user.userId)) throw new ForbiddenException(FACT_EDIT_REFUSED);
+  try {
+    await assertFactEditAllowed(new PgRowQuery(db), { userId: user.userId, isPlatformAdmin: user.isAdmin === true }, nFSid, links);
+  } catch (error) {
+    if (!isDomainError(error)) throw error;
+    if (error.code === 'forbidden') throw new ForbiddenException(FACT_EDIT_REFUSED);
+    throw new InternalServerErrorException(FACT_EDIT_CHECK_FAILED);
   }
 }

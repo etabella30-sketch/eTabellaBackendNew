@@ -64,9 +64,9 @@ export class FactController {
     @Post('factupdate')
     @UsePipes(new ValidationPipe({ transform: true }))
     @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
-    async factupdate(@Body() body: factUpdate): Promise<any> {
+    async factupdate(@Body() body: factUpdate, @Req() req?: Request): Promise<any> {
         try {
-            const res = await this.factservice.factUpdate(body);
+            const res = await this.factservice.factUpdate(body, callerOf(req));
             return res;
         } catch (error) {
             if (error instanceof HttpException) throw error; // edit gate: 403 / 404 / 500
@@ -78,9 +78,9 @@ export class FactController {
     @Post('quickfactupdate')
     @UsePipes(new ValidationPipe({ transform: true }))
     @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
-    async quickfactupdate(@Body() body: quickfactUpdate): Promise<any> {
+    async quickfactupdate(@Body() body: quickfactUpdate, @Req() req?: Request): Promise<any> {
         try {
-            const res = await this.factservice.quickfactUpdate(body);
+            const res = await this.factservice.quickfactUpdate(body, callerOf(req));
             return res;
         } catch (error) {
             if (error instanceof HttpException) throw error; // edit gate: 403 / 404 / 500

@@ -5,7 +5,7 @@
  * as the old service made it (name, params, schema). Test code only: never imported by a source file.
  */
 import type { Caller, DomainEvent, EventDelivery, RowQuery, SpExecutor, SpOutcome } from '@app/api-kernel';
-import { FACT_CASE_SQL, OUTSIDE_CALLER_TEAMS_SQL } from '@app/permissions';
+import { FACT_CASE_SQL, FACT_EDIT_TARGET_SQL, OUTSIDE_CALLER_TEAMS_SQL } from '@app/permissions';
 import { FACT_DELETE_OWNER_SQL, FACT_SHARE_LOCK_SQL, FACT_SHARE_RECIPIENTS_SQL, FACT_NEW_SHARE_USERS_SQL, FACT_RESHARE_OWNER_SQL, FACT_SHARE_CHANGE_USERS_SQL } from '@app/permissions/share-notifications';
 
 export const ME = '11111111-1111-4111-8111-111111111111';
@@ -125,6 +125,8 @@ export function scriptedRows(overrides: Record<string, readonly unknown[] | Erro
     // The happy script's caller owns FACT, so a delete names nobody to tell; a test overrides this with DELETE_OWNER_ROW.
     [FACT_DELETE_OWNER_SQL]: [],
     [OUTSIDE_CALLER_TEAMS_SQL]: outsiders.map((nUserid) => ({ nUserid })),
+    // Task 31 fix round 4: the save's edit rule reads the fact first; the happy caller is an active member of its case.
+    [FACT_EDIT_TARGET_SQL]: [{ nCaseid: CASE, bOwner: true, bMember: true, bShared: false, jDocs: [], jTasks: [], jContacts: [] }],
     ...overrides,
   };
   const queries: RecordedRowQuery[] = [];

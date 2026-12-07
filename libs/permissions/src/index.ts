@@ -18,6 +18,7 @@ export * from './fact-visibility';
 export * from './fact-audience';
 export * from './mark-audience';
 export * from './fact-create';
+export * from './fact-edit-links';
 export * from './quick-mark';
 export * from './doclink';
 export * from './team-scope';

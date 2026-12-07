@@ -4,9 +4,9 @@ import { addhighlight, factConvertMDL, factDetail, factDetailSingle, factNoteUpd
 import { UtilityService } from '../utility/utility.service';
 import { notificationReq } from '../../interfaces/notification.interface';
 import { FactFgaService } from '../fact-fga/fact-fga.service';
-import { assertCanCreateFact, assertCanEditFact, factReadAccess, viewableFactIds } from './fact-access';
+import { assertCanCreateFact, assertCanEditFact, assertCanEditFactLinks, factReadAccess, viewableFactIds } from './fact-access';
 import { isDomainError, type Caller } from '@app/api-kernel';
-import { assertSameTeamRecipients, factCaseOf } from '@app/permissions';
+import { assertSameTeamRecipients, factCaseOf, factUpdateLinks, quickUpdateLinks } from '@app/permissions';
 import { PgRowQuery } from '@app/platform-cloud';
 import { normalizeShareRecipients, shareListJson, shareRecipientIds } from '@app/rt-features/factsheet';
 import { factShareChanges, factShareWriteNotifications, priorFactShares, PriorShare } from '@app/permissions/share-notifications';
@@ -359,9 +359,12 @@ export class FactService {
     }
 
 
-    async factUpdate(body: factUpdate): Promise<resInsertData> {
+    async factUpdate(body: factUpdate, caller?: Caller | null): Promise<resInsertData> {
         // et_fact_update rewrites any fact by nFSid alone: bCanEdit first.
         const permission = await assertCanEditFact(this.db, body.nMasterid, body.nFSid);
+        // Task 31 fix round 4: it also rewrites FMContact (jC) and FMTasks (jT) and adds FMLinks (jL entries without an
+        // nFMLid): what it would add is of the fact's case; a session assignee edits only their own unshared fact.
+        await assertCanEditFactLinks(this.db, actorOf(caller, body), body.nFSid, factUpdateLinks(body));
         if (!permission.bCanReshare) {
             // It also replaces FMShared with jU. Only a caller with bCanReshare may change who the
             // fact is shared with (the rule factsheet/submit applies), so keep the current list.
@@ -400,9 +403,12 @@ export class FactService {
         return (res.data?.[0] ?? []).map((row: any) => row?.nUserid).filter(Boolean);
     }
 
-    async quickfactUpdate(body: quickfactUpdate): Promise<resInsertData> {
+    async quickfactUpdate(body: quickfactUpdate, caller?: Caller | null): Promise<resInsertData> {
         // et_fact_quick_update overwrites jTexts, contacts and issues by nFSid alone.
         await assertCanEditFact(this.db, body.nMasterid, body.nFSid);
+        // Task 31 fix round 4: the contacts it would add (jContacts) are of the fact's case; a session assignee edits only
+        // their own unshared fact with no contact.
+        await assertCanEditFactLinks(this.db, actorOf(caller, body), body.nFSid, quickUpdateLinks(body));
         try {
             const res = await this.db.executeRef('fact_quick_update', body, 'realtime');
             if (res.success) {
