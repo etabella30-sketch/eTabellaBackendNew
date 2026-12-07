@@ -4,7 +4,9 @@ import {
   FACT_CREATE_CHECK_FAILED,
   FACT_CREATE_REFUSED,
   FACT_CREATE_TARGET_SQL,
+  FACT_LINKS_SQL,
   type FactCreateTargetRow,
+  type FactLinksRow,
   resolveFactCreateTarget,
 } from './fact-create';
 
@@ -201,5 +203,110 @@ describe('Task 31 fix round 3 (I3): the assignee exception is opt-in; every othe
       await expect(resolveFactCreateTarget(fakeDb([{ ...ok, bMember: false }]), admin, { nCaseid: CASE, nSesid: SES }, opts)).resolves.toEqual({ nCaseid: CASE });
       expect((await caught(() => resolveFactCreateTarget(fakeDb([{ ...ok, bMember: false }]), member, { nCaseid: CASE, nSesid: SES }, opts))).code).toBe('forbidden');
     }
+  });
+});
+
+describe('Task 31 fix round 3 (I4 + out of scope 1): the link fields of a new fact', () => {
+  const assignee = { userId: ME, isPlatformAdmin: false };
+  const assignedRow: FactCreateTargetRow = { ...ok, bMember: false, bAssignedSession: true };
+  const FACT = { allowSessionAssignee: true };
+  const DOC2 = '55555555-5555-4555-8555-555555555555';
+  const TASK = '66666666-6666-4666-8666-666666666666';
+  const TASK2 = '77777777-7777-4777-8777-777777777777';
+  const CONTACT = '88888888-8888-4888-8888-888888888888';
+  const fl = (...ids: Array<string | null>) => JSON.stringify(ids.map((id) => [id, { type: 'F', start: 1, end: 2, pages: [] }, [], []]));
+
+  /** The target row first, then the link counts (FACT_LINKS_SQL), or a failure. */
+  function linkDb(target: FactCreateTargetRow, links: FactLinksRow | Error = { nDocs: 0, nTasks: 0, nContacts: 0 }) {
+    const rows = jest.fn(async (text: string) => {
+      if (text === FACT_CREATE_TARGET_SQL) return [target];
+      if (text === FACT_LINKS_SQL) {
+        if (links instanceof Error) throw links;
+        return [links];
+      }
+      throw new Error(`unexpected query ${text.slice(0, 40)}`);
+    });
+    return { rows } as RowQuery & { rows: jest.Mock };
+  }
+  const linkCalls = (db: { rows: jest.Mock }) => db.rows.mock.calls.filter((c) => c[0] === FACT_LINKS_SQL);
+
+  it('the links text checks documents (section or bundle path), editable tasks of the case and contacts of the case', () => {
+    const t = FACT_LINKS_SQL.replace(/\s+/g, ' ');
+    expect(t).toContain('COALESCE(b."nSectionid", bm."nSectionid")');
+    expect(t).toContain('b."nBundledetailid" = ANY($3::uuid[]) AND s."nCaseid" = $1::uuid');
+    expect(t).toContain('t."nTaskid" = ANY($4::uuid[]) AND t."nCaseid" = $1::uuid');
+    expect(t).toContain('tr."nUserid" = $2::uuid AND tr."cStatus" = \'A\'');
+    expect(t).toContain('t."nUserid" = $2::uuid OR EXISTS (SELECT 1 FROM "TaskShared" ts WHERE ts."nTaskid" = t."nTaskid" AND ts."nUserid" = $2::uuid)');
+    expect(t).toContain('c."nContactid" = ANY($5::uuid[]) AND c."nCaseid" = $1::uuid');
+  });
+
+  describe('assignee path: no link field at all (own FACT, nothing else)', () => {
+    it.each([
+      ['jFl', { jFl: fl(DOC) }],
+      ['jFl as an array', { jFl: [[DOC, {}, [], []]] }],
+      ['jTasks', { jTasks: JSON.stringify([TASK]) }],
+      ['jContacts', { jContacts: JSON.stringify([CONTACT]) }],
+      ['nBDid', { nBDid: DOC }],
+      ['an unreadable jTasks', { jTasks: 'not json' }],
+    ])('refused before any write when %s is sent', async (_n, extra) => {
+      const db = linkDb(assignedRow);
+      expect((await caught(() => resolveFactCreateTarget(db, assignee, { nCaseid: CASE, nSesid: SES, ...extra } as any, FACT))).code).toBe('forbidden');
+      expect(linkCalls(db)).toHaveLength(0);
+    });
+
+    it('served with empty link fields, and asks no link query', async () => {
+      const db = linkDb(assignedRow);
+      await expect(resolveFactCreateTarget(db, assignee, { nCaseid: CASE, nSesid: SES, jFl: '[]', jTasks: '[]', jContacts: '[]', nBDid: '' } as any, FACT)).resolves.toEqual({ nCaseid: CASE });
+      expect(linkCalls(db)).toHaveLength(0);
+    });
+  });
+
+  describe('every caller, members included: links must be of the case (tasks: editable by the caller)', () => {
+    it('no link field: one query only (members unchanged)', async () => {
+      const db = linkDb(ok);
+      await expect(resolveFactCreateTarget(db, member, { nCaseid: CASE, nSesid: SES, jFl: '[]', jTasks: '[]', jContacts: '' } as any)).resolves.toEqual({ nCaseid: CASE });
+      expect(db.rows).toHaveBeenCalledTimes(1);
+    });
+
+    it('all links in the case: served; asked once with [case, caller, docs, tasks, contacts, admin] (distinct, lower case)', async () => {
+      const db = linkDb(ok, { nDocs: 2, nTasks: 2, nContacts: 1 });
+      const body = { nCaseid: CASE, nSesid: SES, jFl: fl(DOC, DOC2, DOC.toUpperCase(), null), jTasks: JSON.stringify([TASK, TASK2]), jContacts: [CONTACT] };
+      await expect(resolveFactCreateTarget(db, member, body as any)).resolves.toEqual({ nCaseid: CASE });
+      expect(linkCalls(db)).toEqual([[FACT_LINKS_SQL, [CASE, ME, [DOC, DOC2], [TASK, TASK2], [CONTACT], false]]]);
+    });
+
+    it.each([
+      ['a document of another case', { jFl: fl(DOC, DOC2) }, { nDocs: 1, nTasks: 0, nContacts: 0 }],
+      ['a task of another case, or one the caller may not edit', { jTasks: JSON.stringify([TASK, TASK2]) }, { nDocs: 0, nTasks: 1, nContacts: 0 }],
+      ['a contact of another case', { jContacts: JSON.stringify([CONTACT]) }, { nDocs: 0, nTasks: 0, nContacts: 0 }],
+    ])('refused: %s', async (_n, extra, links) => {
+      const db = linkDb(ok, links);
+      expect((await caught(() => resolveFactCreateTarget(db, member, { nCaseid: CASE, nSesid: SES, ...extra } as any))).code).toBe('forbidden');
+      expect(linkCalls(db)).toHaveLength(1);
+    });
+
+    it.each([
+      ['a jFl entry whose document id is not a uuid', { jFl: JSON.stringify([['folder:1', {}, [], []]]) }],
+      ['a jFl that is not a list of lists', { jFl: '{"a":1}' }],
+      ['an unreadable jTasks', { jTasks: 'not json' }],
+      ['a jContacts with a non-uuid', { jContacts: JSON.stringify([7]) }],
+    ])('refused without the link query: %s', async (_n, extra) => {
+      const db = linkDb(ok);
+      expect((await caught(() => resolveFactCreateTarget(db, member, { nCaseid: CASE, nSesid: SES, ...extra } as any))).code).toBe('forbidden');
+      expect(linkCalls(db)).toHaveLength(0);
+    });
+
+    it('a platform admin is asked with the admin flag (tasks: any task of the case); links must still be of the case', async () => {
+      const db = linkDb({ ...ok, bMember: false }, { nDocs: 0, nTasks: 1, nContacts: 0 });
+      await expect(resolveFactCreateTarget(db, admin, { nCaseid: CASE, jTasks: JSON.stringify([TASK]) } as any)).resolves.toEqual({ nCaseid: CASE });
+      expect(linkCalls(db)[0][1][5]).toBe(true);
+      const db2 = linkDb({ ...ok, bMember: false }, { nDocs: 0, nTasks: 0, nContacts: 0 });
+      expect((await caught(() => resolveFactCreateTarget(db2, admin, { nCaseid: CASE, jTasks: JSON.stringify([TASK]) } as any))).code).toBe('forbidden');
+    });
+
+    it('a failed link lookup is unavailable, never a pass', async () => {
+      const db = linkDb(ok, new Error('db down'));
+      expect((await caught(() => resolveFactCreateTarget(db, member, { nCaseid: CASE, jTasks: JSON.stringify([TASK]) } as any))).code).toBe('unavailable');
+    });
   });
 });
