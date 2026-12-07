@@ -322,6 +322,35 @@ def add_footer_polygon(doc, start_page, end_page, footer_text,old_prefix,old_pre
         return batch_end_time - batch_start_time  # Return the time taken for this batch
 
     
+def unshare_page_contents(doc):
+    """Give each page its own /Contents before it is stamped (2026-12-07).
+
+    Some PDFs (PDFsam: production tab A8, 404 blank even pages) point many pages at ONE indirect /Contents object, an
+    array of streams. PyMuPDF adds the stamp's stream to that array, so every one of those pages showed every page's
+    number. Each such page gets a direct array (or, for a shared stream, a one-element array) of the same streams:
+    what the page shows is unchanged, but what is added to it now stays on that page. Returns how many pages changed.
+    """
+    users = {}
+    for pno in range(doc.page_count):
+        kind, value = doc.xref_get_key(doc.page_xref(pno), 'Contents')
+        if kind == 'xref':
+            users.setdefault(int(value.split()[0]), []).append(pno)
+    changed = 0
+    for xref, pages in users.items():
+        if len(pages) < 2:
+            continue
+        if doc.xref_is_stream(xref):
+            own = f'[{xref} 0 R]'
+        else:
+            own = doc.xref_object(xref, compressed=True).strip()
+            if not own.startswith('['):
+                continue  # not an array nor a stream: leave the page as it is
+        for pno in pages:
+            doc.xref_set_key(doc.page_xref(pno), 'Contents', own)
+            changed += 1
+    return changed
+
+
 def insert_footer_parallel(pdf_path, footer_text,old_prefix,old_prefix_start, font_size=10, batch_size=10):
     try:
         
@@ -331,6 +360,9 @@ def insert_footer_parallel(pdf_path, footer_text,old_prefix,old_prefix_start, fo
         total_start_time = time.time()  
         doc = fitz.open(pdf_path)
         total_pages = len(doc)
+        unshared = unshare_page_contents(doc)  # before the pages are stamped in parallel
+        if unshared:
+            logging.info(f"Gave {unshared} pages their own content (they shared it with other pages).")
 
 
         max_workers = os.cpu_count()/2
