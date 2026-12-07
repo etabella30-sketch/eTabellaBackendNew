@@ -20,6 +20,8 @@
 --     for both payload forms;
 --   * only rows with "bAssigned" IS TRUE of people not listed are deleted (taken off); a preference-only row of someone
 --     else is not an assignment and stays;
+--   * a row with a NULL nUserid is never deleted (fix round 4, I-1): the old keep test was NULL for it, so the old
+--     DELETE kept it; acl has 21 such rows ('T', one per session). Nothing here deletes a row the old body kept.
 --   * a listed person's kept row is marked "bAssigned" = true (as 2026-12-07a), and also gets the type sent
 --     ("cUsertype") and "dDelDt" = NULL: what the old delete + insert gave every listed person.
 --   * new people: inserted as before ("bAssigned" true).
@@ -32,8 +34,10 @@
 -- ------
 --   * One transaction; database guard (etabella.expected_database, default etabella_tech_uuid).
 --   * Needs 2026-12-07a (the column); stops otherwise.
---   * Drift guard (md5 of the whitespace-collapsed body): public.et_realtime_assignment(json, refcursor) 2026-12-07a body 9c102ade5b10e436be929d10715107cb | 2026-12-07c body 419736c221db52a41c77d4ab0a880d92.
---     Anything else stops with "Drift" and changes nothing. A second run changes nothing.
+--   * Drift guard (md5 of the whitespace-collapsed body): public.et_realtime_assignment(json, refcursor) 2026-12-07a body
+--     9c102ade5b10e436be929d10715107cb | 2026-12-07c round-3 body 419736c221db52a41c77d4ab0a880d92 (applied on the acl test stack only)
+--     | 2026-12-07c body 9f719767d9ba5386db92f3cd674e0be6 (this file). Anything else stops with "Drift" and changes nothing.
+--     A second run changes nothing.
 --   * Test: 2026-12-07c_realtime_assignment_keep_rows.test.sql (a new scratch database only). Rollback: 2026-12-07c_realtime_assignment_keep_rows.down.sql.
 --   * Production: NOT applied. It is on the approvals list for a separate yes.
 -- Run (after reading it, with the owner's approval of this exact operation):
@@ -53,8 +57,8 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'RSessionDetail' AND column_name = 'bAssigned') THEN
     RAISE EXCEPTION '"RSessionDetail"."bAssigned" is missing: run 2026-12-07a first; nothing was changed';
   END IF;
-  IF v IS NULL OR v NOT IN ('9c102ade5b10e436be929d10715107cb', '419736c221db52a41c77d4ab0a880d92') THEN
-    RAISE EXCEPTION 'Drift: public.et_realtime_assignment(json, refcursor) (md5 %) is neither the 2026-12-07a body nor the 2026-12-07c body; nothing was changed', v;
+  IF v IS NULL OR v NOT IN ('9c102ade5b10e436be929d10715107cb', '419736c221db52a41c77d4ab0a880d92', '9f719767d9ba5386db92f3cd674e0be6') THEN
+    RAISE EXCEPTION 'Drift: public.et_realtime_assignment(json, refcursor) (md5 %) is not the 2026-12-07a body or a 2026-12-07c body (round 3 or round 4); nothing was changed', v;
   END IF;
 END $$;
 
@@ -86,7 +90,9 @@ update "RSessionMaster" set "nRTSid" = nRTSid,"cNotifytype"=cNotifytype  where "
 -- deleted on each save: the people still listed lost their row (nSDid) and preferences, other people their preference
 -- rows. Now only the assignment rows ("bAssigned") of people taken off are removed, as the function intends; a person
 -- still listed keeps their row; a preference-only row of someone else is not an assignment and stays.
-delete from "RSessionDetail" sd where sd."nSesid" = nSesid and sd."bAssigned" is true
+-- Fix round 4 (I-1): a row with a NULL nUserid is never deleted here; the old keep test was NULL for it, so the old
+-- DELETE kept it, and the owner decision covers only people taken off.
+delete from "RSessionDetail" sd where sd."nSesid" = nSesid and sd."bAssigned" is true and sd."nUserid" is not null
   and not exists (select 1 from jsonb_to_recordset(jUserid) as k("u" uuid) where k."u" = sd."nUserid");
 
 insert into "RSessionDetail"("nSesid","nUserid","cUsertype","bAssigned")

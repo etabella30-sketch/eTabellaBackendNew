@@ -1,8 +1,9 @@
 -- 2026-12-07c_realtime_assignment_keep_rows.down.sql
 --
 -- Rollback of 2026-12-07c_realtime_assignment_keep_rows.up.sql: restores the 2026-12-07a body of public.et_realtime_assignment(json, refcursor) (the delete-all keep test).
--- CREATE OR REPLACE only; no rows. Same database guard and drift guard (accepts the 2026-12-07a body 9c102ade5b10e436be929d10715107cb and the
--- 2026-12-07c body 419736c221db52a41c77d4ab0a880d92). Rows the 2026-12-07c body kept are not touched by this rollback.
+-- CREATE OR REPLACE only; no rows. Same database guard and drift guard (accepts the 2026-12-07a body 9c102ade5b10e436be929d10715107cb,
+-- the 2026-12-07c round-3 body 419736c221db52a41c77d4ab0a880d92 and the 2026-12-07c body 9f719767d9ba5386db92f3cd674e0be6).
+-- Rows the 2026-12-07c body kept are not touched by this rollback.
 
 BEGIN;
 DO $$ BEGIN
@@ -18,8 +19,8 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'RSessionDetail' AND column_name = 'bAssigned') THEN
     RAISE EXCEPTION '"RSessionDetail"."bAssigned" is missing: run 2026-12-07a first; nothing was changed';
   END IF;
-  IF v IS NULL OR v NOT IN ('9c102ade5b10e436be929d10715107cb', '419736c221db52a41c77d4ab0a880d92') THEN
-    RAISE EXCEPTION 'Drift: public.et_realtime_assignment(json, refcursor) (md5 %) is neither the 2026-12-07a body nor the 2026-12-07c body; nothing was changed', v;
+  IF v IS NULL OR v NOT IN ('9c102ade5b10e436be929d10715107cb', '419736c221db52a41c77d4ab0a880d92', '9f719767d9ba5386db92f3cd674e0be6') THEN
+    RAISE EXCEPTION 'Drift: public.et_realtime_assignment(json, refcursor) (md5 %) is not the 2026-12-07a body or a 2026-12-07c body (round 3 or round 4); nothing was changed', v;
   END IF;
 END $$;
 

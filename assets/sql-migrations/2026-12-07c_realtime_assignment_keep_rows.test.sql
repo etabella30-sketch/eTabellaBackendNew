@@ -10,6 +10,9 @@
 --   K4 a new person is inserted, marked; K5 a listed person's preference-only row is kept and becomes the assignment
 --   (marked, type set, nSDid and preferences kept); K6 the type sent is applied and a deletion date cleared;
 --   K7 the same with jUserid sent as a JSON text and with upper-case ids;
+--   K8 (fix round 4, I-1) a row with a NULL nUserid survives both saves, as under the old body (the old keep test
+--   was NULL for it, so its DELETE never removed it);
+--   U0 the installed body is the 2026-12-07c one (checked after the behaviour, so a wrong body fails on behaviour first);
 --   S1 second run, S2 down (2026-12-07a body back), S3 up again.
 -- Nothing outside the scratch database is touched.
 -- Run:
@@ -96,18 +99,19 @@ SELECT pg_temp.check('H0 fixture: the installed body is the 2026-12-07a one', pg
 \echo 'skip_up set: checking the 2026-12-07a body (expected to FAIL at K1)'
 \else
 \ir 2026-12-07c_realtime_assignment_keep_rows.up.sql
-SELECT pg_temp.check('U0 after up: the 2026-12-07c body', pg_temp.h('public.et_realtime_assignment(json, refcursor)') = '419736c221db52a41c77d4ab0a880d92', pg_temp.h('public.et_realtime_assignment(json, refcursor)'));
 \endif
 
 -- People: A listed with preferences (assigned); B listed, a preference-only row; C taken off (assigned, not listed);
--- D someone else's preference-only row (not listed); E new; F listed, soft-deleted and typed 'O' (type changes to 'T').
+-- D someone else's preference-only row (not listed); E new; F listed, soft-deleted and typed 'O' (type changes to 'T');
+-- G a row with a NULL nUserid (acl has 21 such 'T' rows, one per session).
 INSERT INTO public."RSessionMaster" ("nSesid", "nCaseid") VALUES ('70000000-0000-4000-8000-000000000001', '60000000-0000-4000-8000-000000000001');
 INSERT INTO public."RSessionDetail" ("nSDid", "nSesid", "nUserid", "cUsertype", "bAssigned", "cDefHIssues", "nLID", "dDelDt") VALUES
   ('5d000000-0000-4000-8000-00000000000a', '70000000-0000-4000-8000-000000000001', 'a0000000-0000-4000-8000-00000000000a', 'T', true, '[{"nIid":"i1"}]', '90000000-0000-4000-8000-000000000001', null),
   ('5d000000-0000-4000-8000-00000000000b', '70000000-0000-4000-8000-000000000001', 'a0000000-0000-4000-8000-00000000000b', null, false, '[{"nIid":"i2"}]', '90000000-0000-4000-8000-000000000002', null),
   ('5d000000-0000-4000-8000-00000000000c', '70000000-0000-4000-8000-000000000001', 'a0000000-0000-4000-8000-00000000000c', 'T', true, null, null, null),
   ('5d000000-0000-4000-8000-00000000000d', '70000000-0000-4000-8000-000000000001', 'a0000000-0000-4000-8000-00000000000d', null, false, '[{"nIid":"i4"}]', '90000000-0000-4000-8000-000000000004', null),
-  ('5d000000-0000-4000-8000-00000000000f', '70000000-0000-4000-8000-000000000001', 'a0000000-0000-4000-8000-00000000000f', 'O', true, null, null, now());
+  ('5d000000-0000-4000-8000-00000000000f', '70000000-0000-4000-8000-000000000001', 'a0000000-0000-4000-8000-00000000000f', 'O', true, null, null, now()),
+  ('5d000000-0000-4000-8000-000000000010', '70000000-0000-4000-8000-000000000001', null, 'T', true, null, null, null);
 
 SELECT pg_temp.assign('{"nCaseid":"60000000-0000-4000-8000-000000000001","nSesid":"70000000-0000-4000-8000-000000000001","nRTSid":"","cNotifytype":"N","jUserid":[{"u":"a0000000-0000-4000-8000-00000000000a","t":"T"},{"u":"a0000000-0000-4000-8000-00000000000b","t":"T"},{"u":"a0000000-0000-4000-8000-00000000000e","t":"T"},{"u":"a0000000-0000-4000-8000-00000000000f","t":"T"}]}');
 
@@ -140,17 +144,24 @@ SELECT pg_temp.check('K7 JSON-text payload with upper-case ids: listed rows kept
   AND pg_temp.row_of('a0000000-0000-4000-8000-00000000000d') LIKE '5d000000-0000-4000-8000-00000000000d|f|t|%',
   (SELECT string_agg("nUserid"::text || '=' || pg_temp.row_of("nUserid"), ' ; ') FROM public."RSessionDetail"));
 
+SELECT pg_temp.check('K8 a row with a NULL nUserid survives both saves, unchanged',
+  (SELECT coalesce(string_agg(concat_ws('|', "nSDid", "cUsertype", "bAssigned", "dDelDt" IS NULL), ';'), 'none')
+     FROM public."RSessionDetail" WHERE "nSesid" = '70000000-0000-4000-8000-000000000001' AND "nUserid" IS NULL)
+    = '5d000000-0000-4000-8000-000000000010|T|t|t',
+  (SELECT coalesce(string_agg("nSDid"::text, ';'), 'none') FROM public."RSessionDetail" WHERE "nUserid" IS NULL));
+
 \if :{?skip_up}
 \echo 'skip_up: stop here'
 \q
 \endif
+SELECT pg_temp.check('U0 after up: the 2026-12-07c body', pg_temp.h('public.et_realtime_assignment(json, refcursor)') = '9f719767d9ba5386db92f3cd674e0be6', pg_temp.h('public.et_realtime_assignment(json, refcursor)'));
 
 \ir 2026-12-07c_realtime_assignment_keep_rows.up.sql
-SELECT pg_temp.check('S1 second run: body unchanged', pg_temp.h('public.et_realtime_assignment(json, refcursor)') = '419736c221db52a41c77d4ab0a880d92', pg_temp.h('public.et_realtime_assignment(json, refcursor)'));
+SELECT pg_temp.check('S1 second run: body unchanged', pg_temp.h('public.et_realtime_assignment(json, refcursor)') = '9f719767d9ba5386db92f3cd674e0be6', pg_temp.h('public.et_realtime_assignment(json, refcursor)'));
 \ir 2026-12-07c_realtime_assignment_keep_rows.down.sql
 SELECT pg_temp.check('S2 down: the 2026-12-07a body is back, rows untouched',
   pg_temp.h('public.et_realtime_assignment(json, refcursor)') = '9c102ade5b10e436be929d10715107cb' AND pg_temp.row_of('a0000000-0000-4000-8000-00000000000d') LIKE '5d000000-0000-4000-8000-00000000000d|f|t|%', pg_temp.h('public.et_realtime_assignment(json, refcursor)'));
 \ir 2026-12-07c_realtime_assignment_keep_rows.up.sql
-SELECT pg_temp.check('S3 up again', pg_temp.h('public.et_realtime_assignment(json, refcursor)') = '419736c221db52a41c77d4ab0a880d92', pg_temp.h('public.et_realtime_assignment(json, refcursor)'));
+SELECT pg_temp.check('S3 up again', pg_temp.h('public.et_realtime_assignment(json, refcursor)') = '9f719767d9ba5386db92f3cd674e0be6', pg_temp.h('public.et_realtime_assignment(json, refcursor)'));
 
-\echo 'ALL TASK 31 FIX ROUND 3 (ITEM 7) ASSIGNMENT KEEP-ROWS TESTS PASSED'
+\echo 'ALL TASK 31 FIX ROUND 3 (ITEM 7) ASSIGNMENT KEEP-ROWS TESTS PASSED (incl. fix round 4 K8)'
