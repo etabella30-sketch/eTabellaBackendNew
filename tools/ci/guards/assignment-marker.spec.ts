@@ -56,7 +56,7 @@ const SQL_SKIP = /(\.down\.sql|\.test\.sql|_rollback\.sql|_smoke_test\.sql|_back
 
 /** Functions that touch "RSessionDetail" but grant no access by it (reason kept with the name). */
 export const SQL_ALLOW: Record<string, string> = {
-  'public.et_realtime_assignment': 'the assignment writer itself (its NOT EXISTS read de-duplicates the insert); item 7 waits for the owner',
+  'public.et_realtime_assignment': 'the assignment writer itself: its reads de-duplicate the insert and pick the rows of people taken off (2026-12-07c keeps listed people and preference-only rows)',
   'public.et_realtime_sync_sessions': 'writer: the venue sync inserts the team rows, marked true',
   'public.et_realtime_defaultvalueupdate': 'issue-path writer: issue/setdefault preference row (stays false by design)',
   'public.et_realtime_update_default_h_issue': 'issue-path writer: updateHighlightIssueIds preference row (stays false by design)',
