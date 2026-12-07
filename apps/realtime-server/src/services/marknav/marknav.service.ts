@@ -122,10 +122,19 @@ export class MarknavService {
     }
   }
 
-  async getDoclinks(query: DocListReq): Promise<any> {
+  /**
+   * Task 31 fix round 3 (M4): et_marknav_doclinks lists the caller's DocLinks OR DocLinks shared with them (DMShared). An
+   * assigned-only caller gets the DocLinks they made (row nUserid) only; members get the SP answer unchanged.
+   */
+  async getDoclinks(query: DocListReq, own?: OwnRowsOption): Promise<any> {
     // query['ref'] = 3;
     let res = await this.db.executeRef('marknav_doclinks', query, this.realTimeSchema);
     if (res.success) {
+      if (own?.ownOnly && Array.isArray(res.data)) {
+        const me = lcId(own.callerId);
+        return res.data.map((cursor: any, i: number) =>
+          i === 0 && Array.isArray(cursor) ? cursor.filter((row: any) => !!me && lcId(row?.nUserid) === me) : cursor);
+      }
       return res.data;
     } else {
       return [{ msg: -1, value: 'Failed ', error: res.error }]

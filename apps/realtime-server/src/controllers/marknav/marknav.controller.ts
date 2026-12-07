@@ -51,8 +51,9 @@ export class MarknavController {
     @Get('doclinks')
     @UsePipes(new ValidationPipe({ transform: true }))
     @CaseAccessSessionRoute('session', 'live session: a person with no active team row is served only on a session they are assigned to (Task 31, B1 + SESSION_ACCESS_SQL)')
-    async getDocLinks(@Query() query: DocListReq): Promise<any> {
-        return this.markNavService.getDoclinks(query);
+    async getDocLinks(@Query() query: DocListReq, @Req() req: RealtimeRequest): Promise<any> {
+        // Task 31 fix round 3 (M4): own DocLinks only for an assigned-only caller, as the lists above.
+        return this.markNavService.getDoclinks(query, ownRows(req));
     }
 
 
