@@ -1,7 +1,7 @@
-import { Body, Controller, Post, UseInterceptors } from '@nestjs/common';
+import { Body, Controller, Post, Req, UseInterceptors } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { BundleCreationService } from '../../services/bundle/bundle-creation.service';
-import { BundleBuildReq, BundleBuildRes, DeleteBundlesReq, DeleteBundlesRes, FileRenameReq, FileRenameRes, PasteBundlesReq, PasteBundlesRes, PermissionReq, PermissionRes, SectionBuildReq, SectionBuildRes, UndoBundlesReq, updateBundleDetailReq, updateBundleDetailRes, updateBundleReq, updateBundleRes, updateTabReq, UserSectionBuildReq } from '../../interfaces/bundle.management';
+import { BundleBuildReq, BundleBuildRes, DeleteBundlesReq, DeleteBundlesRes, FileRenameReq, FileRenameRes, PasteBundlesReq, PasteBundlesRes, PermissionReq, PermissionRes, SectionBuildReq, SectionBuildRes, UndoBundlesReq, updateBundleDetailReq, updateBundleDetailRes, updateBundleReq, updateBundleRes, updateTabReq, updateTabsReq, updateDetailsReq, moveCopyFilesReq, UserSectionBuildReq } from '../../interfaces/bundle.management';
 import { deleteRecentReq, deleteRecentRes, insertRecentReq, insertRecentRes, shareSectionbundleReq } from '../../interfaces/bundle.interface';
 import { LogInterceptor } from '@app/global/interceptor/log.interceptor';
 import { ApiId } from '@app/global/decorator/apiid';
@@ -101,6 +101,46 @@ export class BundleCreationController {
     async updateBundleTag(@Body() body: updateBundleReq): Promise<updateBundleRes> {
         const res = this.bundleService.updateBundleTag(body);
         this.RCService.updateCache(body, ['bundledetail']);
+        return res;
+    }
+
+
+    /** Admin > Case > Documents: many tab references at once (super admin or case admin; checked in the service). */
+    @Post('updatetabs')
+    async updateFileTabs(@Body() body: updateTabsReq, @Req() req: Record<string, unknown>): Promise<updateBundleRes> {
+        const res = await this.bundleService.updateFileTabs(body, !!req?.['isAdmin']);
+        if (res?.msg === 1) this.RCService.updateCache(body, ['bundledetail']);
+        return res;
+    }
+
+
+    /** Admin > Case > Documents "Edit columns": Bundle, Tab, Name, Exhibit no., Date of many rows (super admin or case admin). */
+    @Post('updatedetails')
+    async updateFileDetails(@Body() body: updateDetailsReq, @Req() req: Record<string, unknown>): Promise<updateBundleRes> {
+        const res = await this.bundleService.updateFileDetails(body, !!req?.['isAdmin']);
+        if (res?.msg === 1) this.RCService.updateCache(body, ['bundledetail']);
+        return res;
+    }
+
+
+    /** Admin > Case > Documents "Move to" (super admin or case admin; checked in the service and the procedure). */
+    @Post('movefiles')
+    @UseInterceptors(LogInterceptor)
+    @ApiId(32)
+    async moveFiles(@Body() body: moveCopyFilesReq, @Req() req: Record<string, unknown>): Promise<updateBundleRes> {
+        const res = await this.bundleService.moveFiles(body, !!req?.['isAdmin']);
+        if (res?.msg === 1) this.RCService.updateCache(body, ['bundledetail']);
+        return res;
+    }
+
+
+    /** Admin > Case > Documents "Copy to" (super admin or case admin; checked in the service and the procedure). */
+    @Post('copyfiles')
+    @UseInterceptors(LogInterceptor)
+    @ApiId(31)
+    async copyFiles(@Body() body: moveCopyFilesReq, @Req() req: Record<string, unknown>): Promise<updateBundleRes> {
+        const res = await this.bundleService.copyFiles(body, !!req?.['isAdmin']);
+        if (res?.msg === 1) this.RCService.updateCache(body, ['bundledetail']);
         return res;
     }
 
