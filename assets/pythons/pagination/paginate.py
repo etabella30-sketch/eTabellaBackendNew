@@ -330,7 +330,8 @@ def insert_footer_parallel(pdf_path, footer_text,old_prefix,old_prefix_start, fo
             logging.info(f"PDF Save without clear gurbage.")
             doc.save(output_path, deflate=True)
             doc.close()
-        
+        return True
+
     except FileNotFoundError:
         error = json.dumps({"code":-1,"err":f"The file '{pdf_path}' does not exist."})
         logging.error(f"The file '{pdf_path}' does not exist.")
@@ -339,6 +340,8 @@ def insert_footer_parallel(pdf_path, footer_text,old_prefix,old_prefix_start, fo
         logging.error(f"{e}")
         error = json.dumps({"code":-2,"err":f"{e}"})
         sys.stderr.write(f"{error}")
+    # P-3: the caller (Node) reads the exit code; a caught error must not look like success.
+    return False
         
 footer_text = ""  # Your footer text
 old_prefix = ""
@@ -394,10 +397,15 @@ if "cRefpage" in data and "cTab" in data and data["cRefpage"] and len(data["cRef
     else:
         startPg = int(data["cRefpage"].split('-')[0])    
     logging.info(f'Pagination start {data["cPath"]}')
-    insert_footer_parallel(download_path, footer_text,old_prefix,old_prefix_start, font_size)    
+    stamped = insert_footer_parallel(download_path, footer_text,old_prefix,old_prefix_start, font_size)
     logging.info(f'Pagination end {data["cPath"]}')
     output_file_key = data["cPath"]
-else:    
+    # P-3: exit 1 unless a non-empty stamped PDF was written, so Node records the file as failed.
+    if not stamped or not os.path.isfile(output_path) or os.path.getsize(output_path) == 0:
+        logging.error(f'Pagination failed {data["cPath"]}')
+        sys.exit(1)
+else:
     logging.warning(f"Pagination not done parameters not proper")
     error = json.dumps({"code":-1,"err":'Pagination not done parameters not proper'})
     sys.stdout.write(error)
+    sys.exit(2)
