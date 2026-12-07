@@ -228,6 +228,7 @@
     "POST /bundles-creations/undobundles",
     "POST /bundles-creations/updatebundledetail",
     "POST /bundles-creations/updatetab",
+    "POST /bundles-creations/updatetabs",
     "POST /bundles-creations/updatetag",
     "POST /bundles-creations/usersectionbuilder",
     "POST /bundles/bundle",

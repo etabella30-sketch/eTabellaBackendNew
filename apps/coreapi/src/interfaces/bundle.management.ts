@@ -2,7 +2,7 @@ import { IsItUUID } from "@app/global/decorator/is-uuid-nullable.decorator";
 import { ApiProperty } from "@nestjs/swagger";
 import { is } from "cheerio/lib/api/traversing";
 import { Transform, Type } from "class-transformer";
-import { IsArray, IsBoolean, IsNotEmpty, IsNumber, IsOptional, IsString, IsUUID, ValidateNested } from "class-validator";
+import { ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsNotEmpty, IsNumber, IsOptional, IsString, IsUUID, MaxLength, ValidateNested } from "class-validator";
 
 
 export class SectionBuildReq {
@@ -431,6 +431,50 @@ export class updateTabReq {
   @IsItUUID()
   nMasterid?: string;
 
+}
+
+
+/** Most documents one bulk tab save may change (admin "Edit tabs" page and the Excel upload). */
+export const UPDATE_TABS_MAX = 500;
+/** Size of "BundleDetail"."cTab" (varchar(50)). */
+export const UPDATE_TAB_MAX = 50;
+
+export class updateTabsItem {
+  @IsUUID()
+  nBundledetailid: string;
+
+  /** The new tab reference; '' clears it. */
+  @IsString()
+  @MaxLength(UPDATE_TAB_MAX)
+  cTab: string;
+}
+
+/** POST bundles-creations/updatetabs: set the tab references of many documents of one case folder at once. */
+export class updateTabsReq {
+  @ApiProperty({ description: 'Case id', required: true })
+  @IsUUID()
+  nCaseid: string;
+
+  @ApiProperty({ description: 'Section (top folder) id the documents belong to', required: true })
+  @IsUUID()
+  nSectionid: string;
+
+  @ApiProperty({ description: 'Documents and their new tab references', required: true, type: [updateTabsItem] })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(UPDATE_TABS_MAX)
+  @ValidateNested({ each: true })
+  @Type(() => updateTabsItem)
+  jTabs: updateTabsItem[];
+
+  @ApiProperty({ description: 'Where the change came from (e.g. the uploaded file name), kept in the batch log', required: false })
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  cSource?: string;
+
+  @IsItUUID()
+  nMasterid?: string;
 }
 
 

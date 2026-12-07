@@ -1,7 +1,7 @@
 import { DbService } from '@app/global/db/pg/db.service';
-import { Injectable, InternalServerErrorException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, InternalServerErrorException } from '@nestjs/common';
 import { BundleDetailReq, BundleDetailRes, BundleLinksReq, BundleLinksRes, BundleReq, BundleRes, BundleSearchReq, BundleSearchRes, BundleIndexReq, BundleUploadReq, BundlesPermissionReq, BundlesPermissionRes, BundletabReq, BundletabRes, BundletagReq, BundletagRes, FileLinkReq, SectionReq, SectionRes, TeamUsersReq, TeamUsersRes, bundleTypesReq, bundleTypesRes, checkIssuetagReq, deleteRecentReq, deleteRecentRes, displayReq, filedataReq, filedataRes, pagginationReq, pagginationRes, recentFileReq, recentFileRes, shareSectionbundleReq, getbundleSharedReq, shareUserbundleReq, displayFilesReq, getFileids, getFiletypes, insertRecentReq, insertRecentRes, } from '../../interfaces/bundle.interface';
-import { BundleBuildReq, BundleBuildRes, DeleteBundlesReq, DeleteBundlesRes, downloadChangeSerialReq, downloadSFileReq, downloadSFileRes, FileRenameReq, FileRenameRes, PasteBundlesReq, PasteBundlesRes, PermissionReq, PermissionRes, SectionBuildReq, SectionBuildRes, UndoBundlesReq, UndoBundlesRes, updateBundleDetailReq, updateBundleDetailRes, updateBundleReq, updateBundleRes, updateTabReq, UserSectionBuildReq, } from '../../interfaces/bundle.management';
+import { BundleBuildReq, BundleBuildRes, DeleteBundlesReq, DeleteBundlesRes, downloadChangeSerialReq, downloadSFileReq, downloadSFileRes, FileRenameReq, FileRenameRes, PasteBundlesReq, PasteBundlesRes, PermissionReq, PermissionRes, SectionBuildReq, SectionBuildRes, UndoBundlesReq, UndoBundlesRes, updateBundleDetailReq, updateBundleDetailRes, updateBundleReq, updateBundleRes, updateTabReq, updateTabsReq, UserSectionBuildReq, } from '../../interfaces/bundle.management';
 import { Queue } from 'bull';
 import { InjectQueue } from '@nestjs/bull';
 import { LogService } from '@app/global/utility/log/log.service';
@@ -11,6 +11,7 @@ import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
 import { SavedSearchDeleteReq, SavedSearchListReq, SavedSearchSaveReq, SavedSearchRes } from '../../interfaces/savedsearch.interface';
 import { assertCanCreateUserSection } from './section-create-gate';
 import { addedShareRecipients } from '@app/permissions/share-notifications';
+import { isCaseAdmin } from '@app/global/middleware/case.admin.middleware';
 
 @Injectable()
 export class BundleCreationService {
@@ -242,6 +243,31 @@ export class BundleCreationService {
         } else {
             return { msg: -1, value: 'Failed to update', error: res.error }
         }
+    }
+
+
+    /**
+     * Admin > Case > Documents: save the tab references of many documents at once (inline "Edit tabs" and the Excel
+     * upload). Only a super admin or an admin of this case may; the procedure checks it again, refuses the whole list
+     * if any document is not in this case folder, and logs the old values (Batchlog / BatchlogDetail).
+     */
+    async updateFileTabs(body: updateTabsReq, isSuperAdmin: boolean): Promise<updateBundleRes> {
+        if (!isSuperAdmin && !(body.nMasterid && await isCaseAdmin(this.db, body.nCaseid, body.nMasterid))) {
+            throw new ForbiddenException({ msg: -1, value: 'Case Admin rights required' });
+        }
+        const ids = body.jTabs.map(t => t.nBundledetailid.toLowerCase());
+        if (new Set(ids).size !== ids.length) {
+            throw new BadRequestException({ msg: -1, value: 'The same document is listed more than once.' });
+        }
+        const res = await this.db.executeRef('admin_update_bundle_tabs', {
+            nCaseid: body.nCaseid,
+            nSectionid: body.nSectionid,
+            nMasterid: body.nMasterid,
+            cSource: body.cSource ?? null,
+            jTabs: body.jTabs.map(t => ({ nBundledetailid: t.nBundledetailid, cTab: t.cTab })),
+        });
+        const row = res.success ? res.data?.[0]?.[0] : null;
+        return row ?? { msg: -1, value: 'Failed to update the tab references' };
     }
 
 
