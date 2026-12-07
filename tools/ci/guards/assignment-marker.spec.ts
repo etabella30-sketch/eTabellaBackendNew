@@ -50,6 +50,9 @@ export function readersWithoutMarker(rel: string, text: string): string[] {
  * Task 31 fix round 3 (review M1): the same rule for the SQL functions. For each function name, the NEWEST body in
  * assets/sql-migrations (file name order; .down / .test / rollback / smoke files skipped) that reads "RSessionDetail"
  * must test "bAssigned" IS TRUE for that read, unless the function is allow-listed below with its reason.
+ * Task 31 fix round 4 (M4): and "dDelDt" IS NULL, both in the read's own ON / WHERE (readScope), not merely nearby.
+ * Limit: only functions that have a body in assets/sql-migrations are seen. A function that exists only in the database
+ * (its source only in sp-audit/sp, never in a migration) is outside this check.
  */
 const MIGRATIONS = path.join(REPO, 'assets', 'sql-migrations');
 const SQL_SKIP = /(\.down\.sql|\.test\.sql|_rollback\.sql|_smoke_test\.sql|_backfill\.sql)$/;
@@ -90,7 +93,30 @@ export function sqlFunctions(text: string): Array<{ name: string; body: string }
   return out;
 }
 
-/** The reads of "RSessionDetail" in one function body that do not test the marker. */
+/**
+ * Task 31 fix round 4 (M4): the text that can filter a read, from its FROM / JOIN to the end of its own query level: its
+ * ON clause and the WHERE of the same SELECT (with any parenthesised conditions inside it). The level ends at a `;`, at
+ * the `)` that closes the subquery the read sits in, or at a clause that no longer filters its rows (a set operator,
+ * GROUP BY, HAVING, ORDER BY, LIMIT, RETURNING, WINDOW). Text in string literals is not parsed (none of the bodies needs it).
+ */
+const SCOPE_END = /^(?:UNION|EXCEPT|INTERSECT|GROUP\s+BY|HAVING|ORDER\s+BY|LIMIT|RETURNING|WINDOW)\b/i;
+export function readScope(src: string, start: number): string {
+  let depth = 0;
+  for (let i = start; i < src.length; i++) {
+    const c = src[i];
+    if (c === '(') depth++;
+    else if (c === ')') {
+      if (depth === 0) return src.slice(start, i);
+      depth--;
+    } else if (depth === 0) {
+      if (c === ';') return src.slice(start, i);
+      if (/[A-Za-z]/.test(c) && (i === 0 || !/\w/.test(src[i - 1])) && SCOPE_END.test(src.slice(i, i + 16))) return src.slice(start, i);
+    }
+  }
+  return src.slice(start);
+}
+
+/** The reads of "RSessionDetail" in one function body whose own ON / WHERE does not test the marker AND "dDelDt" IS NULL. */
 export function sqlReadersWithoutMarker(body: string): string[] {
   const src = sqlCode(body);
   const bad: string[] = [];
@@ -99,9 +125,11 @@ export function sqlReadersWithoutMarker(body: string): string[] {
   while ((m = re.exec(src))) {
     let alias = m[2] ?? '';
     if (/^(ON|WHERE|JOIN|SET|LEFT|INNER|GROUP|ORDER|LIMIT)$/i.test(alias)) alias = '';
-    const window = src.slice(m.index, m.index + 700);
-    const col = alias ? `${alias}\\."bAssigned"` : '(?:\\w+\\.)?"bAssigned"';
-    if (!new RegExp(`${col}\\s+IS\\s+TRUE`, 'i').test(window)) bad.push(`"RSessionDetail"${alias ? ' ' + alias : ''}`);
+    const scope = readScope(src, m.index);
+    const qual = alias ? `${alias}\\.` : '(?:\\w+\\.)?';
+    const marked = new RegExp(`${qual}"bAssigned"\\s+IS\\s+TRUE`, 'i').test(scope);
+    const live = new RegExp(`${qual}"dDelDt"\\s+IS\\s+NULL`, 'i').test(scope);
+    if (!marked || !live) bad.push(`"RSessionDetail"${alias ? ' ' + alias : ''}`);
   }
   return bad;
 }
@@ -145,10 +173,27 @@ describe('SQL functions that read RSessionDetail test the assignment marker (Tas
     expect(sqlReadersWithoutMarker('/* select * from "RSessionDetail" d */ select 1')).toEqual([]);
     expect(sqlReadersWithoutMarker('-- from "RSessionDetail" d\nselect 1')).toEqual([]);
     expect(sqlReadersWithoutMarker('select 1 from "RSessionDetail" where "nSesid" = x')).toEqual(['"RSessionDetail"']);
-    expect(sqlReadersWithoutMarker('select 1 from "RSessionDetail" where "nSesid" = x and "bAssigned" is true')).toEqual([]);
-    expect(sqlReadersWithoutMarker('select 1 from public."RSessionDetail" d where d."bAssigned" IS TRUE')).toEqual([]);
-    expect(sqlReadersWithoutMarker('select 1 from public."RSessionDetail" d where e."bAssigned" IS TRUE')).toEqual(['"RSessionDetail" d']);
+    expect(sqlReadersWithoutMarker('select 1 from "RSessionDetail" where "nSesid" = x and "bAssigned" is true and "dDelDt" is null')).toEqual([]);
+    expect(sqlReadersWithoutMarker('select 1 from public."RSessionDetail" d where d."dDelDt" IS NULL AND d."bAssigned" IS TRUE')).toEqual([]);
+    expect(sqlReadersWithoutMarker('select 1 from public."RSessionDetail" d where d."dDelDt" IS NULL AND e."bAssigned" IS TRUE')).toEqual(['"RSessionDetail" d']);
     for (const reason of Object.values(SQL_ALLOW)) expect(reason.trim().length).toBeGreaterThan(20);
+  });
+
+  it('Task 31 fix round 4 (M4): the marker AND "dDelDt" IS NULL, in the read\'s own ON / WHERE (same query level), not just nearby', () => {
+    // dDelDt is required as well as the marker.
+    expect(sqlReadersWithoutMarker('select 1 from "RSessionDetail" d where d."bAssigned" is true')).toEqual(['"RSessionDetail" d']);
+    // In the ON clause of the join, or the WHERE of the same SELECT after another join: served.
+    expect(sqlReadersWithoutMarker('select 1 from r join "RSessionDetail" d on d."nSesid" = r."nSesid" and d."dDelDt" is null and d."bAssigned" is true where r.x = 1')).toEqual([]);
+    expect(sqlReadersWithoutMarker('select 1 from "RSessionDetail" d join x on x.a = d.a where (d."dDelDt" is null and d."bAssigned" is true)')).toEqual([]);
+    // A marker in the NEXT statement, another subquery, or after GROUP BY does not cover this read.
+    expect(sqlReadersWithoutMarker('select 1 from "RSessionDetail" d where d."nSesid" = x; select 1 from y where d."dDelDt" is null and d."bAssigned" is true'))
+      .toEqual(['"RSessionDetail" d']);
+    expect(sqlReadersWithoutMarker('select (select 1 from "RSessionDetail" d where d."nSesid" = x), (select 1 from y where d."dDelDt" is null and d."bAssigned" is true)'))
+      .toEqual(['"RSessionDetail" d']);
+    expect(sqlReadersWithoutMarker('select 1 from "RSessionDetail" d where d.x = 1 group by d.x having bool_and(d."dDelDt" is null and d."bAssigned" is true)'))
+      .toEqual(['"RSessionDetail" d']);
+    expect(sqlReadersWithoutMarker('select 1 from "RSessionDetail" d where d.x = 1 union select 1 from z d where d."dDelDt" is null and d."bAssigned" is true'))
+      .toEqual(['"RSessionDetail" d']);
   });
 });
 
