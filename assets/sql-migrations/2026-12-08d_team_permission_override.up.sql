@@ -94,10 +94,23 @@
 --         members who stay in the case (on another team too) after.
 --     et_teams(json, refcursor)                   previous body: 2026-12-08c_team_default_role.up.sql
 --         Each row gains "nPermChanges" int: the number of the team's active changes.
+--     et_global_userrole_set(json, refcursor)     previous body: 2026-12-08b_override_survives_role_writes.up.sql
+--         A person's role change from the users list: after the person's rows are rewritten to the new role's,
+--         et_user_overrides_apply(case, ARRAY[person]) lays the team layer on top again (none when the new role is Case
+--         Admin or based on it).
+--     et_pm_reset_permission(json, refcursor)     previous body: 2026-12-08b_override_survives_role_writes.up.sql
+--         Per person ("Reset to role"): after the person's rows are rewritten to the role's, et_user_overrides_apply(case,
+--         ARRAY[person]) lays the team layer on top again; the person's own changes are cleared as before. The role
+--         branch is unchanged (it calls et_user_overrides_apply already).
+--     et_pm_update_modules(json, refcursor)       previous body: 2026-12-08b_override_survives_role_writes.up.sql
+--         Per user (the old per-user call): the value sent is compared with the value the person has without an own
+--         change, the team verdict when there is one, else the role's value; 'role' only when equal, else 'allow' /
+--         'deny'. So a Deny where the team allows (or an Allow where it denies) is kept as the person's own change. The
+--         role branch is unchanged.
 --
 -- Rows
 -- ----
--- This script deletes and changes NO row: it creates two empty tables and eleven function bodies (test T01: every row of
+-- This script deletes and changes NO row: it creates two empty tables and fourteen function bodies (test T01: every row of
 -- every table is the same before and after).
 -- When they are CALLED: et_pm_team_override_set writes the two new tables and, through et_perm_recompute, the
 -- "UserPermission" rows of the team's members for that one permission; et_user_overrides_apply, et_perm_recompute and
@@ -127,7 +140,10 @@
 --   et_admin_case_teamsetup(json, refcursor)              961562bed59bb493fa69b00169376c4c   dfa8415343e38db907ca4919cc0e7f08
 --   et_teambuilder(json, refcursor)                       447eadf4b303347c716f84a19fa73865   93fe1f5c826ef8d36fa2c01825750e7d
 --   et_teams(json, refcursor)                             ea48543aece9653edf73566f3d08b69c   84f75f88c2ad0a86444af9698773bfed
---   et_team_perm_verdict(uuid, uuid)                      (missing)                          8fafa47304927c0dc0d61277d2808e0a
+--   et_pm_update_modules(json, refcursor)                 4a8be982853c0078b29959da3be8cdc1   e77d529a5e40ee21fd4f201d22983ca1
+--   et_pm_reset_permission(json, refcursor)               07ee724dcf4bee710cbc6356f0a8e1bd   bea9107e9cefb26fc01d914f1b82efe4
+--   et_global_userrole_set(json, refcursor)               632efb211492c92e0137082d7db3f037   ac6713af943276adc1fffd17b5387034
+--   et_team_perm_verdict(uuid, uuid)                    (missing)                          8fafa47304927c0dc0d61277d2808e0a
 --   et_perm_recompute(uuid, uuid[], integer[])            (missing)                          19500f5abdd2e6512a5e0de8f959c38d
 --   et_pm_team_override_set(json, refcursor)              (missing)                          14d61509a2a1caade2f5d916d555907f
 --   et_pm_team_modules(json, refcursor)                   (missing)                          c7778fdd79657b846774e79c0c85273e
@@ -135,7 +151,7 @@
 -- hand edit, a function of that name made by someone else, a later migration's version) stops with "Drift". On a first
 -- run (none of the four new functions exists) neither table may exist: a table of that name is someone else's or a
 -- half-done run. The hashes were computed from this file's text and checked after loading it.
--- Read-only check before applying (state must be 'previous' for the first seven and 'missing' for the others; 'already'
+-- Read-only check before applying (state must be 'previous' for the first ten and 'missing' for the others; 'already'
 -- = this script ran before), and the two tables must not exist:
 --   SELECT f.sig, md5(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) AS live,
 --          CASE WHEN p.oid IS NULL THEN 'missing'
@@ -149,6 +165,9 @@
 --                  ('public.et_admin_case_teamsetup(json, refcursor)', '961562bed59bb493fa69b00169376c4c', 'dfa8415343e38db907ca4919cc0e7f08'),
 --                  ('public.et_teambuilder(json, refcursor)', '447eadf4b303347c716f84a19fa73865', '93fe1f5c826ef8d36fa2c01825750e7d'),
 --                  ('public.et_teams(json, refcursor)', 'ea48543aece9653edf73566f3d08b69c', '84f75f88c2ad0a86444af9698773bfed'),
+--                  ('public.et_pm_update_modules(json, refcursor)', '4a8be982853c0078b29959da3be8cdc1', 'e77d529a5e40ee21fd4f201d22983ca1'),
+--                  ('public.et_pm_reset_permission(json, refcursor)', '07ee724dcf4bee710cbc6356f0a8e1bd', 'bea9107e9cefb26fc01d914f1b82efe4'),
+--                  ('public.et_global_userrole_set(json, refcursor)', '632efb211492c92e0137082d7db3f037', 'ac6713af943276adc1fffd17b5387034'),
 --                  ('public.et_team_perm_verdict(uuid, uuid)', NULL, '8fafa47304927c0dc0d61277d2808e0a'),
 --                  ('public.et_perm_recompute(uuid, uuid[], integer[])', NULL, '19500f5abdd2e6512a5e0de8f959c38d'),
 --                  ('public.et_pm_team_override_set(json, refcursor)', NULL, '14d61509a2a1caade2f5d916d555907f'),
@@ -186,6 +205,9 @@ BEGIN
       ('public.et_admin_case_teamsetup(json, refcursor)',      '961562bed59bb493fa69b00169376c4c', 'dfa8415343e38db907ca4919cc0e7f08'),
       ('public.et_teambuilder(json, refcursor)',               '447eadf4b303347c716f84a19fa73865', '93fe1f5c826ef8d36fa2c01825750e7d'),
       ('public.et_teams(json, refcursor)',                     'ea48543aece9653edf73566f3d08b69c', '84f75f88c2ad0a86444af9698773bfed'),
+      ('public.et_pm_update_modules(json, refcursor)',         '4a8be982853c0078b29959da3be8cdc1', 'e77d529a5e40ee21fd4f201d22983ca1'),
+      ('public.et_pm_reset_permission(json, refcursor)',       '07ee724dcf4bee710cbc6356f0a8e1bd', 'bea9107e9cefb26fc01d914f1b82efe4'),
+      ('public.et_global_userrole_set(json, refcursor)',       '632efb211492c92e0137082d7db3f037', 'ac6713af943276adc1fffd17b5387034'),
       ('public.et_team_perm_verdict(uuid, uuid)',              NULL, '8fafa47304927c0dc0d61277d2808e0a'),
       ('public.et_perm_recompute(uuid, uuid[], integer[])',    NULL, '19500f5abdd2e6512a5e0de8f959c38d'),
       ('public.et_pm_team_override_set(json, refcursor)',      NULL, '14d61509a2a1caade2f5d916d555907f'),
@@ -1154,6 +1176,306 @@ OPEN ref2 FOR
 	where tm."nCaseid" = nCaseid
 	;
 RETURN NEXT ref2;*/
+	 
+END;
+$function$;
+
+-- Replaced (previous body: 2026-12-08b_override_survives_role_writes.up.sql): after the person's rows are rewritten to
+-- the new role's, et_user_overrides_apply(case, ARRAY[person]) lays the team layer on top again.
+CREATE OR REPLACE FUNCTION public.et_global_userrole_set(parameter json, ref refcursor)
+RETURNS refcursor LANGUAGE plpgsql AS $fn$
+DECLARE
+  v_actor uuid; v_user uuid; v_case uuid; v_role uuid; v_ok boolean := true;
+  o_msg int := -1; o_value text; o_user uuid; o_case uuid; o_role uuid; o_prev uuid;
+BEGIN
+  BEGIN
+    v_actor := NULLIF(parameter->>'nMasterid', '')::uuid;
+  EXCEPTION WHEN invalid_text_representation THEN v_actor := NULL;
+  END;
+  IF NOT EXISTS (SELECT 1 FROM public."UserMaster" a WHERE a."nUserid" = v_actor AND a."isAdmin") THEN
+    o_value := 'Not allowed';
+  ELSE
+    BEGIN
+      v_user := NULLIF(parameter->>'nUserid', '')::uuid;
+      v_case := NULLIF(parameter->>'nCaseid', '')::uuid;
+      v_role := NULLIF(parameter->>'nRoleid', '')::uuid;
+    EXCEPTION WHEN invalid_text_representation THEN v_ok := false;
+    END;
+    IF NOT v_ok OR v_user IS NULL OR v_case IS NULL OR v_role IS NULL THEN
+      o_value := 'Invalid request';
+    ELSE
+      o_user := v_user; o_case := v_case; o_role := v_role;
+      -- The keys of 2026-12-04d's case-level writers, in their order: no global role change or apply (global key held
+      -- exclusively there), and no case role change, seed or role toggle of this case, runs until this one ends.
+      PERFORM pg_advisory_xact_lock_shared(hashtextextended('et_global_roles', 0));
+      PERFORM pg_advisory_xact_lock(hashtextextended('et_case_rolebuilder:' || v_case::text, 0));
+      -- 2026-12-08b individual changes: this migration's per-case key, in the order of et_pm_user_override_set and
+      -- before the person's rows are held.
+      PERFORM pg_advisory_xact_lock(hashtextextended('et_user_perm:' || v_case::text, 0));
+      -- As et_user_team_management: a custom role is held FOR SHARE, so a concurrent remove cannot pass in between.
+      PERFORM 1 FROM public."RoleMaster" rm WHERE rm."nRoleid" = v_role AND rm."nSrno" IS NULL FOR SHARE;
+      -- The person's rows in the case: one change of this person in this case at a time.
+      PERFORM 1 FROM public."TeamRelation" lk WHERE lk."nCaseid" = v_case AND lk."nUserid" = v_user FOR UPDATE;
+      -- Every check below is its own statement, after the locks: it reads the rows as a concurrent change left them.
+      IF NOT EXISTS (SELECT 1 FROM public."TeamRelation" m
+                       JOIN public."UserMaster" mu ON mu."nUserid" = m."nUserid"
+                       JOIN public."CaseMaster" mc ON mc."nCaseid" = m."nCaseid"
+                      WHERE m."nCaseid" = v_case AND m."nUserid" = v_user AND m."cStatus" = 'A') THEN
+        o_value := 'User not in case';
+      ELSE
+        -- The role the list shows: the most recently changed active row's.
+        SELECT pr."nRoleid" INTO o_prev
+          FROM public."TeamRelation" pr
+         WHERE pr."nCaseid" = v_case AND pr."nUserid" = v_user AND pr."cStatus" = 'A'
+         ORDER BY pr."dModifyDt" DESC NULLS LAST, pr."nTRid"
+         LIMIT 1;
+        IF NOT public.et_role_valid_for_case(v_role, v_case) THEN
+          o_value := 'Invalid role';
+        ELSIF NOT EXISTS (SELECT 1 FROM public."TeamRelation" sr
+                           WHERE sr."nCaseid" = v_case AND sr."nUserid" = v_user AND sr."nRoleid" IS DISTINCT FROM v_role) THEN
+          o_value := 'Same role';
+        ELSE
+          -- The role part of et_user_team_management's role change: every row of the person in the case (inactive rows
+          -- too: one role per person per case) gets the role; then their UserPermission rows of the case are replaced
+          -- by the new role's denials in this case (per-user exceptions reset).
+          -- 2026-12-08b individual changes: a role change clears the person's individual changes in the case
+          -- (marked inactive, logged 'cleared-role-change'); the rows below are then the new role's only.
+          PERFORM public.et_user_overrides_clear(v_case, ARRAY[v_user], 'cleared-role-change', v_actor);
+          UPDATE public."TeamRelation" t SET "nRoleid" = v_role WHERE t."nCaseid" = v_case AND t."nUserid" = v_user;
+          DELETE FROM public."UserPermission" up WHERE up."nUserid" = v_user AND up."nCaseid" = v_case;
+          INSERT INTO public."UserPermission" ("nCaseid", "nPMid", "nUserid")
+            SELECT v_case, d."nPMid", v_user FROM public.et_role_denials(v_case, v_role) d;
+          -- 2026-12-08d team changes: the changes of the person's team(s) are laid on top of the new role's rows (none
+          -- when the new role is Case Admin or based on it, nor for a super admin: et_team_perm_verdict).
+          PERFORM public.et_user_overrides_apply(v_case, ARRAY[v_user]);
+          o_msg := 1;
+          o_value := 'Updated';
+        END IF;
+      END IF;
+    END IF;
+  END IF;
+
+  OPEN ref FOR SELECT o_msg AS msg, o_value AS value, o_user AS "nUserid", o_case AS "nCaseid", o_role AS "nRoleid",
+                      o_prev AS "nPreviousRoleid";
+  RETURN ref;
+END $fn$;
+
+-- Replaced (previous body: 2026-12-08b_override_survives_role_writes.up.sql): per person ("Reset to role"), after the
+-- person's rows are rewritten to the role's, et_user_overrides_apply(case, ARRAY[person]); the role branch as before.
+CREATE OR REPLACE FUNCTION public.et_pm_reset_permission(parameter json, ref1 refcursor)
+ RETURNS SETOF refcursor
+ LANGUAGE plpgsql
+AS $function$
+declare nMasterid uuid; nCaseid uuid; nRoleid uuid; nUserid uuid; nBaseRoleid uuid;
+BEGIN
+
+nMasterid := (parameter ->>'nMasterid')::uuid;
+nCaseid := (parameter ->>'nCaseid')::uuid;
+nRoleid := (parameter ->>'nRoleid')::uuid;
+nUserid := (parameter ->>'nUserid')::uuid;
+
+/*
+select * from public.et_pm_reset_permission ('{"nCaseid":"e34e9201-d2bd-47b6-bdef-bde17892ad76","nRoleid":"8632ee5c-e854-411c-b83d-c21656ad39ac","nUserid":null,"nMasterid":"ba561c55-81f5-4180-8934-2ce6dcaa096c"}','r1');fetch all in "r1";
+*/
+if(nRoleid IS NOT NULL) then
+
+	-- 2026-12-04 case roles: a role that is not valid in this case (a custom role of another case, a removed or an
+	-- unknown role) is refused and nothing is written; otherwise its rows would land in the wrong case.
+	if not public.et_role_valid_for_case(nRoleid, nCaseid) then
+		OPEN ref1 FOR
+		select -1 as msg,'Role not found' as value;
+		RETURN NEXT ref1;
+		RETURN;
+	end if;
+
+	-- 2026-12-04d: the global key, shared (the seed below takes it too); a global role change that holds it for more
+	-- than about 2 s makes this reset give up with an answer instead of an error.
+	if not public.et_global_roles_lock(false) then
+		OPEN ref1 FOR
+		select -1 as msg,'Roles are being updated, try again' as value;
+		RETURN NEXT ref1;
+		RETURN;
+	end if;
+
+	-- 2026-12-04 case roles (fix round 1): a never-seeded case is first seeded for all default (and, 2026-12-04d,
+	-- global) roles, so this reset cannot leave it "seeded" for one role only.
+	perform public.et_case_seed_default_roles(nCaseid);
+
+	-- 2026-12-08b individual changes: this migration's per-case key, after the keys the seed took (the global key
+	-- shared, then the case's: the order of et_pm_user_override_set) and before any row is written.
+	perform pg_advisory_xact_lock(hashtextextended('et_user_perm:' || nCaseid::text, 0));
+
+	-- The template the role resets to: a case role has no PermissionDefault rows and resets to its base default's
+	-- (2026-12-04 case roles); a default role or a global custom role (2026-12-04d) resets to its own template.
+	nBaseRoleid := coalesce((select cr."nBaseRoleid" from "CaseRole" cr where cr."nRoleid" = nRoleid), nRoleid);
+
+	delete from "RolePermission" r where "nCaseid" = nCaseid and "nRoleid" = nRoleid and "nPMid" not in (select "nPMid" from "PermissionDefault" pd where "bStatus" = false and pd."nRoleid" = nBaseRoleid) ;
+
+	delete from "UserPermission" where "nCaseid" = nCaseid and "nPMid" not in (select "nPMid" from "PermissionDefault" where "bStatus" = false and "nRoleid" = nBaseRoleid) and "nUserid" in (select "nUserid" from "TeamRelation" where "nRoleid" = nRoleid and "nCaseid" = nCaseid) ;
+
+			insert into "RolePermission"("nCaseid","nPMid","nRoleid","dModifydt")
+			select nCaseid,"nPMid",nRoleid,now() from "PermissionDefault" where "bStatus" = false and "nRoleid" = nBaseRoleid and
+			"nPMid" not in (select "nPMid" from "RolePermission" r where r."nCaseid" = nCaseid and r."nRoleid" = nRoleid) ;
+
+
+
+		insert into "UserPermission" ("nCaseid","nPMid","nUserid","dCreateDt")
+		select distinct nCaseid,pd."nPMid",tr."nUserid",now()
+		from "TeamRelation" tr
+		join "PermissionDefault" pd on pd."nRoleid" = nBaseRoleid
+		where  pd."bStatus" = false and  tr."nCaseid" = nCaseid and tr."nRoleid" = nRoleid
+		-- 2026-12-08b (D6): only a denial the holder does not hold yet, each once: no duplicate rows any more.
+		and not exists (select 1 from "UserPermission" up where up."nCaseid" = nCaseid and up."nUserid" = tr."nUserid" and up."nPMid" = pd."nPMid");
+
+	-- 2026-12-08b individual changes: the holders follow the template above; their active individual changes are
+	-- laid on top again.
+	perform public.et_user_overrides_apply(nCaseid, coalesce((select array_agg(distinct tr."nUserid") from "TeamRelation" tr
+		where tr."nCaseid" = nCaseid and tr."nRoleid" = nRoleid and tr."nUserid" is not null), '{}'::uuid[]));
+else
+
+	-- 2026-12-08b individual changes: "Reset to role" for one person. The keys of et_pm_user_override_set in its
+	-- order (the global key shared: gives up after about 2 s with an answer, as the role branch does; the case's key;
+	-- this migration's per-case key), then the person's active individual changes are marked inactive and logged
+	-- ('reset-all'); the reseed below then gives the role's values, each denial once.
+	if not public.et_global_roles_lock(false) then
+		OPEN ref1 FOR
+		select -1 as msg,'Roles are being updated, try again' as value;
+		RETURN NEXT ref1;
+		RETURN;
+	end if;
+	perform pg_advisory_xact_lock(hashtextextended('et_case_rolebuilder:' || nCaseid::text, 0));
+	perform pg_advisory_xact_lock(hashtextextended('et_user_perm:' || nCaseid::text, 0));
+	perform public.et_user_overrides_clear(nCaseid, ARRAY[nUserid], 'reset-all', nMasterid);
+
+	delete from "UserPermission" where "nCaseid" = nCaseid and "nUserid" = nUserid ;
+
+	-- 2026-12-04 case roles: the user's denials are their role's denials IN THIS CASE (et_role_denials).
+	insert into "UserPermission" ("nCaseid","nPMid","nUserid","dCreateDt")
+		select distinct nCaseid,d."nPMid",tr."nUserid",now()
+		from "TeamRelation" tr
+		cross join lateral public.et_role_denials(nCaseid, tr."nRoleid") d
+		where  tr."nUserid" = nUserid and  tr."nCaseid" = nCaseid ;
+
+	-- 2026-12-08d team changes: the changes of the person's team(s) are laid on top of the role's rows again (none for a
+	-- super admin or a Case Admin); the person's own changes were cleared above.
+	perform public.et_user_overrides_apply(nCaseid, ARRAY[nUserid]);
+end if;
+
+OPEN ref1 FOR
+
+select 1 as msg,'Updated' as value;
+
+RETURN NEXT ref1;
+
+END;
+$function$;
+
+-- Replaced (previous body: 2026-12-08b_override_survives_role_writes.up.sql): per user, 'role' only when the value sent
+-- is the team verdict (when there is one) or else the role's value; the role branch as before.
+CREATE OR REPLACE FUNCTION public.et_pm_update_modules(parameter json, ref1 refcursor)
+ RETURNS SETOF refcursor
+ LANGUAGE plpgsql
+AS $function$
+declare nMasterid uuid; nCaseid uuid; nRoleid uuid; nUserid uuid; bValue boolean; nPMid int;
+v_state text; v_cur refcursor := 'et_pm_update_modules_user'; v_row record;
+BEGIN
+
+nMasterid := (parameter ->>'nMasterid')::uuid;
+nCaseid := (parameter ->>'nCaseid')::uuid;
+nRoleid := (parameter ->>'nRoleid')::uuid;
+nUserid := (parameter ->>'nUserid')::uuid;
+bValue := (parameter ->>'bValue')::boolean;
+nPMid := (parameter ->>'nPMid')::int;
+
+/*
+ select * from et_pm_update_modules('{""nMasterid"":2,""nRoleid"":2,""cStatus"":""A"",""nCaseid"":22}','r1');FETCH All in ""r1""
+
+select * From ""PermissionModule""
+select * From ""RolePermission""
+select * From ""UserPermission""
+*/
+
+if(nRoleid IS NOT NULL) then
+
+	-- 2026-12-04 case roles: a role that is not valid in this case (a custom role of another case, a removed or an
+	-- unknown role) is refused and nothing is written; otherwise its rows would land in the wrong case.
+	if not public.et_role_valid_for_case(nRoleid, nCaseid) then
+		OPEN ref1 FOR
+		select -1 as msg,'Role not found' as value;
+		RETURN NEXT ref1;
+		RETURN;
+	end if;
+
+	-- 2026-12-04 case roles (fix round 1): a never-seeded case is first seeded for ALL five default roles
+	-- (et_case_seed_default_roles, migration A), so this edit cannot leave it "seeded" for the edited role only (the
+	-- other default roles would then have no denial at all).
+	perform public.et_case_seed_default_roles(nCaseid);
+
+	-- 2026-12-08b individual changes: this migration's per-case key, after the keys the seed took (the global key
+	-- shared, then the case's: the order of et_pm_user_override_set) and before any row is written.
+	perform pg_advisory_xact_lock(hashtextextended('et_user_perm:' || nCaseid::text, 0));
+
+	if(bValue) then
+		delete from "RolePermission" where "nCaseid" = nCaseid and "nRoleid" = nRoleid and "nPMid" = nPMid;		
+		delete from "UserPermission" where "nCaseid" = nCaseid and "nPMid" = nPMid and "nUserid" in (select "nUserid" from "TeamRelation" where "nRoleid" = nRoleid and "nCaseid" = nCaseid);		
+	else
+		if not exists(select * from "RolePermission" where "nCaseid" = nCaseid and "nRoleid" = nRoleid and "nPMid" = nPMid) then
+				insert into "RolePermission"("nCaseid","nPMid","nRoleid","dModifydt")
+				values(nCaseid,nPMid,nRoleid,now());
+		end if;
+		
+		
+		insert into "UserPermission" ("nCaseid","nPMid","nUserid","dCreateDt")
+		select nCaseid,nPMid,tr."nUserid",now() 
+		from "TeamRelation" tr where tr."nCaseid" = nCaseid and tr."nRoleid" = nRoleid and not exists (
+			select * from "UserPermission" up where up."nCaseid" = nCaseid and up."nPMid" = nPMid and up."nUserid" = tr."nUserid"
+		);
+		
+		
+	end if;
+
+	-- 2026-12-08b individual changes: the holders of the role followed the role above; the active individual
+	-- changes of those holders are laid on top again (an Allow stays allowed, a Deny stays denied).
+	perform public.et_user_overrides_apply(nCaseid, coalesce((select array_agg(distinct tr."nUserid") from "TeamRelation" tr
+		where tr."nCaseid" = nCaseid and tr."nRoleid" = nRoleid and tr."nUserid" is not null), '{}'::uuid[]));
+
+else
+
+	-- 2026-12-08b individual changes: the per-user branch writes no bare "UserPermission" row any more. It records an
+	-- individual change through et_pm_user_override_set: state 'role' when bValue is the value the person's role(s)
+	-- give, else 'allow' / 'deny'. No user (and no role), no case or no bValue: refused, nothing written. The
+	-- setter's own refusals (Invalid request, User not in case, Not allowed) are passed on as { msg -1, value }.
+	if nUserid IS NULL or nCaseid IS NULL or bValue IS NULL then
+		OPEN ref1 FOR
+		select -1 as msg,'Invalid request' as value;
+		RETURN NEXT ref1;
+		RETURN;
+	end if;
+	-- The setter's keys in the setter's order, so the role's value is read as the last role change left it.
+	perform pg_advisory_xact_lock_shared(hashtextextended('et_global_roles', 0));
+	perform pg_advisory_xact_lock(hashtextextended('et_case_rolebuilder:' || nCaseid::text, 0));
+	perform pg_advisory_xact_lock(hashtextextended('et_user_perm:' || nCaseid::text, 0));
+	-- 2026-12-08d team changes: 'role' when bValue is the value the person has without an own change: the team verdict
+	-- when one of their teams has an active change on the permission (et_team_perm_verdict; none for a super admin or a
+	-- Case Admin), else the role's value. So a 'deny' where the team allows is kept as the person's own Deny.
+	v_state := case when bValue = coalesce((select v."bAllow" from public.et_team_perm_verdict(nCaseid, nUserid) v where v."nPMid" = nPMid),
+	                                       (not exists (select 1 from public.et_user_role_denied(nCaseid, nUserid) d where d."nPMid" = nPMid))) then 'role'
+	                when bValue then 'allow' else 'deny' end;
+	perform public.et_pm_user_override_set(json_build_object('nMasterid', nMasterid, 'nCaseid', nCaseid, 'nUserid', nUserid,
+		'nPMid', nPMid, 'cState', v_state), v_cur);
+	fetch v_cur into v_row;
+	close v_cur;
+	OPEN ref1 FOR
+	select v_row.msg as msg, v_row.value as value;
+	RETURN NEXT ref1;
+	RETURN;
+end if;
+
+OPEN ref1 FOR 
+
+select 1 as msg,'Updated' as value;
+
+RETURN NEXT ref1;
 	 
 END;
 $function$;

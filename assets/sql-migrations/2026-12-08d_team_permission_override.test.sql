@@ -15,10 +15,10 @@
 --     per-person differences with no change record (decision D8): u14 also denied AM (9), u15 (Case Admin) also denied CT (2).
 --       GC   the up script before Migration C: refused;
 --       G0   the up script on a database the guard does not expect: refused;
---       G1a..G1g  the up script over a foreign body of each of the seven replaced functions: refused, the body kept;
+--       G1a..G1g, G1i..G1k  the up script over a foreign body of each of the ten replaced functions: refused, kept;
 --       G1h  the up script over a foreign et_perm_recompute: refused;
 --       G2   the up script while a table "TeamPermissionOverride" already exists: refused;
---       T01  the up script: two empty tables, eleven hashes, no other function and no existing row changed;
+--       T01  the up script: two empty tables, fourteen hashes, no other function and no existing row changed;
 --       T02  the up script a second time: nothing changed;   CY  up / down / up: equal before up and after down;
 --       T03  an Allow on a permission the role denies removes that denial of every member it applies to;
 --       T04  a Deny adds one row, never two;   T05  'role' restores the role's value and keeps the row, inactive;
@@ -34,7 +34,12 @@
 --       T15  a failure inside the "UserPermission" write (setter and team removal): every table as before;
 --       T16  et_teams: nPermChanges;   T17  et_pm_user_modules: cTeam;   T17b et_pm_team_modules;
 --       T18  et_user_override_drift: empty after the team changes; reports a missing team effect (and a person's);
---            the two writers this migration does not replace that lose the team layer (reported, repaired by apply);
+--            et_user_overrides_apply repairs it;
+--       T20  a role change from the users list (et_global_userrole_set) keeps the team's change for that person;
+--       T21  a person's "Reset to role" (et_pm_reset_permission) keeps the team's change and clears the person's own;
+--       T22  the old per-user et_pm_update_modules call, deny where the team allows: a person Deny, stays denied;
+--       T23  the same, allow where the team denies: a person Allow, allowed;
+--       T24  the same with the team's own value (or the role's, with no team change): recorded as 'role';
 --       U    the up script again at the end: nothing changed;
 --       T19  the rollback: refused over a changed body (G3), while another function uses it (RO), without the session
 --            setting (D1); with it: the previous bodies back (hash check), four functions and two tables gone, no other
@@ -633,6 +638,9 @@ INSERT INTO t_fn VALUES
   ('public.et_admin_case_teamsetup(json, refcursor)', '961562bed59bb493fa69b00169376c4c', 'dfa8415343e38db907ca4919cc0e7f08'),
   ('public.et_teambuilder(json, refcursor)', '447eadf4b303347c716f84a19fa73865', '93fe1f5c826ef8d36fa2c01825750e7d'),
   ('public.et_teams(json, refcursor)', 'ea48543aece9653edf73566f3d08b69c', '84f75f88c2ad0a86444af9698773bfed'),
+  ('public.et_pm_update_modules(json, refcursor)', '4a8be982853c0078b29959da3be8cdc1', 'e77d529a5e40ee21fd4f201d22983ca1'),
+  ('public.et_pm_reset_permission(json, refcursor)', '07ee724dcf4bee710cbc6356f0a8e1bd', 'bea9107e9cefb26fc01d914f1b82efe4'),
+  ('public.et_global_userrole_set(json, refcursor)', '632efb211492c92e0137082d7db3f037', 'ac6713af943276adc1fffd17b5387034'),
   ('public.et_team_perm_verdict(uuid, uuid)', NULL, '8fafa47304927c0dc0d61277d2808e0a'),
   ('public.et_perm_recompute(uuid, uuid[], integer[])', NULL, '19500f5abdd2e6512a5e0de8f959c38d'),
   ('public.et_pm_team_override_set(json, refcursor)', NULL, '14d61509a2a1caade2f5d916d555907f'),
@@ -714,7 +722,7 @@ SELECT set_config('etabella.expected_database', 'etabella_some_other_database', 
 SELECT set_config('etabella.expected_database', current_database(), false) AS expected_database;
 CALL pg_temp.same('G0', 'up on a database the guard does not expect: refused, nothing changed');
 
--- G1 one of the seven replaced functions holds a foreign body (a hand edit, a later migration): refused, the body kept.
+-- G1 one of the ten replaced functions holds a foreign body (a hand edit, a later migration): refused, the body kept.
 CALL pg_temp.mark('G1a', 'public.et_user_overrides_apply(uuid, uuid[])');
 \echo 'G1a: loading the up script over a foreign et_user_overrides_apply. It must be refused: the ERROR lines below are expected.'
 \set ON_ERROR_STOP off
@@ -771,6 +779,30 @@ CALL pg_temp.mark('G1g', 'public.et_teams(json, refcursor)');
 \echo 'G1g: end of the expected ERROR lines.'
 CALL pg_temp.same('G1g', 'up over a foreign et_teams: refused, the foreign body kept, nothing changed');
 
+CALL pg_temp.mark('G1i', 'public.et_pm_update_modules(json, refcursor)');
+\echo 'G1i: loading the up script over a foreign et_pm_update_modules. It must be refused: the ERROR lines below are expected.'
+\set ON_ERROR_STOP off
+\ir 2026-12-08d_team_permission_override.up.sql
+\set ON_ERROR_STOP on
+\echo 'G1i: end of the expected ERROR lines.'
+CALL pg_temp.same('G1i', 'up over a foreign et_pm_update_modules: refused, the foreign body kept, nothing changed');
+
+CALL pg_temp.mark('G1j', 'public.et_pm_reset_permission(json, refcursor)');
+\echo 'G1j: loading the up script over a foreign et_pm_reset_permission. It must be refused: the ERROR lines below are expected.'
+\set ON_ERROR_STOP off
+\ir 2026-12-08d_team_permission_override.up.sql
+\set ON_ERROR_STOP on
+\echo 'G1j: end of the expected ERROR lines.'
+CALL pg_temp.same('G1j', 'up over a foreign et_pm_reset_permission: refused, the foreign body kept, nothing changed');
+
+CALL pg_temp.mark('G1k', 'public.et_global_userrole_set(json, refcursor)');
+\echo 'G1k: loading the up script over a foreign et_global_userrole_set. It must be refused: the ERROR lines below are expected.'
+\set ON_ERROR_STOP off
+\ir 2026-12-08d_team_permission_override.up.sql
+\set ON_ERROR_STOP on
+\echo 'G1k: end of the expected ERROR lines.'
+CALL pg_temp.same('G1k', 'up over a foreign et_global_userrole_set: refused, the foreign body kept, nothing changed');
+
 -- G1h a function named et_perm_recompute already exists with another body: refused, kept. Dropped afterwards (a
 --     function this test created; no data).
 CREATE FUNCTION public.et_perm_recompute(p_case uuid, p_users uuid[], p_pms int[]) RETURNS void LANGUAGE sql AS $$ SELECT $$;
@@ -800,7 +832,7 @@ DO $$ BEGIN
   END IF;
 END $$;
 
--- T01 the up script: two new tables (empty; the columns, the unique key, the CHECK of the log); seven replaced functions
+-- T01 the up script: two new tables (empty; the columns, the unique key, the CHECK of the log); ten replaced functions
 --     and four new, each with its hash; no other function changed, created or dropped; no existing row changed.
 \ir 2026-12-08d_team_permission_override.up.sql
 DO $$
@@ -853,7 +885,7 @@ BEGIN
     RAISE EXCEPTION 'FAIL T01 the up script changed an existing row: %', pg_temp.diff(pre, now_st);
   END IF;
   IF pg_temp.state() IS DISTINCT FROM now_st THEN RAISE EXCEPTION 'FAIL T01 the key / CHECK tries left a row behind'; END IF;
-  RAISE NOTICE 'PASS T01 up: two empty tables (columns, unique key, CHECK), seven replaced and four new functions with their hashes, no other function and no existing row changed: OK';
+  RAISE NOTICE 'PASS T01 up: two empty tables (columns, unique key, CHECK), ten replaced and four new functions with their hashes, no other function and no existing row changed: OK';
 END $$;
 -- T02 the up script a second time: nothing changed.
 CREATE TEMP TABLE t_up AS SELECT pg_temp.state() AS st;
@@ -1348,10 +1380,8 @@ END $$;
 
 -- T18 et_user_override_drift: empty after every team change above (checked in each test). A team effect that is missing
 --     is reported ('team-allow-but-denied' / 'team-deny-but-allowed'), a person's still is ('allow-but-denied'); the
---     mismatches are made on purpose by a row put in by hand; et_user_overrides_apply repairs them.
---     The two writers this migration does not replace, et_global_userrole_set (a person's role change from the users
---     list) and the person branch of et_pm_reset_permission ("Reset to role"), write the role's rows only: the team
---     layer of that person is lost until the next apply. Shown here (reported as an open point); drift reports it.
+--     mismatches are made on purpose by a row put in by hand (a "UserPermission" row, or a team change written straight
+--     into "TeamPermissionOverride"); et_user_overrides_apply repairs them (for the people named, or for everyone).
 DO $$
 DECLARE a uuid := pg_temp.t('Alpha');
 BEGIN
@@ -1366,21 +1396,125 @@ BEGIN
   PERFORM public.et_user_overrides_apply(pg_temp.c(1), ARRAY[pg_temp.u(19)]);
   PERFORM pg_temp.dd('T18 repaired');
   IF pg_temp.setp(19, 15, 'role') IS DISTINCT FROM pg_temp.ans(19, 15, NULL, false) THEN RAISE EXCEPTION 'FAIL T18 person back to role'; END IF;
-  -- Not replaced by this migration: a role change from the users list (u13 to Paralegal) while Alpha denies CT and allows RT.
-  PERFORM pg_temp.tok('T18', a, 2, 'deny', 'deny', 7);
-  PERFORM pg_temp.ok('T18 role change', pg_temp.urole(13, pg_temp.r('Paralegal')), 'Updated');
-  IF pg_temp.drift() IS DISTINCT FROM ARRAY['u13:2:team-deny-but-allowed', 'u13:15:team-allow-but-denied'] THEN RAISE EXCEPTION 'FAIL T18 role change drift %', pg_temp.drift(); END IF;
-  PERFORM public.et_user_overrides_apply(pg_temp.c(1), ARRAY[pg_temp.u(13)]);
-  PERFORM pg_temp.dd('T18 repaired'); PERFORM pg_temp.dn('T18', 13, ARRAY[2, 5, 8, 10]);
-  -- Not replaced by this migration: the person "Reset to role" (u12).
-  PERFORM pg_temp.preset(12);
-  IF pg_temp.drift() IS DISTINCT FROM ARRAY['u12:2:team-deny-but-allowed', 'u12:15:team-allow-but-denied'] THEN RAISE EXCEPTION 'FAIL T18 person reset drift %', pg_temp.drift(); END IF;
-  PERFORM public.et_user_overrides_apply(pg_temp.c(1), ARRAY[pg_temp.u(12)]);
+  -- A Deny on SN (4) for Alpha written straight into the table (no recompute): the members it applies to (u12, u13,
+  -- u14; not the Case Admins u15, u16, u22 nor the super admin u30) are reported; apply for everyone repairs it.
+  INSERT INTO public."TeamPermissionOverride" ("nCaseid", "nTeamid", "nPMid", "bAllow", "nCreateId") VALUES (pg_temp.c(1), a, 4, false, pg_temp.u(0));
+  IF pg_temp.drift() IS DISTINCT FROM ARRAY['u12:4:team-deny-but-allowed', 'u13:4:team-deny-but-allowed', 'u14:4:team-deny-but-allowed'] THEN
+    RAISE EXCEPTION 'FAIL T18 team deny drift %', pg_temp.drift();
+  END IF;
+  PERFORM public.et_user_overrides_apply(pg_temp.c(1), NULL);
   PERFORM pg_temp.dd('T18 repaired');
-  PERFORM pg_temp.tok('T18', a, 2, 'role', NULL, 7);
-  PERFORM pg_temp.dn('T18', 12, ARRAY[5, 8]); PERFORM pg_temp.dn('T18', 13, ARRAY[5, 8, 10]);
+  PERFORM pg_temp.dn('T18', 12, ARRAY[4, 5, 8]); PERFORM pg_temp.dn('T18', 13, ARRAY[4, 5]); PERFORM pg_temp.dn('T18', 14, ARRAY[4, 5, 8, 9, 10]);
+  PERFORM pg_temp.dn('T18', 15, ARRAY[2, 5, 15]); PERFORM pg_temp.dn('T18', 16, ARRAY[5, 15]); PERFORM pg_temp.dn('T18', 22, ARRAY[5, 15]);
+  PERFORM pg_temp.dn('T18', 30, ARRAY[5, 8, 15]);
+  PERFORM pg_temp.tok('T18', a, 4, 'role', NULL, 7);
+  PERFORM pg_temp.dn('T18', 12, ARRAY[5, 8]); PERFORM pg_temp.dn('T18', 13, ARRAY[5]); PERFORM pg_temp.dn('T18', 14, ARRAY[5, 8, 9, 10]);
   PERFORM pg_temp.dd('T18 end');
-  RAISE NOTICE 'PASS T18 et_user_override_drift: empty after the team changes; reports a missing team or person effect; the two writers not replaced here lose the team layer (open point) and drift shows it: OK';
+  RAISE NOTICE 'PASS T18 et_user_override_drift: empty after the team changes; reports a missing team or person effect; apply repairs it: OK';
+END $$;
+
+-- T20 a person's role change from the users list (et_global_userrole_set) keeps the team's change for that person: u12
+--     (Alpha: Allow RT) to Paralegal (denies PT, UM, ED, RT): RT stays allowed; to Boss (based on Case Admin: no team
+--     verdict) the role's rows only; back to Default User: RT allowed again. No other row changed (the person has no
+--     active change of their own, so none is cleared).
+DO $$
+DECLARE before jsonb := pg_temp.others(ARRAY[12]) - 'TeamRelation';
+BEGIN
+  PERFORM pg_temp.dd('T20 start'); PERFORM pg_temp.dn('T20 start', 12, ARRAY[5, 8]);
+  PERFORM pg_temp.ok('T20 to Paralegal', pg_temp.urole(12, pg_temp.r('Paralegal')), 'Updated');
+  IF pg_temp.rl(12) IS DISTINCT FROM pg_temp.r('Paralegal') THEN RAISE EXCEPTION 'FAIL T20 u12 is not Paralegal'; END IF;
+  PERFORM pg_temp.dn('T20 Paralegal', 12, ARRAY[5, 8, 10]);
+  PERFORM pg_temp.dd('T20 Paralegal');
+  PERFORM pg_temp.ok('T20 to Boss', pg_temp.urole(12, pg_temp.r('Boss')), 'Updated');
+  IF pg_temp.vd(12) <> '{}' THEN RAISE EXCEPTION 'FAIL T20 a holder of a Case Admin based role has a team verdict %', pg_temp.vd(12); END IF;
+  PERFORM pg_temp.dn('T20 Boss', 12, ARRAY[5, 15]);
+  PERFORM pg_temp.dd('T20 Boss');
+  PERFORM pg_temp.ok('T20 back to Default User', pg_temp.urole(12, pg_temp.du()), 'Updated');
+  IF pg_temp.rl(12) IS DISTINCT FROM pg_temp.du() THEN RAISE EXCEPTION 'FAIL T20 u12 is not Default User'; END IF;
+  PERFORM pg_temp.dn('T20 Default User', 12, ARRAY[5, 8]);
+  IF pg_temp.others(ARRAY[12]) - 'TeamRelation' IS DISTINCT FROM before THEN RAISE EXCEPTION 'FAIL T20 the role changes changed another row'; END IF;
+  PERFORM pg_temp.dd('T20 end');
+  RAISE NOTICE 'PASS T20 a role change from the users list keeps the team''s change (none for a Case Admin based role): OK';
+END $$;
+
+-- T21 "Reset to role" for one person (et_pm_reset_permission with nUserid) keeps the team's change and clears the
+--     person's own: u13 (own Allow UM (8); own Deny RT (15) set here; Alpha: Allow RT): both own changes inactive and one
+--     more 'reset-all' log row; UM back to the role's value (denied), RT back to the team's Allow. Nothing else changed.
+DO $$
+DECLARE before jsonb; n_reset int;
+BEGIN
+  IF pg_temp.setp(13, 15, 'deny') IS DISTINCT FROM pg_temp.ans(13, 15, 'deny', false) THEN RAISE EXCEPTION 'FAIL T21 own deny'; END IF;
+  PERFORM pg_temp.dn('T21 own deny', 13, ARRAY[5, 15]);
+  IF pg_temp.ov(13) IS DISTINCT FROM ARRAY['8:allow:active', '15:deny:active'] THEN RAISE EXCEPTION 'FAIL T21 own changes before %', pg_temp.ov(13); END IF;
+  PERFORM pg_temp.dd('T21 own deny');
+  n_reset := (SELECT count(*) FROM unnest(pg_temp.lg(13)) x WHERE x = '-:reset-all');
+  before := pg_temp.rest(13);
+  PERFORM pg_temp.preset(13);
+  IF pg_temp.ov(13) IS DISTINCT FROM ARRAY['8:allow:inactive', '15:deny:inactive'] THEN RAISE EXCEPTION 'FAIL T21 own changes after %', pg_temp.ov(13); END IF;
+  IF (SELECT count(*) FROM unnest(pg_temp.lg(13)) x WHERE x = '-:reset-all') <> n_reset + 1 THEN RAISE EXCEPTION 'FAIL T21 log %', pg_temp.lg(13); END IF;
+  PERFORM pg_temp.dn('T21 reset', 13, ARRAY[5, 8]);
+  IF pg_temp.rest(13) IS DISTINCT FROM before THEN RAISE EXCEPTION 'FAIL T21 the reset changed another row'; END IF;
+  PERFORM pg_temp.dd('T21');
+  RAISE NOTICE 'PASS T21 a person''s "Reset to role" clears their own changes and keeps the team''s change: OK';
+END $$;
+
+-- T22 the old per-user call of et_pm_update_modules with bValue false on RT for u12 (Alpha allows RT, Default User denies
+--     it): recorded as u12's own Deny (not 'role', which would leave the team's Allow); RT denied.
+DO $$
+DECLARE r jsonb;
+BEGIN
+  PERFORM pg_temp.ok('T22', pg_temp.legacy(12, 15, false), 'Updated');
+  IF pg_temp.ov(12) IS DISTINCT FROM ARRAY['2:allow:inactive', '15:deny:active'] THEN RAISE EXCEPTION 'FAIL T22 own changes %', pg_temp.ov(12); END IF;
+  PERFORM pg_temp.dn('T22', 12, ARRAY[5, 8, 15]);
+  r := pg_temp.umrow(12, 15);
+  IF r->'bValue' <> 'false'::jsonb OR r->>'cOverride' IS DISTINCT FROM 'deny' OR r->>'cTeam' IS DISTINCT FROM 'allow' THEN RAISE EXCEPTION 'FAIL T22 et_pm_user_modules u12 RT %', r; END IF;
+  PERFORM pg_temp.dd('T22');
+  RAISE NOTICE 'PASS T22 old per-user call, deny where the team allows: a person Deny, stays denied: OK';
+END $$;
+
+-- T23 the reverse: Alpha denies CT (2), which the role allows; the old per-user call with bValue true on CT for u12:
+--     recorded as u12's own Allow; CT allowed.
+DO $$
+DECLARE a uuid := pg_temp.t('Alpha'); r jsonb;
+BEGIN
+  PERFORM pg_temp.tok('T23', a, 2, 'deny', 'deny', 7);
+  PERFORM pg_temp.dn('T23 team deny', 12, ARRAY[2, 5, 8, 15]); PERFORM pg_temp.dn('T23 team deny', 13, ARRAY[2, 5, 8]);
+  PERFORM pg_temp.dn('T23 team deny', 14, ARRAY[2, 5, 8, 9, 10]);
+  PERFORM pg_temp.ok('T23', pg_temp.legacy(12, 2, true), 'Updated');
+  IF pg_temp.ov(12) IS DISTINCT FROM ARRAY['2:allow:active', '15:deny:active'] THEN RAISE EXCEPTION 'FAIL T23 own changes %', pg_temp.ov(12); END IF;
+  PERFORM pg_temp.dn('T23', 12, ARRAY[5, 8, 15]);
+  r := pg_temp.umrow(12, 2);
+  IF r->'bValue' <> 'true'::jsonb OR r->>'cOverride' IS DISTINCT FROM 'allow' OR r->>'cTeam' IS DISTINCT FROM 'deny' THEN RAISE EXCEPTION 'FAIL T23 et_pm_user_modules u12 CT %', r; END IF;
+  PERFORM pg_temp.dd('T23');
+  RAISE NOTICE 'PASS T23 old per-user call, allow where the team denies: a person Allow, allowed: OK';
+END $$;
+
+-- T24 the old per-user call with the value the person has without an own change records 'role': u12 RT true (Alpha
+--     allows, the role denies) and CT false (Alpha denies, the role allows): both own changes inactive, RT allowed and CT
+--     denied by the team. Where no team change decides, the role's value does, as before: TS (3) true writes no row;
+--     AM (9) false records a Deny, true puts it back to 'role'. Then Alpha's CT back to the role.
+DO $$
+DECLARE a uuid := pg_temp.t('Alpha');
+BEGIN
+  PERFORM pg_temp.ok('T24 RT', pg_temp.legacy(12, 15, true), 'Updated');
+  IF pg_temp.ov(12) IS DISTINCT FROM ARRAY['2:allow:active', '15:deny:inactive'] THEN RAISE EXCEPTION 'FAIL T24 RT own changes %', pg_temp.ov(12); END IF;
+  PERFORM pg_temp.dn('T24 RT', 12, ARRAY[5, 8]);
+  PERFORM pg_temp.ok('T24 CT', pg_temp.legacy(12, 2, false), 'Updated');
+  IF pg_temp.ov(12) IS DISTINCT FROM ARRAY['2:allow:inactive', '15:deny:inactive'] THEN RAISE EXCEPTION 'FAIL T24 CT own changes %', pg_temp.ov(12); END IF;
+  PERFORM pg_temp.dn('T24 CT', 12, ARRAY[2, 5, 8]);
+  PERFORM pg_temp.ok('T24 TS', pg_temp.legacy(12, 3, true), 'Updated');
+  IF pg_temp.ov(12) IS DISTINCT FROM ARRAY['2:allow:inactive', '15:deny:inactive'] THEN RAISE EXCEPTION 'FAIL T24 TS own changes %', pg_temp.ov(12); END IF;
+  PERFORM pg_temp.ok('T24 AM deny', pg_temp.legacy(12, 9, false), 'Updated');
+  IF pg_temp.ov(12) IS DISTINCT FROM ARRAY['2:allow:inactive', '9:deny:active', '15:deny:inactive'] THEN RAISE EXCEPTION 'FAIL T24 AM own changes %', pg_temp.ov(12); END IF;
+  PERFORM pg_temp.dn('T24 AM deny', 12, ARRAY[2, 5, 8, 9]);
+  PERFORM pg_temp.ok('T24 AM back', pg_temp.legacy(12, 9, true), 'Updated');
+  IF pg_temp.ov(12) IS DISTINCT FROM ARRAY['2:allow:inactive', '9:deny:inactive', '15:deny:inactive'] THEN RAISE EXCEPTION 'FAIL T24 AM back own changes %', pg_temp.ov(12); END IF;
+  PERFORM pg_temp.dn('T24 AM back', 12, ARRAY[2, 5, 8]);
+  PERFORM pg_temp.dd('T24 old calls');
+  PERFORM pg_temp.tok('T24', a, 2, 'role', NULL, 7);
+  PERFORM pg_temp.dn('T24', 12, ARRAY[5, 8]); PERFORM pg_temp.dn('T24', 13, ARRAY[5, 8]); PERFORM pg_temp.dn('T24', 14, ARRAY[5, 8, 9, 10]);
+  PERFORM pg_temp.dd('T24 end');
+  RAISE NOTICE 'PASS T24 old per-user call with the team''s own value (or the role''s, with no team change): recorded as role: OK';
 END $$;
 
 -- U the up script once more, now that teams have changes: nothing changed.
@@ -1429,7 +1563,7 @@ CALL pg_temp.mark('T19 D1 no');
 \echo 'T19 D1: end of the expected ERROR lines.'
 CALL pg_temp.same('T19 D1 no', 'down with the session setting set to no: refused, nothing changed');
 
--- D1 with the setting: the seven replaced functions back on their previous bodies (every function as before the up
+-- D1 with the setting: the ten replaced functions back on their previous bodies (every function as before the up
 --    script ever ran: hash check), the four new functions and the two tables gone; no other row changed ("UserPermission"
 --    is left as it is).
 CREATE TEMP TABLE t_before_down AS SELECT pg_temp.state() AS st;
@@ -1467,4 +1601,4 @@ BEGIN
   RAISE NOTICE 'PASS T19 D2 up again after the rollback: the same hashes, the tables back and empty, no existing row changed: OK';
 END $$;
 
-\echo 'ALL TESTS PASSED: 2026-12-08d_team_permission_override (GC G0 G1a-G1h G2 T01 T02 CY T03 T04 T05 T09 T06 T07 T08 T10 T11 T14 T12 T13 T15 T16 T17 T17b T18 U T19): OK'
+\echo 'ALL TESTS PASSED: 2026-12-08d_team_permission_override (GC G0 G1a-G1k G2 T01 T02 CY T03 T04 T05 T09 T06 T07 T08 T10 T11 T14 T12 T13 T15 T16 T17 T17b T18 T20 T21 T22 T23 T24 U T19): OK'
