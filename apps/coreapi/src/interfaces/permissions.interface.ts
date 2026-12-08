@@ -726,7 +726,7 @@ export class userOverrideReq {
 
   @IsInt()
   @Min(1)
-  @Max(16)
+  @Max(GLOBAL_ROLE_MAX_MODULE)
   nPMid: number;
 
   @IsIn(['role', 'allow', 'deny'])

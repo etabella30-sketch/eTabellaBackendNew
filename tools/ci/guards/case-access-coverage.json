@@ -276,6 +276,7 @@
     "POST /permission/updatemodule": "direct",
     "POST /permission/updatequota": "direct",
     "POST /permission/usermanage": "direct",
+    "POST /permission/useroverride": "direct",
     "POST /permission/userrole": "direct",
     "POST /send": "uncovered",
     "POST /sidenav/task/status/update": "resolved",

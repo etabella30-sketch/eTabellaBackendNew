@@ -2,7 +2,7 @@ import { ForbiddenException } from '@nestjs/common';
 import { DbService } from '@app/global/db/pg/db.service';
 import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
 import { PermissionService } from './permission.service';
-import { OWN_PERMISSIONS_REFUSAL } from '../user-override-target';
+import { OWN_PERMISSIONS_REFUSAL, USER_PERMISSION_TARGET_SQL } from '../user-override-target';
 import { CASE_ADMIN_TARGET_REFUSAL } from '../../team/case-admin-target';
 
 /*
@@ -23,10 +23,14 @@ describe('PermissionService: one person\'s own permissions', () => {
     const service = new PermissionService(db as unknown as DbService, {} as RedisDbService);
     const caseAdminReq = { isAdmin: false } as never;
     const superAdminReq = { isAdmin: true } as never;
+    let targetRow: { bAdmin: boolean; bMember: boolean } | null;
 
     beforeEach(() => {
         jest.resetAllMocks();
-        db.rowQuery.mockResolvedValue({ success: true, data: [{ nUserid: CASE_ADMIN }] });
+        targetRow = { bAdmin: false, bMember: true };
+        db.rowQuery.mockImplementation(async (sql: string) => (sql === USER_PERMISSION_TARGET_SQL
+            ? { success: true, data: targetRow ? [targetRow] : [] }
+            : { success: true, data: [{ nUserid: CASE_ADMIN }] }));
         db.executeRef.mockResolvedValue({ success: true, data: [[{ msg: 1, value: 'Updated' }]] });
     });
 
@@ -55,7 +59,7 @@ describe('PermissionService: one person\'s own permissions', () => {
         });
 
         it('refuses when the Case Admin look-up fails', async () => {
-            db.rowQuery.mockResolvedValue({ success: false });
+            db.rowQuery.mockImplementation(async () => ({ success: false }));
             await expect(run(body(MEMBER), caseAdminReq)).rejects.toBeInstanceOf(ForbiddenException);
             expect(db.executeRef).not.toHaveBeenCalled();
         });
@@ -80,6 +84,44 @@ describe('PermissionService: one person\'s own permissions', () => {
         await expect((service[method] as (b: never, r: never) => Promise<unknown>).call(service, body as never, caseAdminReq)).resolves.toEqual({ msg: 1, value: 'Updated' });
         expect(db.rowQuery).not.toHaveBeenCalled();
         expect(db.executeRef).toHaveBeenCalledWith(fn, body);
+    });
+
+    // et_pm_update_modules and et_pm_reset_permission check neither the caller nor the target, so the service does:
+    // a super admin's row and a person who is not in the case are refused for every caller, a super admin included.
+    describe.each(writes.slice(1))('%s: the target must be a member of the case and not a super admin', (method, _fn, body) => {
+        const run = (req: never) => (service[method] as (b: never, r: never) => Promise<unknown>).call(service, body(MEMBER) as never, req);
+
+        it.each([
+            ['a super admin', { bAdmin: true, bMember: true }, 'Not allowed'],
+            ['a person who is not in the case', { bAdmin: false, bMember: false }, 'User not in case'],
+            ['a person who does not exist', null, 'User not in case'],
+        ] as const)('refuses %s and writes nothing', async (_who, row, value) => {
+            targetRow = row;
+            for (const req of [caseAdminReq, superAdminReq]) {
+                const call = run(req);
+                await expect(call).rejects.toBeInstanceOf(ForbiddenException);
+                await expect(call).rejects.toMatchObject({ response: { msg: -1, value } });
+            }
+            expect(db.executeRef).not.toHaveBeenCalled();
+        });
+
+        it('refuses when that look-up fails', async () => {
+            db.rowQuery.mockImplementation(async (sql: string) => (sql === USER_PERMISSION_TARGET_SQL ? { success: false } : { success: true, data: [] }));
+            await expect(run(superAdminReq)).rejects.toBeInstanceOf(ForbiddenException);
+            expect(db.executeRef).not.toHaveBeenCalled();
+        });
+
+        it('looks the target up with the case and the person', async () => {
+            await run(superAdminReq);
+            expect(db.rowQuery).toHaveBeenCalledWith(USER_PERMISSION_TARGET_SQL, [CASE, MEMBER]);
+        });
+    });
+
+    it.each(writes.slice(1))('%s with a role AND a person is a role change (the procedure ignores the person): no target rule', async (method, fn, body) => {
+        const both = { ...body(CALLER), nRoleid: ROLE };
+        await expect((service[method] as (b: never, r: never) => Promise<unknown>).call(service, both as never, caseAdminReq)).resolves.toEqual({ msg: 1, value: 'Updated' });
+        expect(db.rowQuery).not.toHaveBeenCalled();
+        expect(db.executeRef).toHaveBeenCalledWith(fn, both);
     });
 
     it('setUserOverride passes the procedure\'s own refusal row through (a person who is not in the case)', async () => {

@@ -8,7 +8,7 @@ import { isDeadlock, isRolesBusy, rolesBusy } from '../roles-busy';
 import { CASE_ADMIN_ROLE_ID } from '@app/permissions';
 import { CASE_ADMINS_WITH_ROLE_SQL, caseAdminIds, caseAdminsOfCase, isSuperAdminRequest, refuseCaseAdminTargets } from '../../team/case-admin-target';
 import { sameId } from '../../team/team-access';
-import { assertUserOverrideTarget } from '../user-override-target';
+import { assertUserOverrideTarget, assertUserPermissionTargetInCase } from '../user-override-target';
 import { enforcementListReq, enforcementRow, enforcementSetReq, enforcementSetRes, globalRoleApplyCheckedReq, globalRoleApplyReq, globalRoleApplyRes, globalRoleBuilderReq, globalRoleBuilderRes, globalRoleListReq, globalRoleRefusal, globalRoleRow, globalRoleTemplateReq, globalRoleTemplateRes, globalUserRoleSetReq, globalUserRoleSetRes, globalUserRolesReq, globalUserRolesRes, roleBuilderReq, roleBuilderRes, roleModuleReq, roleModuleRes, roleModuleResetReq, roleModuleUpdateReq, roleModuleUpdateRes, rolePermissionReq, roleStatusReq, roleStatusRes, userModuleReq, userOverrideReq, userOverrideRes, userPermissionListReq, userPermissionReq, userQuotaReq, userQuotaRes, userStatusReq, userStatusRes } from 'apps/coreapi/src/interfaces/permissions.interface';
 
 /** Global roles: what the client gets when the database call fails. Never the database's own text. */
@@ -118,7 +118,8 @@ export class PermissionService {
 
     async updateModule(body: roleModuleUpdateReq, req?: Request): Promise<roleModuleUpdateRes> {
         // A change for one person (not a role): never the caller's own, a Case Admin's only by a super admin.
-        if (body.nUserid) await assertUserOverrideTarget(this.db, req, body.nCaseid, body.nUserid, body.nMasterid);
+        // (With a role named the procedure takes its role branch and ignores the person.)
+        await this.assertPersonTarget(body, req);
         let res = await this.db.executeRef('pm_update_modules', body);
         if (res.success) {
             return res.data[0][0];
@@ -203,8 +204,14 @@ export class PermissionService {
     }
     
     async resetPermission(body: roleModuleResetReq, req?: Request): Promise<roleModuleUpdateRes> {
-        if (body.nUserid) await assertUserOverrideTarget(this.db, req, body.nCaseid, body.nUserid, body.nMasterid);
+        await this.assertPersonTarget(body, req);
         return await this.runResetPermission(body);
+    }
+
+    private async assertPersonTarget(body: { nCaseid: string; nRoleid?: string; nUserid?: string; nMasterid?: string }, req?: Request): Promise<void> {
+        if (!body.nUserid || body.nRoleid) return;
+        await assertUserOverrideTarget(this.db, req, body.nCaseid, body.nUserid, body.nMasterid);
+        await assertUserPermissionTargetInCase(this.db, body.nCaseid, body.nUserid);
     }
 
     private async runResetPermission(body: roleModuleResetReq): Promise<roleModuleUpdateRes> {

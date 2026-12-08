@@ -871,4 +871,55 @@ describe('production PermissionModule access control', () => {
       expect(db.executeRef).not.toHaveBeenCalled();
     });
   });
+  // The two older routes, when they name a person: the request object must reach the service (super admin or not),
+  // and the signed-in person is never their own target.
+  describe.each([
+    ['updatemodule', { nCaseid: CASE, nUserid: TARGET, nPMid: 3, bValue: false }, 'pm_update_modules'],
+    ['resetpermission', { nCaseid: CASE, nUserid: TARGET }, 'pm_reset_permission'],
+  ] as const)('POST permission/%s for one person', (route, body, fn) => {
+    const post = (b: object) => request(app.getHttpServer()).post(`/permission/${route}`)
+      .set('Cookie', `access_token=${token()}`).send(b);
+    const asTarget = (row: object | null, admins: string[] = []) => db.rowQuery.mockImplementation((async (sql: string) => {
+      if (/"bMember"/.test(sql)) return { success: true, data: row ? [row] : [] };
+      if (/"nRoleid" = \$2/.test(sql)) return { success: true, data: admins.map((nUserid) => ({ nUserid })) };
+      return { success: true, data: caseAdmin ? [{ '?column?': 1 }] : [] };
+    }) as never);
+    afterEach(() => db.rowQuery.mockImplementation((async () => ({ success: true, data: caseAdmin ? [{ '?column?': 1 }] : [] })) as never));
+
+    it('refuses the signed-in person as their own target, a super admin too', async () => {
+      for (const asSuper of [false, true]) {
+        caseAdmin = !asSuper; superAdmin = asSuper;
+        const res = await post({ ...body, nUserid: USER, nMasterid: FORGED });
+        expect(res.status).toBe(403);
+        expect(res.body).toEqual({ msg: -1, value: 'You cannot change your own permissions' });
+      }
+      expect(db.executeRef).not.toHaveBeenCalled();
+    });
+
+    it('a case admin may not change a Case Admin; a super admin may', async () => {
+      asTarget({ bAdmin: false, bMember: true }, [TARGET]);
+      caseAdmin = true;
+      expect((await post(body)).status).toBe(403);
+      expect(db.executeRef).not.toHaveBeenCalled();
+
+      caseAdmin = false; superAdmin = true;
+      expect((await post(body)).status).toBe(201);
+      expect(db.executeRef).toHaveBeenCalledWith(fn, { ...body, nMasterid: USER });
+    });
+
+    it('refuses a super admin target and a person who is not in the case, also from a super admin', async () => {
+      superAdmin = true;
+      asTarget({ bAdmin: true, bMember: true });
+      expect((await post(body)).body).toEqual({ msg: -1, value: 'Not allowed' });
+      asTarget({ bAdmin: false, bMember: false });
+      expect((await post(body)).body).toEqual({ msg: -1, value: 'User not in case' });
+      expect(db.executeRef).not.toHaveBeenCalled();
+    });
+
+    it('refuses a person id sent as a list', async () => {
+      superAdmin = true;
+      expect((await post({ ...body, nUserid: [TARGET] })).status).toBe(400);
+      expect(db.executeRef).not.toHaveBeenCalled();
+    });
+  });
 });
