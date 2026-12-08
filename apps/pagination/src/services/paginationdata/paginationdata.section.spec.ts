@@ -94,7 +94,7 @@ describe('PaginationdataService.getSectionData', () => {
 describe('PaginationdataController paginationSection', () => {
   it('hands the body to the service', async () => {
     const service = { getSectionData: jest.fn().mockResolvedValue({ msg: 1 }) };
-    const controller = new PaginationdataController(service as never);
+    const controller = new PaginationdataController(service as never, {} as never, {} as never, {} as never, {} as never);
     await expect(controller.paginateSection(BODY as never)).resolves.toEqual({ msg: 1 });
     expect(service.getSectionData).toHaveBeenCalledWith(BODY);
   });

@@ -51,6 +51,7 @@
       "batchfile",
       "coreapi",
       "export",
+      "pagination",
       "realtime-server",
       "socket-app",
       "upload"
