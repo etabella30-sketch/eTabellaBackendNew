@@ -19,6 +19,18 @@ export class ContactController {
         private readonly gate: CaseAccessGateService) {
     }
 
+    /**
+     * Security finding V7 (permission audit 2026-12-08): the builder procedures edit ('E') and delete ('D') by the
+     * object's own id, in whatever case it is. Anything but a create ('N') therefore needs contactdelete's rule first:
+     * the token user (nMasterid, stamped by JwtMiddleware) is a platform admin or an active member of the object's own
+     * case, access not ended. 400 without an id, 403 on a refusal, 500 when the look-up fails; nothing is written before.
+     */
+    private async assertCanChangeBuilt(kind: 'contact' | 'company' | 'contactRole', body: { permission?: unknown; nMasterid?: unknown } | undefined, id: unknown, what: string): Promise<void> {
+        if (body?.permission === 'N') return;
+        await assertCanChangeCaseObject(this.gate, this.db, kind, body?.nMasterid, id,
+            { required: `A ${what} id is required`, refused: `You are not permitted to change this ${what}` });
+    }
+
     @Get('getcontactlist')
     @UsePipes(new ValidationPipe({ transform: true }))
     async getContactlist(@Query() query: ContactlsReq): Promise<ContactlsRes[]> {
@@ -48,6 +60,7 @@ export class ContactController {
 
     @Post('contactbuilder')
     async contactBuilder(@Body() body: ContactBuilderReq): Promise<ContactBuilderRes> {
+        await this.assertCanChangeBuilt('contact', body, body?.nContactid, 'contact');
         return await this.contactService.contactBuilder(body);
     }
 
@@ -69,6 +82,7 @@ export class ContactController {
 
     @Post('companybuilder')
     async companyBuilder(@Body() body: CompanyBuilderReq): Promise<CompanyBuilderRes> {
+        await this.assertCanChangeBuilt('company', body, body?.nCompanyid, 'company');
         return await this.contactService.companyBuilder(body);
     }
 
@@ -82,6 +96,7 @@ export class ContactController {
 
     @Post('contactrolebuilder')
     async contactroleBuilder(@Body() body: CRBuilderReq): Promise<CRBuilderRes> {
+        await this.assertCanChangeBuilt('contactRole', body, body?.nCRoleid, 'contact role');
         return await this.contactService.contactroleBuilder(body);
     }
 
@@ -98,12 +113,14 @@ export class ContactController {
 
     @Post('casecontact/rolebuilder')
     async caseContactroleBuilder(@Body() body: CRBuilderReq): Promise<CRBuilderRes> {
+        await this.assertCanChangeBuilt('contactRole', body, body?.nCRoleid, 'contact role');
         return await this.contactService.caseContactroleBuilder(body);
     }
 
 
     @Post('case/contactbuilder')
     async caseContactBuilder(@Body() body: CaseContactBuilderReq): Promise<ContactBuilderRes> {
+        await this.assertCanChangeBuilt('contact', body, body?.nContactid, 'contact');
         return await this.contactService.caseContactBuilder(body);
     }
 

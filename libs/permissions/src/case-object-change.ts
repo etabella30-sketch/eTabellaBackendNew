@@ -96,6 +96,13 @@ export const CASE_OBJECTS_ACCESS_SQL = Object.freeze({
   quickMark: caseObjectsAccessSql(`SELECT h."nCaseid" FROM "RHighlights" h WHERE h."nHid" = i.id LIMIT 1`),
   /** A saved search (SavedSearch.nSearchid; nCaseid NOT NULL, assets/sql-migrations/2026-06-04_savedsearch.up.sql). */
   savedSearch: caseObjectsAccessSql(`SELECT ss."nCaseid" FROM "SavedSearch" ss WHERE ss."nSearchid" = i.id LIMIT 1`),
+  // Security finding V7 (permission audit 2026-12-08): the builders that edit / delete these by their own id alone.
+  /** A contact company (ContactCompany.nCompanyid): public.et_companybuilder. */
+  company: caseObjectsAccessSql(`SELECT cc."nCaseid" FROM "ContactCompany" cc WHERE cc."nCompanyid" = i.id LIMIT 1`),
+  /** A contact role / occupation (ContactRole.nCRoleid): public.et_contact_rolebuilder, et_contact_case_rolebuilder. */
+  contactRole: caseObjectsAccessSql(`SELECT cr."nCaseid" FROM "ContactRole" cr WHERE cr."nCRoleid" = i.id LIMIT 1`),
+  /** A tag (TagMaster.nTagid): public.et_tag_builder. */
+  tag: caseObjectsAccessSql(`SELECT tm."nCaseid" FROM "TagMaster" tm WHERE tm."nTagid" = i.id LIMIT 1`),
 });
 
 export type CaseObjectKind = keyof typeof CASE_OBJECTS_ACCESS_SQL;
