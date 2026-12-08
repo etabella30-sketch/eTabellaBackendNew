@@ -22,6 +22,7 @@
 --       T02  the up script a second time: nothing changed;   CY  up / down / up: equal before up and after down;
 --       T03  an Allow on a permission the role denies removes that denial of every member it applies to;
 --       T04  a Deny adds one row, never two;   T05  'role' restores the role's value and keeps the row, inactive;
+--       T05b 'role' where the team has no active change: nothing written (an older per-person denial stays);
 --       T09  (Review Focus 4) super admins and Case Admins: rows unchanged by any team change;
 --       T06  (Review Focus 1) role toggle / role reset / global apply after a team Allow: the member keeps it;
 --       T07  (Review Focus 2) a person's own Deny wins over the team's Allow; back to role = the team's Allow;
@@ -40,6 +41,8 @@
 --       T22  the old per-user et_pm_update_modules call, deny where the team allows: a person Deny, stays denied;
 --       T23  the same, allow where the team denies: a person Allow, allowed;
 --       T24  the same with the team's own value (or the role's, with no team change): recorded as 'role';
+--       T25  et_user_overrides_apply has no team part for a case without an active team change;
+--       T26  a team removed: a member who stays on another team gets that team's layer;
 --       U    the up script again at the end: nothing changed;
 --       T19  the rollback: refused over a changed body (G3), while another function uses it (RO), without the session
 --            setting (D1); with it: the previous bodies back (hash check), four functions and two tables gone, no other
@@ -631,19 +634,19 @@ SET check_function_bodies = on;
 -- The hashes this migration's scripts expect (the same literals as in the up and down scripts).
 CREATE TEMP TABLE t_fn (sig text PRIMARY KEY, prev text, own text NOT NULL);
 INSERT INTO t_fn VALUES
-  ('public.et_user_overrides_apply(uuid, uuid[])', '20daf3df210d024be06cf8b555fb437a', 'd09fd4468e86cb0c296bc86967c55d13'),
+  ('public.et_user_overrides_apply(uuid, uuid[])', '20daf3df210d024be06cf8b555fb437a', '1014cfc790777295115b0d56ec2ee7c7'),
   ('public.et_pm_user_modules(json, refcursor)', 'd7ee6dbedd41ffc70d224d367dc2a419', 'b899551278bba3e7918ceef9b80d05df'),
   ('public.et_user_override_drift(uuid)', '1bacc83581f25a3e3b1cb12d115f7d56', '713e727093b252d4af9553ea44ce2b04'),
   ('public.et_user_team_management(json, refcursor)', '9d1e170da5aace729965b2abd09ffc01', '2603a5df3df3bf87d76a07680c869044'),
   ('public.et_admin_case_teamsetup(json, refcursor)', '961562bed59bb493fa69b00169376c4c', 'dfa8415343e38db907ca4919cc0e7f08'),
-  ('public.et_teambuilder(json, refcursor)', '447eadf4b303347c716f84a19fa73865', '93fe1f5c826ef8d36fa2c01825750e7d'),
+  ('public.et_teambuilder(json, refcursor)', '447eadf4b303347c716f84a19fa73865', '49144d1b8763ad3b77555e9ad1e54fd5'),
   ('public.et_teams(json, refcursor)', 'ea48543aece9653edf73566f3d08b69c', '84f75f88c2ad0a86444af9698773bfed'),
   ('public.et_pm_update_modules(json, refcursor)', '4a8be982853c0078b29959da3be8cdc1', 'e77d529a5e40ee21fd4f201d22983ca1'),
   ('public.et_pm_reset_permission(json, refcursor)', '07ee724dcf4bee710cbc6356f0a8e1bd', 'bea9107e9cefb26fc01d914f1b82efe4'),
   ('public.et_global_userrole_set(json, refcursor)', '632efb211492c92e0137082d7db3f037', 'ac6713af943276adc1fffd17b5387034'),
   ('public.et_team_perm_verdict(uuid, uuid)', NULL, '8fafa47304927c0dc0d61277d2808e0a'),
   ('public.et_perm_recompute(uuid, uuid[], integer[])', NULL, '19500f5abdd2e6512a5e0de8f959c38d'),
-  ('public.et_pm_team_override_set(json, refcursor)', NULL, '14d61509a2a1caade2f5d916d555907f'),
+  ('public.et_pm_team_override_set(json, refcursor)', NULL, '92fa014da49c5585b207715f807ddce8'),
   ('public.et_pm_team_modules(json, refcursor)', NULL, 'c7778fdd79657b846774e79c0c85273e');
 
 -- The sp-audit bodies of the two team lists (no migration replaced them before C), then Migrations A and B.
@@ -963,18 +966,14 @@ BEGIN
 END $$;
 
 -- T05 'role' (From role) for Alpha: CT (2) back to the role's value (allowed: the rows go), PT (5) back to the role's
---     value (denied: the rows stay), TS (3) that never had a change: nothing but a log row. The rows are kept, inactive,
---     with who and when; u15's older CT row stays.
+--     value (denied: the rows stay). The rows are kept, inactive, with who and when; u15's older CT row stays.
 DO $$
-DECLARE a uuid := pg_temp.t('Alpha'); n bigint; r record;
+DECLARE a uuid := pg_temp.t('Alpha'); r record;
 BEGIN
   PERFORM pg_temp.tok('T05 CT', a, 2, 'role', NULL, 6);
   PERFORM pg_temp.dn('T05', 12, ARRAY[5, 8]); PERFORM pg_temp.dn('T05', 13, ARRAY[5, 8]); PERFORM pg_temp.dn('T05', 14, ARRAY[5, 8, 9, 10]);
   PERFORM pg_temp.tok('T05 PT', a, 5, 'role', NULL, 6);
   PERFORM pg_temp.dn('T05', 12, ARRAY[5, 8]); PERFORM pg_temp.dn('T05', 13, ARRAY[5, 8]); PERFORM pg_temp.dn('T05', 14, ARRAY[5, 8, 9, 10]);
-  n := (SELECT count(*) FROM public."TeamPermissionOverride");
-  PERFORM pg_temp.tok('T05 no change', a, 3, 'role', NULL, 6);
-  IF (SELECT count(*) FROM public."TeamPermissionOverride") <> n THEN RAISE EXCEPTION 'FAIL T05 a row was made for a module that had no change'; END IF;
   IF pg_temp.uph(ARRAY[10, 15, 16, 30]) IS DISTINCT FROM (SELECT h FROM t_skip) THEN RAISE EXCEPTION 'FAIL T05 a row of a super admin or a Case Admin changed'; END IF;
   IF pg_temp.tov(a) IS DISTINCT FROM ARRAY['2:deny:inactive', '5:deny:inactive', '15:allow:active'] THEN RAISE EXCEPTION 'FAIL T05 team rows %', pg_temp.tov(a); END IF;
   SELECT * INTO STRICT r FROM public."TeamPermissionOverride" o WHERE o."nTeamid" = a AND o."nPMid" = 2;
@@ -982,10 +981,26 @@ BEGIN
      OR r."dCreateDt" IS NULL OR r."dUpdateDt" IS NULL OR r."nTPOid" IS NULL THEN
     RAISE EXCEPTION 'FAIL T05 the row of CT: %', to_jsonb(r);
   END IF;
-  IF pg_temp.tlg(a) IS DISTINCT FROM ARRAY['15:allow', '2:deny', '2:deny', '2:role', '3:role', '5:deny', '5:role'] THEN RAISE EXCEPTION 'FAIL T05 log %', pg_temp.tlg(a); END IF;
+  IF pg_temp.tlg(a) IS DISTINCT FROM ARRAY['15:allow', '2:deny', '2:deny', '2:role', '5:deny', '5:role'] THEN RAISE EXCEPTION 'FAIL T05 log %', pg_temp.tlg(a); END IF;
   IF pg_temp.vd(12) IS DISTINCT FROM ARRAY['15:allow'] THEN RAISE EXCEPTION 'FAIL T05 verdict %', pg_temp.vd(12); END IF;
   PERFORM pg_temp.dd('T05');
   RAISE NOTICE 'PASS T05 From role restores the role''s value (allowed or denied) and keeps the row, inactive, with who and when: OK';
+END $$;
+
+-- T05b 'role' for Alpha on a module Alpha has no active change on is a no-op: nothing at all is written (no team row,
+--      no log row, no recompute). TS (3), never changed; AM (9), which u14 holds an older per-person denial of (decision
+--      D8; Paralegal allows AM): u14 keeps it. The answer is the usual success row (cOverride null, nMembers 6).
+DO $$
+DECLARE a uuid := pg_temp.t('Alpha'); st jsonb := pg_temp.state();
+BEGIN
+  PERFORM pg_temp.tok('T05b TS', a, 3, 'role', NULL, 6);
+  PERFORM pg_temp.tok('T05b AM', a, 9, 'role', NULL, 6);
+  PERFORM pg_temp.dn('T05b', 14, ARRAY[5, 8, 9, 10]);
+  IF pg_temp.state() IS DISTINCT FROM st THEN
+    RAISE EXCEPTION 'FAIL T05b a role call with no active team change wrote something: %', pg_temp.diff(st, pg_temp.state());
+  END IF;
+  PERFORM pg_temp.dd('T05b');
+  RAISE NOTICE 'PASS T05b From role where the team has no active change: nothing written, an older per-person denial kept: OK';
 END $$;
 
 -- T09 (Review Focus 4) the people a team change never applies to: Allow on CT (2), which u15 holds an older denial of,
@@ -1517,6 +1532,62 @@ BEGIN
   RAISE NOTICE 'PASS T24 old per-user call with the team''s own value (or the role''s, with no team change): recorded as role: OK';
 END $$;
 
+-- T25 et_user_overrides_apply skips the team part when the case has no active team change (one EXISTS), so a case
+--     without team changes costs what it cost before this migration. et_team_perm_verdict is made to raise, each time
+--     inside a block that is undone: apply for c2 (no team change; member u8) runs through without reaching it; apply
+--     for c1 (Alpha's Allow RT is active) reaches it. Nothing stays changed.
+DO $$
+DECLARE st jsonb := pg_temp.state(); msg text;
+BEGIN
+  BEGIN
+    CREATE OR REPLACE FUNCTION public.et_team_perm_verdict(p_case uuid, p_user uuid) RETURNS TABLE("nPMid" int, "bAllow" boolean)
+      LANGUAGE plpgsql STABLE AS $f$ BEGIN RAISE EXCEPTION 'T25 verdict reached'; END $f$;
+    PERFORM public.et_user_overrides_apply(pg_temp.c(2), NULL);
+    RAISE EXCEPTION 'T25 c2 done';
+  EXCEPTION WHEN raise_exception THEN msg := SQLERRM;
+  END;
+  IF msg IS DISTINCT FROM 'T25 c2 done' THEN RAISE EXCEPTION 'FAIL T25 apply for a case without team changes: %', msg; END IF;
+  msg := NULL;
+  BEGIN
+    CREATE OR REPLACE FUNCTION public.et_team_perm_verdict(p_case uuid, p_user uuid) RETURNS TABLE("nPMid" int, "bAllow" boolean)
+      LANGUAGE plpgsql STABLE AS $f$ BEGIN RAISE EXCEPTION 'T25 verdict reached'; END $f$;
+    PERFORM public.et_user_overrides_apply(pg_temp.c(1), ARRAY[pg_temp.u(12)]);
+    RAISE EXCEPTION 'T25 c1 done';
+  EXCEPTION WHEN raise_exception THEN msg := SQLERRM;
+  END;
+  IF msg IS DISTINCT FROM 'T25 verdict reached' THEN RAISE EXCEPTION 'FAIL T25 apply for a case with a team change: %', msg; END IF;
+  IF pg_temp.state() IS DISTINCT FROM st THEN RAISE EXCEPTION 'FAIL T25 something stayed changed: %', pg_temp.diff(st, pg_temp.state()); END IF;
+  RAISE NOTICE 'PASS T25 et_user_overrides_apply: no team part for a case without an active team change: OK';
+END $$;
+
+-- T26 a team removed while one of its members stays in the case on another team (two "TeamRelation" rows, the older
+--     shape; the reviewer's probe 2): u27 joins Echo (Default User) and also holds Case Admin through a second row on
+--     Delta; Echo allows RT, u27 is skipped while a Case Admin (RT stays denied). Delta (no change of its own) is removed
+--     by the super admin: u27 stays on Echo as Default User and gets Echo's Allow RT. Then Echo's RT back to the role.
+DO $$
+DECLARE dl uuid; ec uuid; r jsonb;
+BEGIN
+  PERFORM pg_temp.mkteam('Delta'); PERFORM pg_temp.mkteam('Echo');
+  dl := pg_temp.t('Delta'); ec := pg_temp.t('Echo');
+  PERFORM pg_temp.utm(27, ec, NULL);
+  PERFORM pg_temp.dn('T26 joined', 27, ARRAY[5, 8, 15]);
+  INSERT INTO public."TeamRelation" ("nCaseid", "nTeamid", "nUserid", "nRoleid", "cStatus", "dModifyDt")
+  VALUES (pg_temp.c(1), dl, pg_temp.u(27), pg_temp.ca(), 'A', '2026-06-01');
+  PERFORM pg_temp.tok('T26', ec, 15, 'allow', 'allow', 1);
+  IF pg_temp.vd(27) <> '{}' THEN RAISE EXCEPTION 'FAIL T26 a verdict for u27 while a Case Admin: %', pg_temp.vd(27); END IF;
+  PERFORM pg_temp.dn('T26 Case Admin', 27, ARRAY[5, 8, 15]);
+  r := pg_temp.tb(0, jsonb_build_object('permission', 'D', 'nTeamid', dl));
+  IF r IS DISTINCT FROM '{"msg": 1, "value": "Team deleted"}'::jsonb THEN RAISE EXCEPTION 'FAIL T26 answer %', r; END IF;
+  IF pg_temp.trc(27) <> 1 OR pg_temp.tm(27) IS DISTINCT FROM ec OR pg_temp.rl(27) IS DISTINCT FROM pg_temp.du() THEN RAISE EXCEPTION 'FAIL T26 u27 rows'; END IF;
+  IF pg_temp.vd(27) IS DISTINCT FROM ARRAY['15:allow'] THEN RAISE EXCEPTION 'FAIL T26 verdict %', pg_temp.vd(27); END IF;
+  PERFORM pg_temp.dn('T26 stays', 27, ARRAY[5, 8]);
+  PERFORM pg_temp.dd('T26 removed');
+  PERFORM pg_temp.tok('T26', ec, 15, 'role', NULL, 1);
+  PERFORM pg_temp.dn('T26 end', 27, ARRAY[5, 8, 15]);
+  PERFORM pg_temp.dd('T26 end');
+  RAISE NOTICE 'PASS T26 a team removed: a member who stays on another team gets that team''s layer (also one who was a Case Admin only through the removed team): OK';
+END $$;
+
 -- U the up script once more, now that teams have changes: nothing changed.
 CALL pg_temp.mark('U');
 \ir 2026-12-08d_team_permission_override.up.sql
@@ -1601,4 +1672,4 @@ BEGIN
   RAISE NOTICE 'PASS T19 D2 up again after the rollback: the same hashes, the tables back and empty, no existing row changed: OK';
 END $$;
 
-\echo 'ALL TESTS PASSED: 2026-12-08d_team_permission_override (GC G0 G1a-G1k G2 T01 T02 CY T03 T04 T05 T09 T06 T07 T08 T10 T11 T14 T12 T13 T15 T16 T17 T17b T18 T20 T21 T22 T23 T24 U T19): OK'
+\echo 'ALL TESTS PASSED: 2026-12-08d_team_permission_override (GC G0 G1a-G1k G2 T01 T02 CY T03 T04 T05 T05b T09 T06 T07 T08 T10 T11 T14 T12 T13 T15 T16 T17 T17b T18 T20 T21 T22 T23 T24 T25 T26 U T19): OK'

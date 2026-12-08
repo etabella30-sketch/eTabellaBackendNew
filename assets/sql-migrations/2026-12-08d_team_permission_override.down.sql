@@ -39,19 +39,19 @@
 --   1. Drift guard: the live body of each of the fourteen functions is hashed as
 --      md5(btrim(regexp_replace(prosrc, '\s+', ' ', 'g'))) and the script runs only when all are the bodies the up script
 --      wrote:
---        et_user_overrides_apply(uuid, uuid[])                 d09fd4468e86cb0c296bc86967c55d13
+--        et_user_overrides_apply(uuid, uuid[])                 1014cfc790777295115b0d56ec2ee7c7
 --        et_pm_user_modules(json, refcursor)                   b899551278bba3e7918ceef9b80d05df
 --        et_user_override_drift(uuid)                          713e727093b252d4af9553ea44ce2b04
 --        et_user_team_management(json, refcursor)              2603a5df3df3bf87d76a07680c869044
 --        et_admin_case_teamsetup(json, refcursor)              dfa8415343e38db907ca4919cc0e7f08
---        et_teambuilder(json, refcursor)                       93fe1f5c826ef8d36fa2c01825750e7d
+--        et_teambuilder(json, refcursor)                       49144d1b8763ad3b77555e9ad1e54fd5
 --        et_teams(json, refcursor)                             84f75f88c2ad0a86444af9698773bfed
 --        et_pm_update_modules(json, refcursor)                 e77d529a5e40ee21fd4f201d22983ca1
 --        et_pm_reset_permission(json, refcursor)               bea9107e9cefb26fc01d914f1b82efe4
 --        et_global_userrole_set(json, refcursor)               ac6713af943276adc1fffd17b5387034
 --        et_team_perm_verdict(uuid, uuid)                      8fafa47304927c0dc0d61277d2808e0a
 --        et_perm_recompute(uuid, uuid[], integer[])            19500f5abdd2e6512a5e0de8f959c38d
---        et_pm_team_override_set(json, refcursor)              14d61509a2a1caade2f5d916d555907f
+--        et_pm_team_override_set(json, refcursor)              92fa014da49c5585b207715f807ddce8
 --        et_pm_team_modules(json, refcursor)                   c7778fdd79657b846774e79c0c85273e
 --      Any other body (a hand edit, a later migration's version) or a missing function stops with "Drift" and nothing is
 --      changed, so the rollback never drops or overwrites a function it did not write.
@@ -75,19 +75,19 @@ BEGIN
   END IF;
   -- Drift guard (see the header): only over the up script's own bodies.
   FOR f IN SELECT * FROM (VALUES
-      ('public.et_user_overrides_apply(uuid, uuid[])',         'd09fd4468e86cb0c296bc86967c55d13'),
+      ('public.et_user_overrides_apply(uuid, uuid[])',         '1014cfc790777295115b0d56ec2ee7c7'),
       ('public.et_pm_user_modules(json, refcursor)',           'b899551278bba3e7918ceef9b80d05df'),
       ('public.et_user_override_drift(uuid)',                  '713e727093b252d4af9553ea44ce2b04'),
       ('public.et_user_team_management(json, refcursor)',      '2603a5df3df3bf87d76a07680c869044'),
       ('public.et_admin_case_teamsetup(json, refcursor)',      'dfa8415343e38db907ca4919cc0e7f08'),
-      ('public.et_teambuilder(json, refcursor)',               '93fe1f5c826ef8d36fa2c01825750e7d'),
+      ('public.et_teambuilder(json, refcursor)',               '49144d1b8763ad3b77555e9ad1e54fd5'),
       ('public.et_teams(json, refcursor)',                     '84f75f88c2ad0a86444af9698773bfed'),
       ('public.et_pm_update_modules(json, refcursor)',         'e77d529a5e40ee21fd4f201d22983ca1'),
       ('public.et_pm_reset_permission(json, refcursor)',       'bea9107e9cefb26fc01d914f1b82efe4'),
       ('public.et_global_userrole_set(json, refcursor)',       'ac6713af943276adc1fffd17b5387034'),
       ('public.et_team_perm_verdict(uuid, uuid)',              '8fafa47304927c0dc0d61277d2808e0a'),
       ('public.et_perm_recompute(uuid, uuid[], integer[])',    '19500f5abdd2e6512a5e0de8f959c38d'),
-      ('public.et_pm_team_override_set(json, refcursor)',      '14d61509a2a1caade2f5d916d555907f'),
+      ('public.et_pm_team_override_set(json, refcursor)',      '92fa014da49c5585b207715f807ddce8'),
       ('public.et_pm_team_modules(json, refcursor)',           'c7778fdd79657b846774e79c0c85273e')) v(sig, own) LOOP
     SELECT md5(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) INTO live
       FROM pg_proc p WHERE p.oid = to_regprocedure(f.sig);

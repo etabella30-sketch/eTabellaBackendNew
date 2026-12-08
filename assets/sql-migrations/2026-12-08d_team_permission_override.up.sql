@@ -62,6 +62,8 @@
 --           'allow' / 'deny': the team's row for the permission is inserted, or updated to that state and active;
 --           'role': an active row is made inactive (who, when); no row is made when there is none;
 --           then one log row, then et_perm_recompute(case, members of the team, ARRAY[permission]).
+--           'role' when the team has no active change on that permission is a no-op: nothing is written (no row, no log
+--           row, no recompute: an older per-person difference on it stays); the answer is the same success row.
 --         Who may call it (super admin, or Case Admin of the case) is decided by coreapi.
 --     et_pm_team_modules(parameter json, ref1 refcursor) RETURNS SETOF refcursor
 --         in { nCaseid, nTeamid (absent for a team not created yet), nRoleid (optional: the role picked in the dialog) }.
@@ -74,7 +76,8 @@
 --         The team layer first: for each person of the case (p_users NULL = everyone) and each permission with a team
 --         verdict, where the person has no active change of their own on it: an Allow removes the denial row(s), a Deny
 --         adds one when there is none. Then the person layer, as before. The six role-level writers (Migration B) call
---         it, so a role toggle, a role reset and the global apply keep a team change.
+--         it, so a role toggle, a role reset and the global apply keep a team change. The team part is skipped when the
+--         case has no active team change (one EXISTS): such a case costs what it cost before.
 --     et_user_override_drift(uuid)                previous body: 2026-12-08_user_permission_override.up.sql
 --         As before, plus a team effect that is missing: 'team-allow-but-denied' / 'team-deny-but-allowed' (people on a
 --         team with an active change, no own active change on that permission).
@@ -91,7 +94,8 @@
 --         'D' (after its refusals): the three keys; the team's active changes are marked inactive (who, when; no row
 --         removed) and ONE log row 'cleared-team-removed' (no module) is written; the members who leave the case with
 --         the team are recomputed before their membership rows go (their remaining rows then hold the role's value), the
---         members who stay in the case (on another team too) after.
+--         members who stay in the case (on another team too) after. Then every member who stays in the case gets
+--         et_user_overrides_apply (the layer of the team(s) they stay on), also when the removed team had no change.
 --     et_teams(json, refcursor)                   previous body: 2026-12-08c_team_default_role.up.sql
 --         Each row gains "nPermChanges" int: the number of the team's active changes.
 --     et_global_userrole_set(json, refcursor)     previous body: 2026-12-08b_override_survives_role_writes.up.sql
@@ -133,19 +137,19 @@
 -- Before creating anything the script hashes the live body of each function, if there is one, as
 -- md5(btrim(regexp_replace(prosrc, '\s+', ' ', 'g'))) and runs only when:
 --   function                                              previous body                      this script's own
---   et_user_overrides_apply(uuid, uuid[])                 20daf3df210d024be06cf8b555fb437a   d09fd4468e86cb0c296bc86967c55d13
+--   et_user_overrides_apply(uuid, uuid[])                 20daf3df210d024be06cf8b555fb437a   1014cfc790777295115b0d56ec2ee7c7
 --   et_pm_user_modules(json, refcursor)                   d7ee6dbedd41ffc70d224d367dc2a419   b899551278bba3e7918ceef9b80d05df
 --   et_user_override_drift(uuid)                          1bacc83581f25a3e3b1cb12d115f7d56   713e727093b252d4af9553ea44ce2b04
 --   et_user_team_management(json, refcursor)              9d1e170da5aace729965b2abd09ffc01   2603a5df3df3bf87d76a07680c869044
 --   et_admin_case_teamsetup(json, refcursor)              961562bed59bb493fa69b00169376c4c   dfa8415343e38db907ca4919cc0e7f08
---   et_teambuilder(json, refcursor)                       447eadf4b303347c716f84a19fa73865   93fe1f5c826ef8d36fa2c01825750e7d
+--   et_teambuilder(json, refcursor)                       447eadf4b303347c716f84a19fa73865   49144d1b8763ad3b77555e9ad1e54fd5
 --   et_teams(json, refcursor)                             ea48543aece9653edf73566f3d08b69c   84f75f88c2ad0a86444af9698773bfed
 --   et_pm_update_modules(json, refcursor)                 4a8be982853c0078b29959da3be8cdc1   e77d529a5e40ee21fd4f201d22983ca1
 --   et_pm_reset_permission(json, refcursor)               07ee724dcf4bee710cbc6356f0a8e1bd   bea9107e9cefb26fc01d914f1b82efe4
 --   et_global_userrole_set(json, refcursor)               632efb211492c92e0137082d7db3f037   ac6713af943276adc1fffd17b5387034
 --   et_team_perm_verdict(uuid, uuid)                    (missing)                          8fafa47304927c0dc0d61277d2808e0a
 --   et_perm_recompute(uuid, uuid[], integer[])            (missing)                          19500f5abdd2e6512a5e0de8f959c38d
---   et_pm_team_override_set(json, refcursor)              (missing)                          14d61509a2a1caade2f5d916d555907f
+--   et_pm_team_override_set(json, refcursor)              (missing)                          92fa014da49c5585b207715f807ddce8
 --   et_pm_team_modules(json, refcursor)                   (missing)                          c7778fdd79657b846774e79c0c85273e
 -- Each must have its previous body (first run) or this script's own (a second run changes nothing). Anything else (a
 -- hand edit, a function of that name made by someone else, a later migration's version) stops with "Drift". On a first
@@ -158,19 +162,19 @@
 --               WHEN md5(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) = f.own THEN 'already'
 --               WHEN md5(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) = f.prev THEN 'previous'
 --               ELSE 'differs' END AS state
---     FROM (VALUES ('public.et_user_overrides_apply(uuid, uuid[])', '20daf3df210d024be06cf8b555fb437a', 'd09fd4468e86cb0c296bc86967c55d13'),
+--     FROM (VALUES ('public.et_user_overrides_apply(uuid, uuid[])', '20daf3df210d024be06cf8b555fb437a', '1014cfc790777295115b0d56ec2ee7c7'),
 --                  ('public.et_pm_user_modules(json, refcursor)', 'd7ee6dbedd41ffc70d224d367dc2a419', 'b899551278bba3e7918ceef9b80d05df'),
 --                  ('public.et_user_override_drift(uuid)', '1bacc83581f25a3e3b1cb12d115f7d56', '713e727093b252d4af9553ea44ce2b04'),
 --                  ('public.et_user_team_management(json, refcursor)', '9d1e170da5aace729965b2abd09ffc01', '2603a5df3df3bf87d76a07680c869044'),
 --                  ('public.et_admin_case_teamsetup(json, refcursor)', '961562bed59bb493fa69b00169376c4c', 'dfa8415343e38db907ca4919cc0e7f08'),
---                  ('public.et_teambuilder(json, refcursor)', '447eadf4b303347c716f84a19fa73865', '93fe1f5c826ef8d36fa2c01825750e7d'),
+--                  ('public.et_teambuilder(json, refcursor)', '447eadf4b303347c716f84a19fa73865', '49144d1b8763ad3b77555e9ad1e54fd5'),
 --                  ('public.et_teams(json, refcursor)', 'ea48543aece9653edf73566f3d08b69c', '84f75f88c2ad0a86444af9698773bfed'),
 --                  ('public.et_pm_update_modules(json, refcursor)', '4a8be982853c0078b29959da3be8cdc1', 'e77d529a5e40ee21fd4f201d22983ca1'),
 --                  ('public.et_pm_reset_permission(json, refcursor)', '07ee724dcf4bee710cbc6356f0a8e1bd', 'bea9107e9cefb26fc01d914f1b82efe4'),
 --                  ('public.et_global_userrole_set(json, refcursor)', '632efb211492c92e0137082d7db3f037', 'ac6713af943276adc1fffd17b5387034'),
 --                  ('public.et_team_perm_verdict(uuid, uuid)', NULL, '8fafa47304927c0dc0d61277d2808e0a'),
 --                  ('public.et_perm_recompute(uuid, uuid[], integer[])', NULL, '19500f5abdd2e6512a5e0de8f959c38d'),
---                  ('public.et_pm_team_override_set(json, refcursor)', NULL, '14d61509a2a1caade2f5d916d555907f'),
+--                  ('public.et_pm_team_override_set(json, refcursor)', NULL, '92fa014da49c5585b207715f807ddce8'),
 --                  ('public.et_pm_team_modules(json, refcursor)', NULL, 'c7778fdd79657b846774e79c0c85273e')) f(sig, prev, own)
 --     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(f.sig);
 --   SELECT to_regclass('public."TeamPermissionOverride"') AS override_table, to_regclass('public."TeamPermissionOverrideLog"') AS log_table;
@@ -198,19 +202,19 @@ DO $$
 DECLARE f record; live text; bad text;
 BEGIN
   FOR f IN SELECT * FROM (VALUES
-      ('public.et_user_overrides_apply(uuid, uuid[])',         '20daf3df210d024be06cf8b555fb437a', 'd09fd4468e86cb0c296bc86967c55d13'),
+      ('public.et_user_overrides_apply(uuid, uuid[])',         '20daf3df210d024be06cf8b555fb437a', '1014cfc790777295115b0d56ec2ee7c7'),
       ('public.et_pm_user_modules(json, refcursor)',           'd7ee6dbedd41ffc70d224d367dc2a419', 'b899551278bba3e7918ceef9b80d05df'),
       ('public.et_user_override_drift(uuid)',                  '1bacc83581f25a3e3b1cb12d115f7d56', '713e727093b252d4af9553ea44ce2b04'),
       ('public.et_user_team_management(json, refcursor)',      '9d1e170da5aace729965b2abd09ffc01', '2603a5df3df3bf87d76a07680c869044'),
       ('public.et_admin_case_teamsetup(json, refcursor)',      '961562bed59bb493fa69b00169376c4c', 'dfa8415343e38db907ca4919cc0e7f08'),
-      ('public.et_teambuilder(json, refcursor)',               '447eadf4b303347c716f84a19fa73865', '93fe1f5c826ef8d36fa2c01825750e7d'),
+      ('public.et_teambuilder(json, refcursor)',               '447eadf4b303347c716f84a19fa73865', '49144d1b8763ad3b77555e9ad1e54fd5'),
       ('public.et_teams(json, refcursor)',                     'ea48543aece9653edf73566f3d08b69c', '84f75f88c2ad0a86444af9698773bfed'),
       ('public.et_pm_update_modules(json, refcursor)',         '4a8be982853c0078b29959da3be8cdc1', 'e77d529a5e40ee21fd4f201d22983ca1'),
       ('public.et_pm_reset_permission(json, refcursor)',       '07ee724dcf4bee710cbc6356f0a8e1bd', 'bea9107e9cefb26fc01d914f1b82efe4'),
       ('public.et_global_userrole_set(json, refcursor)',       '632efb211492c92e0137082d7db3f037', 'ac6713af943276adc1fffd17b5387034'),
       ('public.et_team_perm_verdict(uuid, uuid)',              NULL, '8fafa47304927c0dc0d61277d2808e0a'),
       ('public.et_perm_recompute(uuid, uuid[], integer[])',    NULL, '19500f5abdd2e6512a5e0de8f959c38d'),
-      ('public.et_pm_team_override_set(json, refcursor)',      NULL, '14d61509a2a1caade2f5d916d555907f'),
+      ('public.et_pm_team_override_set(json, refcursor)',      NULL, '92fa014da49c5585b207715f807ddce8'),
       ('public.et_pm_team_modules(json, refcursor)',           NULL, 'c7778fdd79657b846774e79c0c85273e')) v(sig, prev, own) LOOP
     SELECT md5(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) INTO live
       FROM pg_proc p WHERE p.oid = to_regprocedure(f.sig);
@@ -321,26 +325,30 @@ BEGIN
   -- 2026-12-08d team changes: the team layer first. For each person of the case (named, or everyone) and each
   -- permission the team verdict decides (et_team_perm_verdict: none for a super admin or a Case Admin), where the
   -- person has no active change of their own on it: Allow removes the denial row(s), Deny adds one when there is none.
-  DELETE FROM public."UserPermission" up
-   USING (SELECT DISTINCT tr."nUserid" AS u FROM public."TeamRelation" tr
-           WHERE tr."nCaseid" = p_case AND tr."nUserid" IS NOT NULL
-             AND (p_users IS NULL OR tr."nUserid" = ANY (p_users))) m
-   CROSS JOIN LATERAL public.et_team_perm_verdict(p_case, m.u) v
-   WHERE v."bAllow"
-     AND NOT EXISTS (SELECT 1 FROM public."UserPermissionOverride" po
-                      WHERE po."nCaseid" = p_case AND po."nUserid" = m.u AND po."nPMid" = v."nPMid" AND po."bActive")
-     AND up."nCaseid" = p_case AND up."nUserid" = m.u AND up."nPMid" = v."nPMid";
-  INSERT INTO public."UserPermission" ("nCaseid", "nPMid", "nUserid", "dCreateDt")
-  SELECT p_case, v."nPMid", m.u, now()
-    FROM (SELECT DISTINCT tr."nUserid" AS u FROM public."TeamRelation" tr
-           WHERE tr."nCaseid" = p_case AND tr."nUserid" IS NOT NULL
-             AND (p_users IS NULL OR tr."nUserid" = ANY (p_users))) m
-   CROSS JOIN LATERAL public.et_team_perm_verdict(p_case, m.u) v
-   WHERE NOT v."bAllow"
-     AND NOT EXISTS (SELECT 1 FROM public."UserPermissionOverride" po
-                      WHERE po."nCaseid" = p_case AND po."nUserid" = m.u AND po."nPMid" = v."nPMid" AND po."bActive")
-     AND NOT EXISTS (SELECT 1 FROM public."UserPermission" up
-                      WHERE up."nCaseid" = p_case AND up."nUserid" = m.u AND up."nPMid" = v."nPMid");
+  -- Skipped entirely when the case has no active team change (one EXISTS on the partial index): a case without team
+  -- changes costs what it cost before this migration.
+  IF EXISTS (SELECT 1 FROM public."TeamPermissionOverride" t WHERE t."nCaseid" = p_case AND t."bActive") THEN
+    DELETE FROM public."UserPermission" up
+     USING (SELECT DISTINCT tr."nUserid" AS u FROM public."TeamRelation" tr
+             WHERE tr."nCaseid" = p_case AND tr."nUserid" IS NOT NULL
+               AND (p_users IS NULL OR tr."nUserid" = ANY (p_users))) m
+     CROSS JOIN LATERAL public.et_team_perm_verdict(p_case, m.u) v
+     WHERE v."bAllow"
+       AND NOT EXISTS (SELECT 1 FROM public."UserPermissionOverride" po
+                        WHERE po."nCaseid" = p_case AND po."nUserid" = m.u AND po."nPMid" = v."nPMid" AND po."bActive")
+       AND up."nCaseid" = p_case AND up."nUserid" = m.u AND up."nPMid" = v."nPMid";
+    INSERT INTO public."UserPermission" ("nCaseid", "nPMid", "nUserid", "dCreateDt")
+    SELECT p_case, v."nPMid", m.u, now()
+      FROM (SELECT DISTINCT tr."nUserid" AS u FROM public."TeamRelation" tr
+             WHERE tr."nCaseid" = p_case AND tr."nUserid" IS NOT NULL
+               AND (p_users IS NULL OR tr."nUserid" = ANY (p_users))) m
+     CROSS JOIN LATERAL public.et_team_perm_verdict(p_case, m.u) v
+     WHERE NOT v."bAllow"
+       AND NOT EXISTS (SELECT 1 FROM public."UserPermissionOverride" po
+                        WHERE po."nCaseid" = p_case AND po."nUserid" = m.u AND po."nPMid" = v."nPMid" AND po."bActive")
+       AND NOT EXISTS (SELECT 1 FROM public."UserPermission" up
+                        WHERE up."nCaseid" = p_case AND up."nUserid" = m.u AND up."nPMid" = v."nPMid");
+  END IF;
   -- Then the person layer, as before.
   -- Allow: the person's denial row(s) of that permission go.
   DELETE FROM public."UserPermission" up
@@ -447,7 +455,7 @@ DECLARE
   v_master uuid; v_case uuid; v_team uuid; v_pm int; v_ok boolean := true;
   v_pm_t text := btrim(COALESCE(parameter->>'nPMid', ''));
   v_state text := parameter->>'cState';
-  v_refuse text; v_members uuid[]; o_override text;
+  v_refuse text; v_members uuid[]; o_override text; v_changed int := 1;
 BEGIN
   BEGIN
     v_master := NULLIF(parameter->>'nMasterid', '')::uuid;
@@ -483,19 +491,25 @@ BEGIN
     UPDATE public."TeamPermissionOverride" o
        SET "bActive" = false, "nUpdateId" = v_master, "dUpdateDt" = now()
      WHERE o."nCaseid" = v_case AND o."nTeamid" = v_team AND o."nPMid" = v_pm AND o."bActive";
+    GET DIAGNOSTICS v_changed = ROW_COUNT;
   ELSE
     INSERT INTO public."TeamPermissionOverride" ("nCaseid", "nTeamid", "nPMid", "bAllow", "bActive", "nCreateId", "nUpdateId", "dUpdateDt")
     VALUES (v_case, v_team, v_pm, v_state = 'allow', true, v_master, v_master, now())
     ON CONFLICT ("nCaseid", "nTeamid", "nPMid")
     DO UPDATE SET "bAllow" = EXCLUDED."bAllow", "bActive" = true, "nUpdateId" = EXCLUDED."nUpdateId", "dUpdateDt" = EXCLUDED."dUpdateDt";
   END IF;
-  INSERT INTO public."TeamPermissionOverrideLog" ("nCaseid", "nTeamid", "nPMid", "cAction", "nMasterid")
-  VALUES (v_case, v_team, v_pm, v_state, v_master);
-  -- The team's members in the case (any status), then that one permission for them (skipped people are left as they are).
+  -- The team's members in the case (any status).
   SELECT array_agg(DISTINCT tr."nUserid") INTO v_members
     FROM public."TeamRelation" tr
    WHERE tr."nCaseid" = v_case AND tr."nTeamid" = v_team AND tr."nUserid" IS NOT NULL;
-  PERFORM public.et_perm_recompute(v_case, v_members, ARRAY[v_pm]);
+  -- 'role' where the team has no active change on the permission (no row made inactive) is a no-op: no log row and no
+  -- recompute, so an older per-person difference on that permission stays (decision D8). Otherwise one log row, then
+  -- that one permission for the members (skipped people are left as they are).
+  IF v_changed > 0 THEN
+    INSERT INTO public."TeamPermissionOverrideLog" ("nCaseid", "nTeamid", "nPMid", "cAction", "nMasterid")
+    VALUES (v_case, v_team, v_pm, v_state, v_master);
+    PERFORM public.et_perm_recompute(v_case, v_members, ARRAY[v_pm]);
+  END IF;
 
   SELECT CASE WHEN o."bAllow" THEN 'allow' ELSE 'deny' END INTO o_override
     FROM public."TeamPermissionOverride" o
@@ -968,7 +982,8 @@ END;
 $function$;
 
 -- Replaced (previous body: 2026-12-08c_team_default_role.up.sql): 'D' marks the team's changes inactive, logs
--- 'cleared-team-removed' and recomputes the members (those who leave the case before their rows go).
+-- 'cleared-team-removed' and recomputes the members (those who leave the case before their rows go); the members who
+-- stay in the case get et_user_overrides_apply after.
 CREATE OR REPLACE FUNCTION public.et_teambuilder(parameter json, ref refcursor)
  RETURNS refcursor
  LANGUAGE plpgsql
@@ -977,7 +992,7 @@ AS $function$
 declare nMasterid UUID;nCaseid UUID;cPermission text;
 nTeamid UUID;cTeamname text;cClr text;
 bHasDefault boolean; bBadDefault boolean := false; nDefaultRoleid UUID;
-aPermPms int[]; aPermUsers uuid[];
+aPermPms int[]; aPermUsers uuid[]; aMembers uuid[]; aStayers uuid[];
 BEGIN
 
 nMasterid := (parameter ->>'nMasterid')::UUID;
@@ -1093,6 +1108,8 @@ end if;
         perform pg_advisory_xact_lock_shared(hashtextextended('et_global_roles', 0));
         perform pg_advisory_xact_lock(hashtextextended('et_case_rolebuilder:' || nCaseid::text, 0));
         perform pg_advisory_xact_lock(hashtextextended('et_user_perm:' || nCaseid::text, 0));
+        aMembers := (select array_agg(distinct tr."nUserid") from "TeamRelation" tr
+                      where tr."nCaseid" = nCaseid and tr."nTeamid" = nTeamid and tr."nUserid" is not null);
         with ch as (
             update public."TeamPermissionOverride" o
                set "bActive" = false, "nUpdateId" = nMasterid, "dUpdateDt" = now()
@@ -1103,8 +1120,7 @@ end if;
         if aPermPms is not null then
             insert into public."TeamPermissionOverrideLog" ("nCaseid", "nTeamid", "nPMid", "cAction", "nMasterid")
             values (nCaseid, nTeamid, null, 'cleared-team-removed', nMasterid);
-            aPermUsers := (select array_agg(distinct tr."nUserid") from "TeamRelation" tr
-                            where tr."nCaseid" = nCaseid and tr."nTeamid" = nTeamid and tr."nUserid" is not null);
+            aPermUsers := aMembers;
             perform public.et_perm_recompute(nCaseid,
                       (select array_agg(lv.u) from unnest(aPermUsers) as lv(u)
                         where not exists (select 1 from "TeamRelation" ot
@@ -1122,8 +1138,15 @@ end if;
         -- 2026-12-08d team permission changes: the members still in the case (on another team), now that their rows of
         -- this team are gone (nothing when the team had no active change).
         perform public.et_perm_recompute(nCaseid, aPermUsers, aPermPms);
+        -- Every member still in the case gets the layer of the team(s) they stay on, and their own changes, again (also
+        -- when the removed team had no change: one who held Case Admin only through this team is no longer skipped).
+        aStayers := (select array_agg(distinct ot."nUserid") from "TeamRelation" ot
+                      where ot."nCaseid" = nCaseid and ot."nUserid" = any (aMembers));
+        if aStayers is not null then
+            perform public.et_user_overrides_apply(nCaseid, aStayers);
+        end if;
 
-        open ref for 
+        open ref for
             select 1 as msg,'Team deleted' as value;
     end if;
 
