@@ -169,66 +169,32 @@ export class BundleCreationService {
     }
 
 
-    async deleteBundles(body: DeleteBundlesReq): Promise<DeleteBundlesRes> {
-        debugger;
-        let res = await this.db.executeRef('delete_bundles', body);
-        if (res.success) {
-            const files = res.data[0][0]["jDelfiles"] || [];
-            this.sendNotification(body.nMasterid, body.nCaseid, true, 0)
-            if (files.length) {
-                await this.deleteFileQueue.add({ jFiles: files }, { removeOnComplete: true, removeOnFail: true, timeout: 1000 * 60 * 60 * 1, attempts: 3, backoff: 1000 * 60 * 5 }); //
-            }
-
-            return res.data[0][0];
-        } else {
-            return { msg: -1, value: 'Failed to update', error: res.error }
-        }
+    /**
+     * The four legacy routes deletebundles, copybundles, cutbundles and undobundles are switched off (security
+     * findings V1 / V2, owner's decision 2026-12-08). Their procedures (et_delete_bundles, et_copy_bundles,
+     * et_cut_bundles, et_undo_bundles) act on file and folder ids alone, with no case, owner or role check, so any
+     * signed-in account could delete, copy or move the documents of any case. No 3.0 screen calls them: Admin > Case >
+     * Documents uses moveFiles / copyFiles below, which check the caller and every id. Nobody is let through here,
+     * super admin included; a route that is needed again must come back with its own checks.
+     */
+    private refuseLegacyBundleRoute(): never {
+        throw new ForbiddenException({ msg: -1, value: 'This action is no longer available.' });
     }
 
-
-    async copyBundles(body: PasteBundlesReq): Promise<PasteBundlesRes> {
-        let res = await this.db.executeRef('copy_bundles', body)
-        if (res.success) {
-            console.log('Background task completed successfully');
-            try {
-                const files = res.data[0][0]["jCopyFiles"] || [];
-                if (files.length) {
-                    this.copyFileQueue.add({ jFiles: files }, { removeOnComplete: true, removeOnFail: false, timeout: 1000 * 60 * 60 * 1, attempts: 3, backoff: 1000 * 60 * 5 }).then(e => {
-                        console.log('copy added successfully');
-                    }).catch((e) => {
-                        console.error('error copy file', e);
-                    }); //
-                } else {
-                    console.log('No files to copy');
-                }
-            } catch (error) {
-                console.error('error copy file 2 ', error);
-            }
-
-            return { msg: 1, value: 'File paste is processing', data: res.data[0][0] };
-        } else {
-            console.error('Background task failed', res.error);
-            return { msg: -1, value: 'File paste is failed' };
-        };
+    async deleteBundles(_body: DeleteBundlesReq): Promise<DeleteBundlesRes> {
+        return this.refuseLegacyBundleRoute();
     }
 
-    async cutBundles(body: PasteBundlesReq): Promise<PasteBundlesRes> {
-        let res = await this.db.executeRef('cut_bundles', body);
-        if (res.success) {
-            return res.data[0][0];
-        } else {
-            return { msg: -1, value: 'Failed to paste', error: res.error }
-        }
+    async copyBundles(_body: PasteBundlesReq): Promise<PasteBundlesRes> {
+        return this.refuseLegacyBundleRoute();
     }
 
+    async cutBundles(_body: PasteBundlesReq): Promise<PasteBundlesRes> {
+        return this.refuseLegacyBundleRoute();
+    }
 
-    async undoBundles(body: UndoBundlesReq): Promise<UndoBundlesRes> {
-        let res = await this.db.executeRef('undo_bundles', body);
-        if (res.success) {
-            return res.data[0][0];
-        } else {
-            return { msg: -1, value: 'Failed to paste', error: res.error }
-        }
+    async undoBundles(_body: UndoBundlesReq): Promise<UndoBundlesRes> {
+        return this.refuseLegacyBundleRoute();
     }
 
     async updateBundleDetail(body: updateBundleDetailReq): Promise<updateBundleDetailRes> {
