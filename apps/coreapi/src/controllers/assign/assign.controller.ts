@@ -8,6 +8,7 @@ import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { LogInterceptor } from '@app/global/interceptor/log.interceptor';
 import { ApiId } from '@app/global/decorator/apiid';
 import { CaseAccessAssignmentRoute } from '@app/permissions';
+import { assertCanAssignBundles, customBundleFileIds } from '../../services/assign/assign-bundle-gate';
 
 /** The refusal of an assign write that names a document the caller may not change (Task 26). */
 const DOCS_CHANGE_REFUSED = 'You are not permitted to change these documents';
@@ -34,17 +35,23 @@ export class AssignController {
     @Post('bundlesassignment')
     async bundlesAssignment(@Body() body: AssignBundlesReq): Promise<AssignBundlesRes> {
         console.log("alok", body);
+        // V2 (permission audit 2026-12-08): et_assign_bundles acts on ids alone; the target and every source are checked first.
+        await assertCanAssignBundles(this.db, body, 'assign');
         return await this.assignService.bundlesAssignment(body);
     }
 
 
     @Post('custombundlesassignment')
     async custombundlesAssignment(@Body() body: AssignCustomBundlesReq): Promise<AssignBundlesRes> {
+        // V2: et_assign_custombundles checks nothing and answers each document's storage path.
+        await assertCanAssignBundles(this.db, { ...body, jFolders: '{}' }, 'assign', customBundleFileIds(body?.jFiles));
         return await this.assignService.custombundlesAssignment(body);
     }
 
     @Post('bundlesunassignment')
     async bundlesUnAssignment(@Body() body: AssignBundlesReq): Promise<AssignBundlesRes> {
+        // V18: et_unassign_bundles deletes the named folders of whatever section it is given, the master bundle included.
+        await assertCanAssignBundles(this.db, body, 'unassign');
         return await this.assignService.bundlesUnAssignment(body);
     }
 
