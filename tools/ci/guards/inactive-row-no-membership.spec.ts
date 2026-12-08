@@ -55,6 +55,9 @@ const REVIEWED: Record<string, number> = {
   // The Case Admin TARGET protection (Task 27 I2): a Case Admin row of any status is protected from a non-super-admin
   // (demote, deactivate, limit, remove). Kept any-status on purpose: an inactive Case Admin reactivated regains the role.
   'apps/coreapi/src/services/team/case-admin-target.ts': 5,
+  // USER_PERMISSION_TARGET_SQL (2026-12-08): is the TARGET of a per-person permission write on the case at all (a row of
+  // any status), the same test et_pm_user_override_set makes. The caller's own access is CaseAdminMiddleware's, not this.
+  'apps/coreapi/src/services/permission/user-override-target.ts': 1,
   // The audit entry's "old value" read of the TARGET's rows (no access decision).
   'apps/coreapi/src/services/team/team-setup/access-limit-audit.ts': 1,
   // "bHasRow": tells a person made inactive ("revoked") from one never on the case; the decision column is the active one.
