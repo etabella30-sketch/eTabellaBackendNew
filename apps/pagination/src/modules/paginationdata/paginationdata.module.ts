@@ -56,7 +56,9 @@ export class PaginationdataModule implements NestModule {
                 .forRoutes(
                     { path: 'paginationdata/getpagination', method: RequestMethod.ALL },
                 );
-        // P-2: the write routes stamp PDFs / stop runs; Case Admin (or global admin) of the one case every id is in.
+        // P-2: the write routes stamp PDFs; Case Admin (or global admin) of the one case every id is in.
+        // stoppagination is not listed: the route itself runs the Task 21 rule (Case Admin of the job's case or a
+        // platform admin, the access limit, the audit entry), pinned by paginationdata.stop.access.spec.ts.
         // Registered after JwtMiddleware, which sets body.nMasterid from the token.
         consumer
             .apply(PaginationCaseAdminMiddleware)
@@ -64,7 +66,6 @@ export class PaginationdataModule implements NestModule {
                 { path: 'paginationdata/pagination', method: RequestMethod.POST },
                 { path: 'paginationdata/paginationNonPaginated', method: RequestMethod.POST },
                 { path: 'paginationdata/paginationSection', method: RequestMethod.POST },
-                { path: 'paginationdata/stoppagination', method: RequestMethod.POST },
             );
     }
 

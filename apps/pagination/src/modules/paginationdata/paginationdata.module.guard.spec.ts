@@ -23,8 +23,12 @@ describe('PaginationdataModule guards (P-2)', () => {
       { path: 'paginationdata/pagination', method: RequestMethod.POST },
       { path: 'paginationdata/paginationNonPaginated', method: RequestMethod.POST },
       { path: 'paginationdata/paginationSection', method: RequestMethod.POST },
-      { path: 'paginationdata/stoppagination', method: RequestMethod.POST },
     ]));
+  });
+
+  it('leaves stoppagination to the own Task 21 rule of that route (one refusal shape, access limit, audit entry)', () => {
+    const guarded = capture().find((a) => a.mw.includes(PaginationCaseAdminMiddleware));
+    expect(guarded!.routes).not.toContainEqual({ path: 'paginationdata/stoppagination', method: RequestMethod.POST });
   });
 
   it('keeps the existing Case Admin check on getpagination', () => {
