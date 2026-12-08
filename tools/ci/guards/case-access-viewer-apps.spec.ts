@@ -43,7 +43,7 @@ const GATED: Record<string, string[]> = {
     'POST /present/share/links', 'POST /present/tool/manage/request', 'POST /present/tool/manage/status', 'POST /present/tool/manage/user',
   ],
   pagination: [
-    'GET /paginationdata/getpagination', 'POST /paginationdata/pagination', 'POST /paginationdata/paginationNonPaginated',
+    'GET /paginationdata/getpagination', 'POST /paginationdata/pagination', 'POST /paginationdata/paginationNonPaginated', 'POST /paginationdata/paginationSection',
     'POST /paginationdata/stoppagination',
   ],
   hyperlink: ['GET /hyperlinks', 'POST /deephyperlink', 'POST /indexhyperlink', 'POST /starthyperlink'],
