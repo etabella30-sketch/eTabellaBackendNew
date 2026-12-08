@@ -184,6 +184,40 @@ describe('production TeamSetupModule access control', () => {
       expect(res.status).toBe(201);
       expect(db.executeRef).toHaveBeenCalledWith('teambuilder', expect.objectContaining({ nCaseid: CASE, nTeamid: TEAM_X, permission: 'E', nMasterid: USER }));
     });
+
+    // Team default role (2026-12-08): the role new members of the team get. A role id sets it, null clears it, and a
+    // request without the key leaves it as it is (et_teambuilder reads whether the key is present).
+    describe('default role of the team', () => {
+      const ROLE = '77777777-7777-4777-8777-777777777777';
+      const edit = async (extra: object) => {
+        asCaseAdmin();
+        db.rowQuery.mockResolvedValueOnce({ success: true, data: [{ nCaseid: CASE }] } as never);
+        return post({ nTeamid: TEAM_X, permission: 'E', ...extra });
+      };
+      const sent = () => (db.executeRef.mock.calls[0] as unknown[])[1] as Record<string, unknown>;
+
+      it('passes a role id on', async () => {
+        expect((await edit({ nDefaultRoleid: ROLE })).status).toBe(201);
+        expect(sent().nDefaultRoleid).toBe(ROLE);
+      });
+
+      it('passes null on as null (clear the default role)', async () => {
+        expect((await edit({ nDefaultRoleid: null })).status).toBe(201);
+        expect(sent()).toHaveProperty('nDefaultRoleid', null);
+      });
+
+      it('sends no key when the request has none (leave it unchanged)', async () => {
+        expect((await edit({})).status).toBe(201);
+        expect(JSON.parse(JSON.stringify(sent()))).not.toHaveProperty('nDefaultRoleid');
+      });
+
+      it.each([['text that is not a UUID', "x'; select 1"], ['an empty text', ''], ['a number', 7], ['a list', [ROLE]]])(
+        'refuses %s with a 400, before the database', async (_label, value) => {
+          const res = await edit({ nDefaultRoleid: value });
+          expect(res.status).toBe(400);
+          expect(db.executeRef).not.toHaveBeenCalled();
+        });
+    });
   });
 
   // Case roles (2026-12-04): rolelist names the case to add its custom roles; the caller comes from the token.

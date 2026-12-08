@@ -712,3 +712,38 @@ export class globalUserRoleSetRes {
   nRoleid?: string | null;
   nPreviousRoleid?: string | null;
 }
+
+/* ----- One person's own permissions in a case (2026-12-08) ----- */
+
+/** permission/useroverride: one permission of one person in one case. 'role' removes the person's own setting. */
+export class userOverrideReq {
+
+  @IsUUID()
+  nCaseid: string;
+
+  @IsUUID()
+  nUserid: string;
+
+  @IsInt()
+  @Min(1)
+  @Max(16)
+  nPMid: number;
+
+  @IsIn(['role', 'allow', 'deny'])
+  cState: 'role' | 'allow' | 'deny';
+
+  /** The token user (JwtMiddleware writes it over whatever the client sent). */
+  @IsOptional()
+  @IsUUID()
+  nMasterid?: string;
+
+}
+
+export class userOverrideRes {
+  msg: number;
+  value: string;
+  nUserid?: string;
+  nPMid?: number;
+  cOverride?: 'allow' | 'deny' | null;
+  bValue?: boolean;
+}

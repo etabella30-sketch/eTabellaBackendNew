@@ -2,7 +2,7 @@ import { Body, Controller, Get, Post, Query, Req, UseInterceptors, UsePipes, Val
 import { Request } from 'express';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { PermissionService } from '../../services/permission/permission/permission.service';
-import { enforcementListReq, enforcementRow, enforcementSetReq, enforcementSetRes, globalRoleApplyCheckedReq, globalRoleApplyReq, globalRoleApplyRes, globalRoleBuilderReq, globalRoleBuilderRes, globalRoleListReq, globalRoleRefusal, globalRoleRow, globalRoleTemplateReq, globalRoleTemplateRes, globalUserRoleSetReq, globalUserRoleSetRes, globalUserRolesReq, globalUserRolesRes, roleBuilderReq, roleBuilderRes, roleModuleReq, roleModuleRes, roleModuleResetReq, roleModuleUpdateReq, roleModuleUpdateRes, rolePermissionReq, roleStatusReq, roleStatusRes, userModuleReq, userModuleRes, userPermissionListReq, userPermissionReq, userQuotaReq, userQuotaRes, userStatusReq, userStatusRes } from '../../interfaces/permissions.interface';
+import { enforcementListReq, enforcementRow, enforcementSetReq, enforcementSetRes, globalRoleApplyCheckedReq, globalRoleApplyReq, globalRoleApplyRes, globalRoleBuilderReq, globalRoleBuilderRes, globalRoleListReq, globalRoleRefusal, globalRoleRow, globalRoleTemplateReq, globalRoleTemplateRes, globalUserRoleSetReq, globalUserRoleSetRes, globalUserRolesReq, globalUserRolesRes, roleBuilderReq, roleBuilderRes, roleModuleReq, roleModuleRes, roleModuleResetReq, roleModuleUpdateReq, roleModuleUpdateRes, rolePermissionReq, roleStatusReq, roleStatusRes, userModuleReq, userModuleRes, userOverrideReq, userOverrideRes, userPermissionListReq, userPermissionReq, userQuotaReq, userQuotaRes, userStatusReq, userStatusRes } from '../../interfaces/permissions.interface';
 import { LogInterceptor } from '@app/global/interceptor/log.interceptor';
 import { ApiId } from '@app/global/decorator/apiid';
 import { CallerIsAdmin } from '@app/global/case-access';
@@ -49,8 +49,8 @@ export class PermissionController {
     @Post('updatemodule')
     @UseInterceptors(LogInterceptor)
     @ApiId(55)
-    async updateModule(@Body() body: roleModuleUpdateReq): Promise<roleModuleUpdateRes> {
-        return await this.permissionService.updateModule(body);
+    async updateModule(@Body() body: roleModuleUpdateReq, @Req() req: Request): Promise<roleModuleUpdateRes> {
+        return await this.permissionService.updateModule(body, req);
     }
 
 
@@ -83,8 +83,8 @@ export class PermissionController {
     }
     
     @Post('resetpermission')
-    async resetPermission(@Body() body: roleModuleResetReq): Promise<userQuotaRes> {
-        return await this.permissionService.resetPermission(body);
+    async resetPermission(@Body() body: roleModuleResetReq, @Req() req: Request): Promise<userQuotaRes> {
+        return await this.permissionService.resetPermission(body, req);
     }
    
    
@@ -102,6 +102,16 @@ export class PermissionController {
     @UsePipes(strictPipe())
     async roleBuilder(@Body() body: roleBuilderReq): Promise<roleBuilderRes> {
         return await this.permissionService.roleBuilder(body);
+    }
+
+    /**
+     * Case admin of body.nCaseid (CaseAdminMiddleware): one permission of one person, 'role' | 'allow' | 'deny'.
+     * Never the caller's own; a Case Admin's only by a super admin (checked in the service before the procedure).
+     */
+    @Post('useroverride')
+    @UsePipes(strictPipe())
+    async setUserOverride(@Body() body: userOverrideReq, @Req() req: Request): Promise<userOverrideRes> {
+        return await this.permissionService.setUserOverride(body, req);
     }
 
     /** Super admin only (AdminMiddleware; excluded from CaseAdminMiddleware): every permission's release switch. */

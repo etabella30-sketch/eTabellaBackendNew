@@ -8,7 +8,8 @@ import { isDeadlock, isRolesBusy, rolesBusy } from '../roles-busy';
 import { CASE_ADMIN_ROLE_ID } from '@app/permissions';
 import { CASE_ADMINS_WITH_ROLE_SQL, caseAdminIds, caseAdminsOfCase, isSuperAdminRequest, refuseCaseAdminTargets } from '../../team/case-admin-target';
 import { sameId } from '../../team/team-access';
-import { enforcementListReq, enforcementRow, enforcementSetReq, enforcementSetRes, globalRoleApplyCheckedReq, globalRoleApplyReq, globalRoleApplyRes, globalRoleBuilderReq, globalRoleBuilderRes, globalRoleListReq, globalRoleRefusal, globalRoleRow, globalRoleTemplateReq, globalRoleTemplateRes, globalUserRoleSetReq, globalUserRoleSetRes, globalUserRolesReq, globalUserRolesRes, roleBuilderReq, roleBuilderRes, roleModuleReq, roleModuleRes, roleModuleResetReq, roleModuleUpdateReq, roleModuleUpdateRes, rolePermissionReq, roleStatusReq, roleStatusRes, userModuleReq, userPermissionListReq, userPermissionReq, userQuotaReq, userQuotaRes, userStatusReq, userStatusRes } from 'apps/coreapi/src/interfaces/permissions.interface';
+import { assertUserOverrideTarget } from '../user-override-target';
+import { enforcementListReq, enforcementRow, enforcementSetReq, enforcementSetRes, globalRoleApplyCheckedReq, globalRoleApplyReq, globalRoleApplyRes, globalRoleBuilderReq, globalRoleBuilderRes, globalRoleListReq, globalRoleRefusal, globalRoleRow, globalRoleTemplateReq, globalRoleTemplateRes, globalUserRoleSetReq, globalUserRoleSetRes, globalUserRolesReq, globalUserRolesRes, roleBuilderReq, roleBuilderRes, roleModuleReq, roleModuleRes, roleModuleResetReq, roleModuleUpdateReq, roleModuleUpdateRes, rolePermissionReq, roleStatusReq, roleStatusRes, userModuleReq, userOverrideReq, userOverrideRes, userPermissionListReq, userPermissionReq, userQuotaReq, userQuotaRes, userStatusReq, userStatusRes } from 'apps/coreapi/src/interfaces/permissions.interface';
 
 /** Global roles: what the client gets when the database call fails. Never the database's own text. */
 const GLOBAL_FAILED: globalRoleRefusal = { msg: -1, value: 'Failed' };
@@ -99,7 +100,25 @@ export class PermissionService {
         }
     }
 
-    async updateModule(body: roleModuleUpdateReq): Promise<roleModuleUpdateRes> {
+    /**
+     * One permission of one person in one case: 'role' (follow the role again), 'allow' or 'deny'. The target rule runs
+     * first; et_pm_user_override_set checks the caller and the target again and answers its own refusal row.
+     */
+    async setUserOverride(body: userOverrideReq, req?: Request): Promise<userOverrideRes> {
+        await assertUserOverrideTarget(this.db, req, body.nCaseid, body.nUserid, body.nMasterid);
+        const res = await this.db.executeRef('pm_user_override_set', body);
+        if (res.success) {
+            return res.data[0][0];
+        }
+        if (isRolesBusy(res.error)) {
+            return rolesBusy() as userOverrideRes;
+        }
+        return { msg: -1, value: 'updation failed' };
+    }
+
+    async updateModule(body: roleModuleUpdateReq, req?: Request): Promise<roleModuleUpdateRes> {
+        // A change for one person (not a role): never the caller's own, a Case Admin's only by a super admin.
+        if (body.nUserid) await assertUserOverrideTarget(this.db, req, body.nCaseid, body.nUserid, body.nMasterid);
         let res = await this.db.executeRef('pm_update_modules', body);
         if (res.success) {
             return res.data[0][0];
@@ -183,7 +202,12 @@ export class PermissionService {
         }
     }
     
-    async resetPermission(body: roleModuleResetReq): Promise<roleModuleUpdateRes> {
+    async resetPermission(body: roleModuleResetReq, req?: Request): Promise<roleModuleUpdateRes> {
+        if (body.nUserid) await assertUserOverrideTarget(this.db, req, body.nCaseid, body.nUserid, body.nMasterid);
+        return await this.runResetPermission(body);
+    }
+
+    private async runResetPermission(body: roleModuleResetReq): Promise<roleModuleUpdateRes> {
         let res = await this.db.executeRef('pm_reset_permission', body);
         if (res.success) {
             // Migration D: a busy global roles key comes back as the row { msg -1, value 'Roles are being updated, ...' }.

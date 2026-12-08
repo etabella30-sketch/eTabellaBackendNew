@@ -819,4 +819,56 @@ describe('production PermissionModule access control', () => {
       });
     });
   });
+  describe('POST permission/useroverride (one permission of one person)', () => {
+    const body = { nCaseid: CASE, nUserid: TARGET, nPMid: 3, cState: 'deny' };
+    const post = (b: object) => request(app.getHttpServer()).post('/permission/useroverride')
+      .set('Cookie', `access_token=${token()}`).send(b);
+
+    it('refuses an unsigned call and a member who is not case admin, before any write', async () => {
+      expect((await request(app.getHttpServer()).post('/permission/useroverride').send(body)).status).toBe(403);
+      const res = await post({ ...body, nMasterid: FORGED });
+      expect(res.status).toBe(403);
+      expect(res.body).toEqual({ message: 'Case Admin rights required' });
+      expect(db.executeRef).not.toHaveBeenCalled();
+    });
+
+    it('lets a case admin set it; the actor is the signed-in user, never a forged one', async () => {
+      caseAdmin = true;
+      const answer = { msg: 1, value: 'Updated', nUserid: TARGET, nPMid: 3, cOverride: 'deny', bValue: false };
+      db.executeRef.mockResolvedValueOnce({ success: true, data: [[answer]] });
+      const res = await post({ ...body, nMasterid: FORGED });
+      expect(res.status).toBe(201);
+      expect(res.body).toEqual(answer);
+      expect(db.executeRef).toHaveBeenCalledTimes(1);
+      expect(db.executeRef).toHaveBeenCalledWith('pm_user_override_set', { ...body, nMasterid: USER });
+    });
+
+    it('refuses the signed-in person as their own target, a super admin too, even with a forged actor', async () => {
+      for (const asSuper of [false, true]) {
+        caseAdmin = !asSuper; superAdmin = asSuper;
+        const res = await post({ ...body, nUserid: USER, nMasterid: FORGED });
+        expect(res.status).toBe(403);
+        expect(res.body).toEqual({ msg: -1, value: 'You cannot change your own permissions' });
+      }
+      expect(db.executeRef).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['a state other than role, allow or deny', { cState: 'grant' }],
+      ['no state', { cState: undefined }],
+      ['a permission number below 1', { nPMid: 0 }],
+      ['a permission number above 16', { nPMid: 17 }],
+      ['a permission number that is not whole', { nPMid: 2.5 }],
+      ['a permission number sent as text', { nPMid: "1; select 1" }],
+      ['a person id that is not a UUID', { nUserid: 'x' }],
+      ['no person id', { nUserid: undefined }],
+      ['a case id that is not a UUID', { nCaseid: 'case-1' }],
+      ['a field the route does not know', { bValue: true }],
+    ])('refuses %s with a 400 before the database (as a super admin)', async (_label, change) => {
+      superAdmin = true;
+      const res = await post({ ...body, ...change });
+      expect(res.status).toBe(400);
+      expect(db.executeRef).not.toHaveBeenCalled();
+    });
+  });
 });

@@ -34,6 +34,13 @@ export class TeamBuilderReq {
   @IsIn(['N', 'E'])
   permission: string;
 
+  /** The role new members of this team get (2026-12-08). A role id sets it, null clears it; with no key the team's
+   *  default role stays as it is. et_teambuilder checks that the role is a default role or a role of this case. */
+  @ApiProperty({ example: null, description: 'Default role of new members: role id, null (none) or absent (unchanged)', required: false })
+  @ValidateIf((o) => o.nDefaultRoleid !== undefined && o.nDefaultRoleid !== null)
+  @IsUUID()
+  nDefaultRoleid?: string | null;
+
   @IsItUUID()
   nMasterid?: string;
 
