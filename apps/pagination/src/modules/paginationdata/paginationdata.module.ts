@@ -12,11 +12,8 @@ import { KafkaModule } from '@app/global/modules/kafka.module';
 import { SharedModule } from '../shared/shared.module';
 import { CaseAdminMiddleware } from '@app/global/middleware/case.admin.middleware';
 import { DeleteProcessor } from '../../processor/filedelete.process';
-<<<<<<< HEAD
 import { EventLogService } from '@app/global/utility/event-log/event-log.service';
-=======
 import { PaginationCaseAdminMiddleware } from '../../auth/pagination-access';
->>>>>>> bb64bcf73
 
 @Module({
     imports: [SharedModule, KafkaModule.register('etabella-pagination', 'pagination-group'),
