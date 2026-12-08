@@ -1,5 +1,6 @@
 import { DbService } from '@app/global/db/pg/db.service';
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
+import { unsafeFactListQuery, unsafeFilteredListQuery } from '@app/api-kernel';
 import { AllListReq, CompanyParams, DocListReq, FactCompParams, FactLinkListReq, FactListReq, HistoryDeleteReq, HistoryExistReq, HistoryInsertReq, MarknavUserlistReq, MarknavUserlistRes, quickMarkParams } from '../../interfaces/marknav.interface';
 import { schemaType } from '@app/global/interfaces/db.interface';
 import { ownMarkCursors } from '@app/permissions';
@@ -49,6 +50,8 @@ export class MarknavService {
   }
 
   async getFactlist(query: FactListReq, own?: OwnRowsOption): Promise<any> {
+    // et_navigate_factlist glues cFType and the filter into its SQL (security finding V3): refuse what could leave its place.
+    if (unsafeFactListQuery(query as unknown as Record<string, unknown>)) throw new BadRequestException({ msg: -1, value: 'This request is not valid.' });
     query['ref'] = 3;
     // if(query.cFType != 'QF'){
     // let factIds = await this.openFga.listViewableFactIds(query.nUserid);
@@ -87,6 +90,7 @@ export class MarknavService {
   }
 
   async getFactByCompany(query: FactCompParams, own?: OwnRowsOption): Promise<any> {
+    if (unsafeFilteredListQuery(query as unknown as Record<string, unknown>)) throw new BadRequestException({ msg: -1, value: 'This request is not valid.' });
     query['ref'] = 3;
     // let factIds = await this.openFga.listViewableFactIds(query.nUserid);
     // query['jFactids'] = factIds;

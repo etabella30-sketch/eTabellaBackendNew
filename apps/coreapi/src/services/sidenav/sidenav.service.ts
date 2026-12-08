@@ -1,5 +1,6 @@
 import { DbService } from '@app/global/db/pg/db.service';
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
+import { unsafeContactListQuery, unsafeFilteredListQuery } from '@app/api-kernel';
 import { fileContact, sidenaveData, taskFileReq, tasksbyissues, taskStatusUpdate } from '../../interfaces/sidenav.interface';
 import { assertTaskAccess } from '../task/task-access';
 // import { ContactFgaService } from '../contact-fga/contact-fga.service';
@@ -36,6 +37,8 @@ export class SidenavService {
 
 
   async getDataByFunction(query: sidenaveData, fn_name: string): Promise<any[]> {
+    // These procedures hand jFilter to the SQL filter builder (security finding V3): refuse what could leave its place.
+    if (unsafeFilteredListQuery(query as unknown as Record<string, unknown>)) throw new BadRequestException({ msg: -1, value: 'This request is not valid.' });
     if (fn_name == 'sidenave_tasks_filetasks') {
       // const taskIds = await this.taskFgaService.getUserTasksInCase(query.nCaseid, query.nMasterid);
       // query['jTaskids'] = taskIds;
@@ -68,6 +71,8 @@ export class SidenavService {
     //   .filter((p) => p.view)
     //   .map((p) => p.contactId);
 
+    // et_sidenav_filecontacts_list glues the search text into its SQL with no escaping (security finding V3).
+    if (unsafeContactListQuery(query as unknown as Record<string, unknown>)) throw new BadRequestException({ msg: -1, value: 'This request is not valid.' });
     let res = await this.db.executeRef(fn_name, query);
     if (res.success) {
       try {

@@ -1,7 +1,7 @@
 import { DbService } from '@app/global/db/pg/db.service';
 import { BadRequestException, ForbiddenException, Injectable, InternalServerErrorException, Optional } from '@nestjs/common';
 import { KafkaGlobalService } from '@app/global/utility/kafka/kafka.shared.service';
-import { normalizeColorHex } from '@app/api-kernel';
+import { normalizeColorHex, unsafeFilteredListQuery } from '@app/api-kernel';
 import {
   workspacefactmdl,
   workspaceIssueContact,
@@ -39,6 +39,8 @@ export class WorkspaceService {
   }
 
   async getDataByFunction(query: workspacefactmdl, fn_name: string): Promise<any[]> {
+    // These procedures hand jFilter to the SQL filter builder (security finding V3): refuse what could leave its place.
+    if (unsafeFilteredListQuery(query as unknown as Record<string, unknown>)) throw new BadRequestException({ msg: -1, value: 'This request is not valid.' });
     let res = await this.db.executeRef(fn_name, query);
     if (['workspace_task_list', 'workspace_fact_list', 'workspace_fact_issues', 'workspace_participant_list', 'workspace_participant_factlinks'].includes(fn_name)
       && (!res.success || !Array.isArray(res.data?.[0]))) {
@@ -130,6 +132,7 @@ export class WorkspaceService {
     //   .filter((p) => p.view)
     //   .map((p) => p.contactId);
 
+    if (unsafeFilteredListQuery(query as unknown as Record<string, unknown>)) throw new BadRequestException({ msg: -1, value: 'This request is not valid.' });
     let res = await this.db.executeRef(fn_name, query);
     if (res.success) {
       try {

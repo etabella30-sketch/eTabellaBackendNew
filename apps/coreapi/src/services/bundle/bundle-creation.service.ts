@@ -12,6 +12,7 @@ import { SavedSearchDeleteReq, SavedSearchListReq, SavedSearchSaveReq, SavedSear
 import { assertCanCreateUserSection } from './section-create-gate';
 import { assertCanInsertRecent, filterRecentFiles } from './recent-files-gate';
 import { addedShareRecipients } from '@app/permissions/share-notifications';
+import { unsafeDocumentSearchQuery } from '@app/api-kernel';
 import { SAVED_SEARCH_OWNER_SESSION_ASSIGNED_SQL } from '@app/permissions';
 import { assertCanChangeCaseObjectsAsTeam, CaseAccessGateService } from '@app/global/case-access';
 
@@ -82,6 +83,8 @@ export class BundleCreationService {
     }
 
     async getSearchedBundles(body: bundleTypesReq): Promise<any> {
+        // et_admin_searched_bundles glues contentType and parts of the filter into its SQL (security finding V3).
+        if (unsafeDocumentSearchQuery(body as unknown as Record<string, unknown>)) throw new BadRequestException({ msg: -1, value: 'This request is not valid.' });
         let res = await this.db.executeRef('admin_searched_bundles', body);
         if (res.success) {
             return res.data[0];
@@ -111,6 +114,8 @@ export class BundleCreationService {
 
 
     async getBundleTypes(body: bundleTypesReq): Promise<bundleTypesRes> {
+        // et_admin_bundles_filetypes glues contentType and parts of the filter into its SQL (security finding V3).
+        if (unsafeDocumentSearchQuery(body as unknown as Record<string, unknown>)) throw new BadRequestException({ msg: -1, value: 'This request is not valid.' });
         let res = await this.db.executeRef('admin_bundles_filetypes', body);
         if (res.success) {
             return res.data[0];

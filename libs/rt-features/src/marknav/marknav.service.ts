@@ -6,7 +6,7 @@
  * error }]`, with 200, as it always did. Not bound on the box (no database there): the box binds a relay adapter.
  */
 import { Inject, Injectable } from '@nestjs/common';
-import { Caller, SP_EXECUTOR, SpExecutor } from '@app/api-kernel';
+import { Caller, DomainError, SP_EXECUTOR, SpExecutor, unsafeFilteredListQuery } from '@app/api-kernel';
 
 import type { MarkNavigatorListFields } from './dto/marknav.dto';
 import type { MarkNavigatorOperations } from './marknav.operations';
@@ -17,6 +17,7 @@ export const MARK_NAVIGATOR_SP = Object.freeze({
 });
 
 export const MARK_NAVIGATOR_FAILED = 'Failed ';
+export const MARK_NAVIGATOR_BAD_REQUEST = 'This request is not valid.';
 
 /** The request's fields with the caller as the actor, under both keys the SPs read. */
 export function withActor(caller: Caller, query: MarkNavigatorListFields): Record<string, unknown> {
@@ -51,6 +52,9 @@ export class MarkNavigatorService implements MarkNavigatorOperations {
   constructor(@Inject(SP_EXECUTOR) private readonly sp: SpExecutor) {}
 
   async all(caller: Caller, query: MarkNavigatorListFields): Promise<unknown> {
+    // et_navigate_get_all hands jFilter to the SQL filter builder (security finding V3): refuse what could leave its place.
+    const reason = unsafeFilteredListQuery((query ?? {}) as unknown as Record<string, unknown>);
+    if (reason) throw new DomainError('invalid', MARK_NAVIGATOR_BAD_REQUEST, { reason });
     const { nFSid, ...list } = query;
     const outcome = await this.sp.call(MARK_NAVIGATOR_SP.all, { ...withActor(caller, list), ref: 3 }, 'realtime');
     // Equality on the discriminant: the repo compiles without strictNullChecks, where `!outcome.ok` does not narrow.
