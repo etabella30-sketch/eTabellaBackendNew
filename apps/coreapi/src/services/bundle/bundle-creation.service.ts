@@ -1,7 +1,7 @@
 import { DbService } from '@app/global/db/pg/db.service';
 import { BadRequestException, ForbiddenException, Injectable, InternalServerErrorException, Optional } from '@nestjs/common';
 import { BundleDetailReq, BundleDetailRes, BundleLinksReq, BundleLinksRes, BundleReq, BundleRes, BundleSearchReq, BundleSearchRes, BundleIndexReq, BundleUploadReq, BundlesPermissionReq, BundlesPermissionRes, BundletabReq, BundletabRes, BundletagReq, BundletagRes, FileLinkReq, SectionReq, SectionRes, TeamUsersReq, TeamUsersRes, bundleTypesReq, bundleTypesRes, checkIssuetagReq, deleteRecentReq, deleteRecentRes, displayReq, filedataReq, filedataRes, pagginationReq, pagginationRes, recentFileReq, recentFileRes, shareSectionbundleReq, getbundleSharedReq, shareUserbundleReq, displayFilesReq, getFileids, getFiletypes, insertRecentReq, insertRecentRes, } from '../../interfaces/bundle.interface';
-import { BundleBuildReq, BundleBuildRes, DeleteBundlesReq, DeleteBundlesRes, downloadChangeSerialReq, downloadSFileReq, downloadSFileRes, FileRenameReq, FileRenameRes, PasteBundlesReq, PasteBundlesRes, PermissionReq, PermissionRes, SectionBuildReq, SectionBuildRes, UndoBundlesReq, UndoBundlesRes, updateBundleDetailReq, updateBundleDetailRes, updateBundleReq, updateBundleRes, updateTabReq, updateTabsReq, moveCopyFilesReq, MOVE_COPY_MAX, updateDetailsReq, updateDetailsFile, UPDATE_DETAILS_MAX, UserSectionBuildReq, } from '../../interfaces/bundle.management';
+import { BundleBuildReq, BundleBuildRes, DeleteBundlesReq, DeleteBundlesRes, downloadChangeSerialReq, downloadSFileReq, downloadSFileRes, FileRenameReq, FileRenameRes, PasteBundlesReq, PasteBundlesRes, PermissionReq, PermissionRes, SectionBuildReq, SectionBuildRes, UndoBundlesReq, UndoBundlesRes, updateBundleDetailReq, updateBundleDetailRes, updateBundleReq, updateBundleRes, updateTabReq, updateTabsReq, paginationOverviewReq, paginationFilesReq, PAGINATION_FILES_MAX, moveCopyFilesReq, MOVE_COPY_MAX, updateDetailsReq, updateDetailsFile, UPDATE_DETAILS_MAX, UserSectionBuildReq, } from '../../interfaces/bundle.management';
 import { Queue } from 'bull';
 import { InjectQueue } from '@nestjs/bull';
 import { LogService } from '@app/global/utility/log/log.service';
@@ -237,6 +237,53 @@ export class BundleCreationService {
      * upload). Only a super admin or an admin of this case may; the procedure checks it again, refuses the whole list
      * if any document is not in this case folder, and logs the old values (Batchlog / BatchlogDetail).
      */
+    /**
+     * Admin > Case > Documents: page-numbering figures of one section (PDFs, numbered, not numbered, without a tab).
+     * Read only. Only a super admin or an admin of this case may; et_admin_pagination_overview checks it again and
+     * that the section belongs to the case.
+     */
+    async paginationOverview(query: paginationOverviewReq, isSuperAdmin: boolean): Promise<Record<string, unknown>> {
+        if (!isSuperAdmin && !(query.nMasterid && await isCaseAdmin(this.db, query.nCaseid, query.nMasterid))) {
+            throw new ForbiddenException({ msg: -1, value: 'Case Admin rights required' });
+        }
+        const res = await this.db.executeRef('admin_pagination_overview', {
+            nCaseid: query.nCaseid,
+            nSectionid: query.nSectionid,
+            nMasterid: query.nMasterid,
+        });
+        const row = res.success ? res.data?.[0]?.[0] : null;
+        return row ?? { msg: -1, value: 'Failed to read the page numbering figures' };
+    }
+
+    /**
+     * Admin > Case > Documents: the files behind "not paginated" / "without a tab reference" of the pagination strip,
+     * each with the folders it is in (top folder first). Read only; same rights as paginationOverview, checked again
+     * by et_admin_pagination_files. At most PAGINATION_FILES_MAX files; `total` is how many there are in all.
+     */
+    async paginationFiles(query: paginationFilesReq, isSuperAdmin: boolean): Promise<Record<string, unknown>> {
+        if (!isSuperAdmin && !(query.nMasterid && await isCaseAdmin(this.db, query.nCaseid, query.nMasterid))) {
+            throw new ForbiddenException({ msg: -1, value: 'Case Admin rights required' });
+        }
+        const res = await this.db.executeRef('admin_pagination_files', {
+            nCaseid: query.nCaseid,
+            nSectionid: query.nSectionid,
+            nMasterid: query.nMasterid,
+            cState: query.cState,
+            nLimit: PAGINATION_FILES_MAX,
+        });
+        if (!res.success) return { msg: -1, value: 'Failed to read the files' };
+        const rows: Record<string, unknown>[] = res.data?.[0] ?? [];
+        if (rows[0] && rows[0]['msg'] !== 1) return rows[0];
+        return {
+            msg: 1,
+            total: Number(rows[0]?.['nTotal'] ?? 0),
+            files: rows.map(r => ({
+                nBundledetailid: r['nBundledetailid'], nBundleid: r['nBundleid'] ?? null, cFilename: r['cFilename'],
+                cTab: r['cTab'] ?? null, cPage: r['cPage'] ?? null, jPath: r['jPath'] ?? [],
+            })),
+        };
+    }
+
     async updateFileTabs(body: updateTabsReq, isSuperAdmin: boolean): Promise<updateBundleRes> {
         if (!isSuperAdmin && !(body.nMasterid && await isCaseAdmin(this.db, body.nCaseid, body.nMasterid))) {
             throw new ForbiddenException({ msg: -1, value: 'Case Admin rights required' });
