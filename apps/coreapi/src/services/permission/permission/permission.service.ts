@@ -9,7 +9,8 @@ import { CASE_ADMIN_ROLE_ID } from '@app/permissions';
 import { CASE_ADMINS_WITH_ROLE_SQL, caseAdminIds, caseAdminsOfCase, isSuperAdminRequest, refuseCaseAdminTargets } from '../../team/case-admin-target';
 import { sameId } from '../../team/team-access';
 import { assertUserOverrideTarget, assertUserPermissionTargetInCase } from '../user-override-target';
-import { enforcementListReq, enforcementRow, enforcementSetReq, enforcementSetRes, globalRoleApplyCheckedReq, globalRoleApplyReq, globalRoleApplyRes, globalRoleBuilderReq, globalRoleBuilderRes, globalRoleListReq, globalRoleRefusal, globalRoleRow, globalRoleTemplateReq, globalRoleTemplateRes, globalUserRoleSetReq, globalUserRoleSetRes, globalUserRolesReq, globalUserRolesRes, roleBuilderReq, roleBuilderRes, roleModuleReq, roleModuleRes, roleModuleResetReq, roleModuleUpdateReq, roleModuleUpdateRes, rolePermissionReq, roleStatusReq, roleStatusRes, userModuleReq, userOverrideReq, userOverrideRes, userPermissionListReq, userPermissionReq, userQuotaReq, userQuotaRes, userStatusReq, userStatusRes } from 'apps/coreapi/src/interfaces/permissions.interface';
+import { assertTeamInCase } from '../team-override-target';
+import { enforcementListReq, enforcementRow, enforcementSetReq, enforcementSetRes, globalRoleApplyCheckedReq, globalRoleApplyReq, globalRoleApplyRes, globalRoleBuilderReq, globalRoleBuilderRes, globalRoleListReq, globalRoleRefusal, globalRoleRow, globalRoleTemplateReq, globalRoleTemplateRes, globalUserRoleSetReq, globalUserRoleSetRes, globalUserRolesReq, globalUserRolesRes, roleBuilderReq, roleBuilderRes, roleModuleReq, roleModuleRes, roleModuleResetReq, roleModuleUpdateReq, roleModuleUpdateRes, rolePermissionReq, roleStatusReq, roleStatusRes, teamModuleReq, teamOverrideReq, teamOverrideRes, userModuleReq, userOverrideReq, userOverrideRes, userPermissionListReq, userPermissionReq, userQuotaReq, userQuotaRes, userStatusReq, userStatusRes } from 'apps/coreapi/src/interfaces/permissions.interface';
 
 /** Global roles: what the client gets when the database call fails. Never the database's own text. */
 const GLOBAL_FAILED: globalRoleRefusal = { msg: -1, value: 'Failed' };
@@ -114,6 +115,34 @@ export class PermissionService {
             return rolesBusy() as userOverrideRes;
         }
         return { msg: -1, value: 'updation failed' };
+    }
+
+    /**
+     * One permission of one team in one case: 'role' (follow the team's role again), 'allow' or 'deny'. The team must
+     * belong to the case (403 before the procedure); et_pm_team_override_set checks it again and answers its own refusal row.
+     */
+    async setTeamOverride(body: teamOverrideReq): Promise<teamOverrideRes> {
+        await assertTeamInCase(this.db, body.nCaseid, body.nTeamid);
+        const res = await this.db.executeRef('pm_team_override_set', body);
+        if (res.success) {
+            return res.data[0][0];
+        }
+        if (isRolesBusy(res.error)) {
+            return rolesBusy() as teamOverrideRes;
+        }
+        return { msg: -1, value: 'updation failed' };
+    }
+
+    /** The permissions of a team (or, with no team yet, of a role); a named team must belong to the case. */
+    async getTeamModules(query: teamModuleReq): Promise<any> {
+        if (query.nTeamid) {
+            await assertTeamInCase(this.db, query.nCaseid, query.nTeamid);
+        }
+        const res = await this.db.executeRef('pm_team_modules', query);
+        if (res.success) {
+            return res.data[0];
+        }
+        return { msg: -1, value: 'Failed to fetch' };
     }
 
     async updateModule(body: roleModuleUpdateReq, req?: Request): Promise<roleModuleUpdateRes> {

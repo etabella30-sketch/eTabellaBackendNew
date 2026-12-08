@@ -158,7 +158,7 @@ describe('PermissionModule middleware wiring', () => {
         expect(writes.map((r) => r.path).sort()).toEqual([
             'permission/enforcement', 'permission/globalrole', 'permission/globalrole/apply', 'permission/globalrole/template',
             'permission/resetpermission', 'permission/rolebuilder', 'permission/rolestatus',
-            'permission/updatemodule', 'permission/updatequota', 'permission/usermanage', 'permission/useroverride', 'permission/userrole',
+            'permission/teamoverride', 'permission/updatemodule', 'permission/updatequota', 'permission/usermanage', 'permission/useroverride', 'permission/userrole',
         ]);
         for (const w of writes) {
             expect(w.method).toBe(RequestMethod.POST);

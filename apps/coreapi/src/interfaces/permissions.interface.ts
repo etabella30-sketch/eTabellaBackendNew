@@ -747,3 +747,70 @@ export class userOverrideRes {
   cOverride?: 'allow' | 'deny' | null;
   bValue?: boolean;
 }
+
+/* ----- One team's own permissions in a case (2026-12-08) ----- */
+
+/** permission/teamoverride: one permission of one team in one case. 'role' removes the team's own setting. */
+export class teamOverrideReq {
+
+  @IsUUID()
+  nCaseid: string;
+
+  @IsUUID()
+  nTeamid: string;
+
+  @IsInt()
+  @Min(1)
+  @Max(GLOBAL_ROLE_MAX_MODULE)
+  nPMid: number;
+
+  @IsIn(['role', 'allow', 'deny'])
+  cState: 'role' | 'allow' | 'deny';
+
+  /** The token user (JwtMiddleware writes it over whatever the client sent). */
+  @IsOptional()
+  @IsUUID()
+  nMasterid?: string;
+
+}
+
+/** The row of et_pm_team_override_set: 'Updated' (with the team, permission, setting and member count) or a refusal (msg -1). */
+export class teamOverrideRes {
+  msg: number;
+  value: string;
+  nTeamid?: string;
+  nPMid?: number;
+  cOverride?: 'allow' | 'deny' | null;
+  nMembers?: number;
+}
+
+/** permission/teammodules: the permissions of a team in a case; no team yet (not created) lists those of the role. */
+export class teamModuleReq {
+
+  @IsUUID()
+  nCaseid: string;
+
+  @IsOptional()
+  @IsItUUID()
+  nTeamid?: string;
+
+  @IsOptional()
+  @IsItUUID()
+  nRoleid?: string;
+
+  @IsOptional()
+  @IsItUUID()
+  nMasterid?: string;
+
+}
+
+/** A row of et_pm_team_modules, or one refusal row { msg -1, value 'Team not in case' | 'Invalid request' }. */
+export class teamModuleRes {
+  msg?: number;
+  value?: string;
+  nPMid?: number;
+  cModule?: string;
+  cType?: string;
+  bRole?: boolean | null;
+  cOverride?: 'allow' | 'deny' | null;
+}

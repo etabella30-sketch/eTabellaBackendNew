@@ -2,7 +2,7 @@ import { Body, Controller, Get, Post, Query, Req, UseInterceptors, UsePipes, Val
 import { Request } from 'express';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { PermissionService } from '../../services/permission/permission/permission.service';
-import { enforcementListReq, enforcementRow, enforcementSetReq, enforcementSetRes, globalRoleApplyCheckedReq, globalRoleApplyReq, globalRoleApplyRes, globalRoleBuilderReq, globalRoleBuilderRes, globalRoleListReq, globalRoleRefusal, globalRoleRow, globalRoleTemplateReq, globalRoleTemplateRes, globalUserRoleSetReq, globalUserRoleSetRes, globalUserRolesReq, globalUserRolesRes, roleBuilderReq, roleBuilderRes, roleModuleReq, roleModuleRes, roleModuleResetReq, roleModuleUpdateReq, roleModuleUpdateRes, rolePermissionReq, roleStatusReq, roleStatusRes, userModuleReq, userModuleRes, userOverrideReq, userOverrideRes, userPermissionListReq, userPermissionReq, userQuotaReq, userQuotaRes, userStatusReq, userStatusRes } from '../../interfaces/permissions.interface';
+import { enforcementListReq, enforcementRow, enforcementSetReq, enforcementSetRes, globalRoleApplyCheckedReq, globalRoleApplyReq, globalRoleApplyRes, globalRoleBuilderReq, globalRoleBuilderRes, globalRoleListReq, globalRoleRefusal, globalRoleRow, globalRoleTemplateReq, globalRoleTemplateRes, globalUserRoleSetReq, globalUserRoleSetRes, globalUserRolesReq, globalUserRolesRes, roleBuilderReq, roleBuilderRes, roleModuleReq, roleModuleRes, roleModuleResetReq, roleModuleUpdateReq, roleModuleUpdateRes, rolePermissionReq, roleStatusReq, roleStatusRes, teamModuleReq, teamOverrideReq, teamOverrideRes, userModuleReq, userModuleRes, userOverrideReq, userOverrideRes, userPermissionListReq, userPermissionReq, userQuotaReq, userQuotaRes, userStatusReq, userStatusRes } from '../../interfaces/permissions.interface';
 import { LogInterceptor } from '@app/global/interceptor/log.interceptor';
 import { ApiId } from '@app/global/decorator/apiid';
 import { CallerIsAdmin } from '@app/global/case-access';
@@ -112,6 +112,20 @@ export class PermissionController {
     @UsePipes(strictPipe())
     async setUserOverride(@Body() body: userOverrideReq, @Req() req: Request): Promise<userOverrideRes> {
         return await this.permissionService.setUserOverride(body, req);
+    }
+
+    /** Case admin of body.nCaseid (CaseAdminMiddleware): one permission of one team of that case, 'role' | 'allow' | 'deny'. */
+    @Post('teamoverride')
+    @UsePipes(strictPipe())
+    async setTeamOverride(@Body() body: teamOverrideReq): Promise<teamOverrideRes> {
+        return await this.permissionService.setTeamOverride(body);
+    }
+
+    /** Case admin of query.nCaseid (CaseAdminMiddleware): the permissions of a team of that case (or of a role, for a team not created yet). */
+    @Get('teammodules')
+    @UsePipes(new ValidationPipe({ transform: true }))
+    async getTeamModules(@Query() query: teamModuleReq): Promise<any> {
+        return await this.permissionService.getTeamModules(query);
     }
 
     /** Super admin only (AdminMiddleware; excluded from CaseAdminMiddleware): every permission's release switch. */
