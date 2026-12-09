@@ -279,6 +279,7 @@
     "POST /individual/updatesharelink",
     "POST /notifications/dismiss",
     "POST /notifications/seen",
+    "POST /permission/caserole/reset",
     "POST /permission/caserole/save",
     "POST /permission/enforcement",
     "POST /permission/globalrole",

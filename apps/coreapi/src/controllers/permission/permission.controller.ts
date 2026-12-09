@@ -2,7 +2,7 @@ import { Body, Controller, Get, Post, Query, Req, UseInterceptors, UsePipes, Val
 import { Request } from 'express';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { PermissionService } from '../../services/permission/permission/permission.service';
-import { caseRoleCoverageReq, caseRoleDetailReq, caseRoleDetailRes, caseRoleSaveReq, caseRoleSaveRes, catalogueReq, catalogueRow, enforcementListReq, enforcementRow, enforcementSetReq, enforcementSetRes, globalRoleApplyCheckedReq, globalRoleApplyReq, globalRoleApplyRes, globalRoleBuilderReq, globalRoleBuilderRes, globalRoleCoverageReq, globalRoleCoverageRow, globalRoleDetailReq, globalRoleDetailRes, globalRoleListReq, globalRoleRefusal, globalRoleRow, globalRoleSaveReq, globalRoleSaveRes, globalRoleTemplateReq, globalRoleTemplateRes, globalUserRoleSetReq, globalUserRoleSetRes, globalUserRolesReq, globalUserRolesRes, roleBuilderReq, roleBuilderRes, roleModuleReq, roleModuleRes, roleModuleResetReq, roleModuleUpdateReq, roleModuleUpdateRes, rolePermissionReq, roleStatusReq, roleStatusRes, teamModuleReq, teamOverrideReq, teamOverrideRes, userModuleReq, userModuleRes, userOverrideReq, userOverrideRes, userPermissionListReq, userPermissionReq, userQuotaReq, userQuotaRes, userStatusReq, userStatusRes } from '../../interfaces/permissions.interface';
+import { caseRoleCoverageReq, caseRoleDetailReq, caseRoleDetailRes, caseRoleResetReq, caseRoleResetRes, caseRoleSaveReq, caseRoleSaveRes, catalogueReq, catalogueRow, enforcementListReq, enforcementRow, enforcementSetReq, enforcementSetRes, globalRoleApplyCheckedReq, globalRoleApplyReq, globalRoleApplyRes, globalRoleBuilderReq, globalRoleBuilderRes, globalRoleCoverageReq, globalRoleCoverageRow, globalRoleDetailReq, globalRoleDetailRes, globalRoleListReq, globalRoleRefusal, globalRoleRow, globalRoleSaveReq, globalRoleSaveRes, globalRoleTemplateReq, globalRoleTemplateRes, globalUserRoleSetReq, globalUserRoleSetRes, globalUserRolesReq, globalUserRolesRes, roleBuilderReq, roleBuilderRes, roleModuleReq, roleModuleRes, roleModuleResetReq, roleModuleUpdateReq, roleModuleUpdateRes, rolePermissionReq, roleStatusReq, roleStatusRes, teamModuleReq, teamOverrideReq, teamOverrideRes, userModuleReq, userModuleRes, userOverrideReq, userOverrideRes, userPermissionListReq, userPermissionReq, userQuotaReq, userQuotaRes, userStatusReq, userStatusRes } from '../../interfaces/permissions.interface';
 import { LogInterceptor } from '@app/global/interceptor/log.interceptor';
 import { ApiId } from '@app/global/decorator/apiid';
 import { CallerIsAdmin } from '@app/global/case-access';
@@ -126,6 +126,16 @@ export class PermissionController {
     @UsePipes(strictPipe())
     async saveCaseRole(@Body() body: caseRoleSaveReq): Promise<caseRoleSaveRes> {
         return await this.permissionService.saveCaseRole(body);
+    }
+
+    /**
+     * Case admin of body.nCaseid (2026-12-10b): "Reset to default" of one role in the case, all 185 permissions, in one
+     * transaction; logged. The old permission/resetpermission stays as it is.
+     */
+    @Post('caserole/reset')
+    @UsePipes(strictPipe())
+    async resetCaseRole(@Body() body: caseRoleResetReq): Promise<caseRoleResetRes> {
+        return await this.permissionService.resetCaseRole(body);
     }
 
     /**

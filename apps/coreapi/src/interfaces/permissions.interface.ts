@@ -963,6 +963,40 @@ export class caseRoleSaveRes {
   cVersion?: string | null;
 }
 
+/**
+ * POST permission/caserole/reset (et_case_role_reset, 2026-12-10b): "Reset to default" of one role in one case, all 185
+ * permissions (the 16 coded ones as permission/resetpermission does; a default or global role then follows its global
+ * values for the new ones, a case role gets its base's global values). Case admin of nCaseid. No version: a reset
+ * always applies, and moves the role's cVersion.
+ */
+export class caseRoleResetReq {
+
+  @ApiProperty({ description: 'The case', required: true })
+  @IsUUID()
+  nCaseid: string;
+
+  @ApiProperty({ description: 'A default, an active global or a case role valid in the case', required: true })
+  @IsUUID()
+  nRoleid: string;
+
+  /** Injected from the JWT by the middleware, never trusted from the client. */
+  @IsOptional()
+  @IsItUUID()
+  nMasterid?: string;
+}
+
+/**
+ * The row of et_case_role_reset: 'Reset' with the role and its new version, or a refusal (msg -1: 'Not allowed',
+ * 'Invalid request', 'Roles are being updated, try again', 'Role not found', or what the inner reset refused; cVersion
+ * null).
+ */
+export class caseRoleResetRes {
+  msg: number;
+  value: string;
+  nRoleid?: string | null;
+  cVersion?: string | null;
+}
+
 /* ----- One person's own permissions in a case (2026-12-08) ----- */
 
 /** permission/useroverride: one permission of one person in one case. 'role' removes the person's own setting. */

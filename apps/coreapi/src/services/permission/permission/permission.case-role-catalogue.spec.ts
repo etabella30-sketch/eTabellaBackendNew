@@ -159,4 +159,48 @@ describe('PermissionService case role catalogue', () => {
       expectNoDbText(await service.saveCaseRole(body));
     });
   });
+
+  // 2026-12-10b (addendum): "Reset to default" of one role in one case, all 185 permissions (et_case_role_reset).
+  describe('resetCaseRole (POST permission/caserole/reset)', () => {
+    const body = { nCaseid: CASE, nRoleid: ROLE, nMasterid: ADMIN };
+
+    it('passes exactly nCaseid, nRoleid and nMasterid, drops any other body key, and returns the one row', async () => {
+      const row = { msg: 1, value: 'Reset', nRoleid: ROLE, cVersion: NEXT };
+      db.executeRef.mockResolvedValue({ success: true, data: [[row]] });
+      await expect(service.resetCaseRole({ ...body, jOn: ['case.view_case'], cVersion: VERSION, nUserid: COPY } as never)).resolves.toEqual(row);
+      expect(db.executeRef).toHaveBeenCalledTimes(1);
+      expect(db.executeRef.mock.calls[0][0]).toBe('case_role_reset');
+      expect(sent()).toStrictEqual({ nCaseid: CASE, nRoleid: ROLE, nMasterid: ADMIN });
+    });
+
+    it.each([
+      ['Not allowed', { msg: -1, value: 'Not allowed', nRoleid: ROLE, cVersion: null }],
+      ['Role not found', { msg: -1, value: 'Role not found', nRoleid: ROLE, cVersion: null }],
+      ['Invalid request', { msg: -1, value: 'Invalid request', nRoleid: null, cVersion: null }],
+      ['the busy answer of the function itself', { msg: -1, value: 'Roles are being updated, try again', nRoleid: ROLE, cVersion: null }],
+    ])('passes a refusal row on as it came (%s)', async (_label, refusal) => {
+      db.executeRef.mockResolvedValue({ success: true, data: [[refusal]] });
+      await expect(service.resetCaseRole(body)).resolves.toEqual(refusal);
+    });
+
+    it('answers "Roles are being updated, try again" when the call fails with 55P03 (its message, and the error code)', async () => {
+      db.executeRef.mockResolvedValue({ success: false, error: 'Roles are being updated, try again' });
+      await expect(service.resetCaseRole(body)).resolves.toEqual(BUSY);
+      db.executeRef.mockResolvedValue({ success: false, error: { code: '55P03', message: 'could not obtain lock on row in relation "RolePermission"' } });
+      await expect(service.resetCaseRole(body)).resolves.toEqual(BUSY);
+    });
+
+    it('answers the busy row on a deadlock (40P01) and does not retry the write', async () => {
+      db.executeRef.mockResolvedValue({ success: false, error: { code: '40P01', message: 'deadlock detected' } });
+      await expect(service.resetCaseRole(body)).resolves.toEqual(BUSY);
+      expect(db.executeRef).toHaveBeenCalledTimes(1);
+    });
+
+    it('answers Failed (never the database text) on any other failure or an empty answer', async () => {
+      db.executeRef.mockResolvedValue({ success: false, error: 'relation "CaseRoleLog" does not exist' });
+      expectNoDbText(await service.resetCaseRole(body));
+      db.executeRef.mockResolvedValue({ success: true, data: [[]] });
+      expectNoDbText(await service.resetCaseRole(body));
+    });
+  });
 });

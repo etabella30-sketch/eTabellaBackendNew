@@ -396,6 +396,98 @@ describe('production PermissionModule access control', () => {
     });
   });
 
+  // 2026-12-10b (addendum of the case role flow): "Reset to default" of one role in one case, all 185 permissions.
+  describe('POST permission/caserole/reset: case admin of nCaseid, body { nCaseid, nRoleid } only', () => {
+    const RESET = { nCaseid: CASE, nRoleid: ROLE };
+    const reset = (body: object) => request(app.getHttpServer()).post('/permission/caserole/reset')
+      .set('Cookie', `access_token=${token()}`).send(body);
+
+    it('refuses an unsigned call before any lookup', async () => {
+      const res = await request(app.getHttpServer()).post('/permission/caserole/reset').send(RESET);
+      expect(res.status).toBe(403);
+      expect(db.rowQuery).not.toHaveBeenCalled();
+      expect(db.executeRef).not.toHaveBeenCalled();
+    });
+
+    it('refuses a member who is not case admin of the nCaseid sent, before the database function; the look-up is for the signed-in user', async () => {
+      const res = await reset({ ...RESET, nMasterid: FORGED });
+      expect(res.status).toBe(403);
+      expect(res.body).toEqual({ message: 'Case Admin rights required' });
+      expect(db.rowQuery).toHaveBeenCalledTimes(1);
+      const call = db.rowQuery.mock.calls[0] as unknown as [string, unknown[]];
+      expect(call[1]).toEqual(expect.arrayContaining([CASE, USER]));
+      expect(call[1]).not.toContain(FORGED);
+      expect(db.executeRef).not.toHaveBeenCalled();
+    });
+
+    it('a case admin resets; exactly nCaseid, nRoleid and the signed-in user go to et_case_role_reset, never a forged actor', async () => {
+      caseAdmin = true;
+      const row = { msg: 1, value: 'Reset', nRoleid: ROLE, cVersion: '4.' + 'b'.repeat(32) };
+      db.executeRef.mockResolvedValueOnce({ success: true, data: [[row]] });
+      const res = await reset({ ...RESET, nMasterid: FORGED });
+      expect(res.status).toBe(201);
+      expect(res.body).toEqual(row);
+      expect(db.executeRef).toHaveBeenCalledTimes(1);
+      expect(db.executeRef.mock.calls[0][0]).toBe('case_role_reset');
+      expect(db.executeRef.mock.calls[0][1]).toStrictEqual({ nCaseid: CASE, nRoleid: ROLE, nMasterid: USER });
+    });
+
+    it('a super admin resets without a case-admin look-up', async () => {
+      superAdmin = true;
+      expect((await reset(RESET)).status).toBe(201);
+      expect(db.rowQuery).not.toHaveBeenCalled();
+      expect(db.executeRef.mock.calls.map((c) => c[0])).toEqual(['case_role_reset']);
+    });
+
+    it('passes a refusal row on as it came (Role not found, nothing written by the function)', async () => {
+      caseAdmin = true;
+      const refusal = { msg: -1, value: 'Role not found', nRoleid: ROLE, cVersion: null };
+      db.executeRef.mockResolvedValueOnce({ success: true, data: [[refusal]] });
+      const res = await reset(RESET);
+      expect(res.status).toBe(201);
+      expect(res.body).toEqual(refusal);
+    });
+
+    it.each([
+      ['no case id', { nCaseid: undefined }],
+      ['a case id that is not a UUID', { nCaseid: 'case-1' }],
+      ['no role id', { nRoleid: undefined }],
+      ['a null role id', { nRoleid: null }],
+      ['a role id that is not a UUID', { nRoleid: "x'; DROP TABLE" }],
+      ['a jOn', { jOn: ['case.view_case'] }],
+      ['a cVersion', { cVersion: '2.' + 'a'.repeat(32) }],
+      ['an nUserid (the person reset is permission/resetpermission)', { nUserid: COPY }],
+      ['an unknown body key', { nTeamid: COPY }],
+    ])('refuses %s with a 400 before the database (as a super admin)', async (_label, change) => {
+      superAdmin = true;
+      const res = await reset({ ...RESET, ...change });
+      expect(res.status).toBe(400);
+      expect(db.executeRef).not.toHaveBeenCalled();
+    });
+
+    it('is POST only: a GET is not a route', async () => {
+      superAdmin = true;
+      const res = await request(app.getHttpServer()).get('/permission/caserole/reset').query(RESET).set('Cookie', `access_token=${token()}`);
+      expect(res.status).toBe(404);
+      expect(db.executeRef).not.toHaveBeenCalled();
+    });
+
+    it('answers a thrown 55P03 and a deadlock with the busy row, and any other failure with Failed, without database text', async () => {
+      caseAdmin = true;
+      db.executeRef.mockResolvedValueOnce({ success: false, error: { code: '55P03', message: 'could not obtain lock on row in relation "RolePermission"' } });
+      const busy = await reset(RESET);
+      expect(busy.status).toBe(201);
+      expect(busy.body).toEqual(BUSY);
+      expect(busy.text).not.toContain('RolePermission');
+      db.executeRef.mockResolvedValueOnce({ success: false, error: { code: '40P01', message: 'deadlock detected' } });
+      expect((await reset(RESET)).body).toEqual(BUSY);
+      db.executeRef.mockResolvedValueOnce({ success: false, error: 'relation "CaseRoleLog" does not exist' });
+      const failed = await reset(RESET);
+      expect(failed.body).toEqual({ msg: -1, value: 'Failed' });
+      expect(failed.text).not.toContain('CaseRoleLog');
+    });
+  });
+
   describe('POST permission/resetpermission and permission/updatemodule (case admin): the busy answer', () => {
     const reset = { nCaseid: CASE, nRoleid: ROLE };
     const toggle = { nCaseid: CASE, nRoleid: ROLE, nPMid: 3, bValue: true };

@@ -141,12 +141,13 @@ describe('PermissionModule middleware wiring', () => {
         expect(routes.filter((r) => /^permission\/(globalrole|userrole|catalogue)/.test(r.path))).toHaveLength(GLOBAL_ROLE_ROUTES.length);
     });
 
-    it('puts the three case role routes (case role flow, 2026-12-10) under case admin of nCaseid, never in the super-admin chain', () => {
+    it('puts the four case role routes (case role flow, 2026-12-10 and its reset, 2026-12-10b) under case admin of nCaseid, never in the super-admin chain', () => {
         const routes = controllerRoutes();
         const caseRoleRoutes = [
             { path: 'permission/caserole/detail', method: RequestMethod.GET },
             { path: 'permission/caseroles/coverage', method: RequestMethod.GET },
             { path: 'permission/caserole/save', method: RequestMethod.POST },
+            { path: 'permission/caserole/reset', method: RequestMethod.POST },
         ];
         for (const r of caseRoleRoutes) {
             expect(routes).toContainEqual(r);
@@ -178,7 +179,7 @@ describe('PermissionModule middleware wiring', () => {
     it('gates every write route: super admin for the switch and the global roles, case admin for all the others', () => {
         const writes = controllerRoutes().filter((r) => r.method !== RequestMethod.GET);
         expect(writes.map((r) => r.path).sort()).toEqual([
-            'permission/caserole/save', 'permission/enforcement', 'permission/globalrole','permission/globalrole/apply', 'permission/globalrole/save', 'permission/globalrole/template',
+            'permission/caserole/reset', 'permission/caserole/save', 'permission/enforcement', 'permission/globalrole','permission/globalrole/apply', 'permission/globalrole/save', 'permission/globalrole/template',
             'permission/resetpermission', 'permission/rolebuilder', 'permission/rolestatus',
             'permission/teamoverride', 'permission/updatemodule', 'permission/updatequota', 'permission/usermanage', 'permission/useroverride', 'permission/userrole',
         ]);

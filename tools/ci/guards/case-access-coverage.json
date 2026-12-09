@@ -278,6 +278,7 @@
     "POST /individual/updatesharelink": "direct",
     "POST /notifications/dismiss": "uncovered",
     "POST /notifications/seen": "uncovered",
+    "POST /permission/caserole/reset": "direct",
     "POST /permission/caserole/save": "direct",
     "POST /permission/enforcement": "none",
     "POST /permission/globalrole": "none",
