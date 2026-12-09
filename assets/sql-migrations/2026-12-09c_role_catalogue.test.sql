@@ -38,6 +38,11 @@
 --            the session setting and with 'no'; with it: 4 functions and 3 tables gone, every function hash as before U01,
 --            no other row changed;
 --       D2   the up script again: the same function hashes as after U01, 185 rows.
+--       P17  (final review I1) a 17th "PermissionModule" row the catalogue does not list, added after D2: an edit keeps the
+--            role's denial of it (also a purpose-only edit), a create keeps the copied role's denial, a create from Blank
+--            denies it; a role that allows it keeps it allowed;
+--       G4   the up script again while that module 17 has no catalogue row: refused with "Drift" naming 17, nothing
+--            changed.
 --   * B01 needs the dblink extension (installed in this test's own schema t9c, so the public-schema state helpers do not
 --     see it): a second session to this scratch database holds the global key.
 --   * Expected ERROR lines are announced with \echo before each refused load.
@@ -59,7 +64,7 @@ INSERT INTO t9c_fn VALUES
   ('public.et_pm_catalogue(json, refcursor)',          '28823957c0e070bfe3c0194aa9b28e94'),
   ('public.et_global_role_detail(json, refcursor)',    '5e6b1d995a244c97fde0b658ace81d28'),
   ('public.et_global_role_coverage(json, refcursor)',  'e0488ef9ba68479e8478e2b140406c51'),
-  ('public.et_global_role_save(json, refcursor)',      'b4c9b10901f0b7849575b93e45b60dea');
+  ('public.et_global_role_save(json, refcursor)',      'd1775de6e43680139dc4b96bfdc07efe');
 CREATE TEMP TABLE t9c_tab (t text PRIMARY KEY);
 INSERT INTO t9c_tab VALUES ('PermissionCatalogue'), ('RoleCatalogueGrant'), ('RoleDetail');
 
@@ -723,4 +728,104 @@ BEGIN
   RAISE NOTICE 'PASS D2 up again after the rollback: the same hashes as after U01, 185 catalogue rows, the other tables empty, no existing row changed: OK';
 END $$;
 
-\echo 'ALL TESTS PASSED: 2026-12-09c_role_catalogue (G0 G1a G1b G1c G2 U01 C01 C02 D01 S01 S02 S03 S03b S04 S05 S06 B01 S07 V01 R01 D1 D2): OK'
+-- P17 (final review I1) a legacy module the catalogue does not list (a 17th "PermissionModule" row, added after this
+--     migration was loaded: D2 above passed its guard with modules 1..16) keeps its denial through every save: an edit
+--     keeps what the role denies, a create keeps what the copied role denies, a create from Blank denies it. A role that
+--     allows it keeps it allowed. Every failed check is listed in one FAIL line.
+INSERT INTO public."PermissionModule" ("nPMid", "cType", "cModule", "nSerial") VALUES (17, 'NM', 'New module (test 9c P17)', 17);
+DO $$
+DECLARE r jsonb; d jsonb; deny17 uuid; allow17 uuid; id uuid; tpl int[]; fails text[] := '{}';
+BEGIN
+  -- Setup through the 2026-12-04d builder: 'Deny17 9c' copies Default User and denies 5, 8, 15 and 17; 'Allow17 9c'
+  -- denies 5, 8 and 15 (its row of module 17 allows it).
+  r := pg_temp.one('et_global_rolebuilder', jsonb_build_object('nMasterid', pg_temp.u(0), 'permission', 'N', 'cRole', 'Deny17 9c',
+         'nCopyRoleid', pg_temp.du(), 'jDenied', '[5, 8, 15, 17]'::jsonb));
+  deny17 := (r->>'nRoleid')::uuid;
+  r := pg_temp.one('et_global_rolebuilder', jsonb_build_object('nMasterid', pg_temp.u(0), 'permission', 'N', 'cRole', 'Allow17 9c',
+         'nCopyRoleid', pg_temp.du(), 'jDenied', '[5, 8, 15]'::jsonb));
+  allow17 := (r->>'nRoleid')::uuid;
+  IF deny17 IS NULL OR allow17 IS NULL OR public.et_role_template(deny17) IS DISTINCT FROM ARRAY[5, 8, 15, 17]
+     OR public.et_role_template(allow17) IS DISTINCT FROM ARRAY[5, 8, 15]
+     OR NOT EXISTS (SELECT 1 FROM public."PermissionDefault" pd WHERE pd."nRoleid" = allow17 AND pd."nPMid" = 17 AND pd."bStatus") THEN
+    RAISE EXCEPTION 'setup P17: % / %', public.et_role_template(deny17), public.et_role_template(allow17);
+  END IF;
+  INSERT INTO t9c_role VALUES ('Deny17 9c', deny17, NULL), ('Allow17 9c', allow17, NULL);
+
+  -- P17a an edit that changes only the purpose: Saved, the template still denies 17, no 'T' log row.
+  d := pg_temp.det9c(deny17);
+  r := pg_temp.sv9c(jsonb_build_object('nRoleid', deny17, 'cVersion', d->>'cVersion', 'jOn', d->'jOn', 'cAppliesTo', 'case', 'cPurpose', 'Purpose only'));
+  IF r->>'value' IS DISTINCT FROM 'Saved' THEN fails := fails || format('P17a answer %s', r); END IF;
+  IF public.et_role_template(deny17) IS DISTINCT FROM ARRAY[5, 8, 15, 17] OR pg_temp.lg9c(deny17) IS DISTINCT FROM 'N' THEN
+    fails := fails || format('P17a purpose-only edit: template %s (expected {5,8,15,17}), log %s (expected N)', public.et_role_template(deny17), pg_temp.lg9c(deny17));
+  END IF;
+
+  -- P17b an edit that allows Presentation (5): the template denies 8, 15 and still 17.
+  d := pg_temp.det9c(deny17);
+  r := pg_temp.sv9c(jsonb_build_object('nRoleid', deny17, 'cVersion', d->>'cVersion',
+         'jOn', d->'jOn' || '["pres.open_master_index_as_presenter"]'::jsonb, 'cAppliesTo', 'case'));
+  IF r->>'value' IS DISTINCT FROM 'Saved' THEN fails := fails || format('P17b answer %s', r); END IF;
+  IF public.et_role_template(deny17) IS DISTINCT FROM ARRAY[8, 15, 17] THEN
+    fails := fails || format('P17b edit allowing 5: template %s (expected {8,15,17})', public.et_role_template(deny17));
+  END IF;
+
+  -- P17c a create from 'Deny17 9c' with its ticks: the new role denies what the copied role denies, 17 included.
+  tpl := public.et_role_template(deny17);
+  r := pg_temp.sv9c(jsonb_build_object('nRoleid', NULL, 'cRole', 'Copy17 9c', 'nBasedOnRoleid', deny17, 'jOn', pg_temp.det9c(deny17)->'jOn', 'cAppliesTo', 'case'));
+  id := (r->>'nRoleid')::uuid;
+  IF r->>'value' IS DISTINCT FROM 'Saved' OR id IS NULL THEN
+    fails := fails || format('P17c answer %s', r);
+  ELSE
+    INSERT INTO t9c_role VALUES ('Copy17 9c', id, r->>'cVersion');
+    IF NOT (17 = ANY (public.et_role_template(id))) OR public.et_role_template(id) IS DISTINCT FROM tpl THEN
+      fails := fails || format('P17c create from Deny17: template %s (expected the copied role''s %s, with 17)', public.et_role_template(id), tpl);
+    END IF;
+  END IF;
+
+  -- P17d a create from Blank: every module denied, 17 included.
+  r := pg_temp.sv9c('{"nRoleid": null, "cRole": "Blank17 9c", "nBasedOnRoleid": null, "jOn": [], "cAppliesTo": "case"}');
+  id := (r->>'nRoleid')::uuid;
+  IF r->>'value' IS DISTINCT FROM 'Saved' OR id IS NULL THEN
+    fails := fails || format('P17d answer %s', r);
+  ELSE
+    INSERT INTO t9c_role VALUES ('Blank17 9c', id, r->>'cVersion');
+    IF public.et_role_template(id) IS DISTINCT FROM (SELECT array_agg(g ORDER BY g) FROM generate_series(1, 17) g) THEN
+      fails := fails || format('P17d create from Blank: template %s (expected 1..17)', public.et_role_template(id));
+    END IF;
+  END IF;
+
+  -- P17e a role that allows 17 keeps it allowed: an edit and a create from it do not add 17 to the denials.
+  d := pg_temp.det9c(allow17);
+  r := pg_temp.sv9c(jsonb_build_object('nRoleid', allow17, 'cVersion', d->>'cVersion', 'jOn', d->'jOn', 'cAppliesTo', 'party'));
+  IF r->>'value' IS DISTINCT FROM 'Saved' OR public.et_role_template(allow17) IS DISTINCT FROM ARRAY[5, 8, 15] OR pg_temp.lg9c(allow17) IS DISTINCT FROM 'N' THEN
+    fails := fails || format('P17e edit of Allow17: %s, template %s (expected {5,8,15}), log %s', r, public.et_role_template(allow17), pg_temp.lg9c(allow17));
+  END IF;
+  r := pg_temp.sv9c(jsonb_build_object('nRoleid', NULL, 'cRole', 'CopyAllow17 9c', 'nBasedOnRoleid', allow17, 'jOn', d->'jOn', 'cAppliesTo', 'case'));
+  id := (r->>'nRoleid')::uuid;
+  IF r->>'value' IS DISTINCT FROM 'Saved' OR id IS NULL OR public.et_role_template(id) IS DISTINCT FROM ARRAY[5, 8, 15] THEN
+    fails := fails || format('P17e create from Allow17: %s, template %s (expected {5,8,15})', r, CASE WHEN id IS NOT NULL THEN public.et_role_template(id) END);
+  END IF;
+
+  IF cardinality(fails) > 0 THEN
+    RAISE EXCEPTION 'FAIL P17 a module the catalogue does not list lost its denial: %', array_to_string(fails, ' | ');
+  END IF;
+  RAISE NOTICE 'PASS P17 a 17th module the catalogue does not list: a purpose-only edit and an edit allowing 5 keep it denied (no T row for the first), a create from the role denying it and a create from Blank deny it, a role allowing it keeps it allowed: OK';
+END $$;
+
+-- G4 the up script again while "PermissionModule" has a module the catalogue does not list (P17's 17): refused with
+--    "Drift" naming 17, nothing changed (a second run changes nothing either way, so the refusal itself is checked through
+--    psql's LAST_ERROR_MESSAGE: the guard is the last statement before COMMIT).
+CALL pg_temp.mark('9c G4');
+\echo 'G4: loading the up script while PermissionModule has a module 17 the catalogue does not list. It must be refused: the ERROR lines below are expected.'
+\set ON_ERROR_STOP off
+\ir 2026-12-09c_role_catalogue.up.sql
+\set ON_ERROR_STOP on
+\echo 'G4: end of the expected ERROR lines.'
+SELECT set_config('t9c.g4_error', :'LAST_ERROR_MESSAGE', false) AS g4_last_error;
+DO $$ BEGIN
+  IF current_setting('t9c.g4_error') NOT LIKE 'Drift: "PermissionModule" has no "PermissionCatalogue" row for 17 %' THEN
+    RAISE EXCEPTION 'FAIL G4 the up script was not refused for module 17 (last error: %)', current_setting('t9c.g4_error');
+  END IF;
+END $$;
+CALL pg_temp.same('9c G4', 'up while PermissionModule has a module the catalogue does not list: refused with Drift naming 17, nothing changed');
+
+\echo 'ALL TESTS PASSED: 2026-12-09c_role_catalogue (G0 G1a G1b G1c G2 U01 C01 C02 D01 S01 S02 S03 S03b S04 S05 S06 B01 S07 V01 R01 D1 D2 P17 G4): OK'

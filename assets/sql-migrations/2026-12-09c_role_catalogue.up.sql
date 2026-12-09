@@ -30,6 +30,9 @@
 --     nBasedOnRoleid or Default User (Blank) and jDenied = the nPMid whose key is not in jOn. Edit: et_global_rolebuilder
 --     'E' when a global custom role is given another cRole (a default role's name is never changed; a different cRole for
 --     a default is ignored), then et_global_role_template with the computed jDenied (the same template writes nothing).
+--     jDenied also keeps every module the catalogue does not list (a module added after this script): on an edit those
+--     the role denies today, on a create those the copied role denies, on a create from Blank every such module of
+--     "PermissionModule" (final review I1: the page never shows such a module, so a save never allows it).
 --     Then the grant rows (only those whose value changes) and the RoleDetail row. The calls and the upserts run in ONE
 --     BEGIN ... EXCEPTION block: a refusal of an inner call raises, the block is rolled back, and the save answers that
 --     refusal with nothing written.
@@ -96,7 +99,9 @@
 --   * On a first run (none of the four functions exists) none of the three tables may exist either: a leftover table (a
 --     half-done manual run, someone else's table) is not adopted; the script stops instead.
 --   * After loading, every new function must hold this script's own body and the catalogue exactly this script's 185 rows
---     (row hash below); otherwise the transaction stops and nothing is kept.
+--     (row hash below), and every "PermissionModule"."nPMid" must have a catalogue row (a 17th module stops the script with
+--     "Drift" naming it, instead of being a module the role page never shows); otherwise the transaction stops and
+--     nothing is kept.
 --   * coreapi routes (not part of this script): et_pm_catalogue, et_global_role_detail and et_global_role_coverage only
 --     read and may be served on GET; et_global_role_save writes and must be POST only.
 --   * Test: 2026-12-09c_role_catalogue.test.sql (new, empty etabella_scratch_roles_* database only).
@@ -114,11 +119,13 @@
 --     et_pm_catalogue(json, refcursor)            28823957c0e070bfe3c0194aa9b28e94
 --     et_global_role_detail(json, refcursor)      5e6b1d995a244c97fde0b658ace81d28
 --     et_global_role_coverage(json, refcursor)    e0488ef9ba68479e8478e2b140406c51
---     et_global_role_save(json, refcursor)        b4c9b10901f0b7849575b93e45b60dea
+--     et_global_role_save(json, refcursor)        d1775de6e43680139dc4b96bfdc07efe
+--   or, for et_global_role_save only, the body of this script's first revision (commit b7957ce50), which this run
+--   replaces: b4c9b10901f0b7849575b93e45b60dea.
 -- Anything else stops with "Drift" and nothing is changed.
 -- The catalogue after loading: 185 rows, md5(string_agg(row::text, '|' ORDER BY "nOrder")) = 1d86ca45a08674ae6a984b0a255751c9.
 -- Read-only check before applying (state must be 'matches' for the first two rows and 'missing' for the others on a
--- first run):
+-- first run; over the first revision, et_global_role_save 'differs' with live = b4c9b10901f0b7849575b93e45b60dea):
 --   SELECT v.fn, md5(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) AS live,
 --          CASE WHEN p.oid IS NULL THEN 'missing'
 --               WHEN md5(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) = v.h THEN 'matches' ELSE 'differs' END AS state
@@ -127,7 +134,7 @@
 --                  ('et_pm_catalogue(json, refcursor)', '28823957c0e070bfe3c0194aa9b28e94'),
 --                  ('et_global_role_detail(json, refcursor)', '5e6b1d995a244c97fde0b658ace81d28'),
 --                  ('et_global_role_coverage(json, refcursor)', 'e0488ef9ba68479e8478e2b140406c51'),
---                  ('et_global_role_save(json, refcursor)', 'b4c9b10901f0b7849575b93e45b60dea')) v(fn, h)
+--                  ('et_global_role_save(json, refcursor)', 'd1775de6e43680139dc4b96bfdc07efe')) v(fn, h)
 --     LEFT JOIN pg_proc p ON p.oid = to_regprocedure('public.' || v.fn);
 -- and, on a first run, no table of these names may exist yet (every column must be NULL):
 --   SELECT to_regclass('public."PermissionCatalogue"'), to_regclass('public."RoleCatalogueGrant"'), to_regclass('public."RoleDetail"');
@@ -161,16 +168,17 @@ BEGIN
   END IF;
   SELECT string_agg(v.fn || ' has md5 ' || v.live, '; ' ORDER BY v.n)
     INTO bad
-    FROM (SELECT t.n, t.fn, t.own,
+    FROM (SELECT t.n, t.fn, t.own, t.prev,
                  (SELECT md5(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) FROM pg_proc p
                    WHERE p.oid = to_regprocedure('public.' || t.fn)) AS live
             FROM (VALUES
-              (3, 'et_pm_catalogue(json, refcursor)',         '28823957c0e070bfe3c0194aa9b28e94'),
-              (4, 'et_global_role_detail(json, refcursor)',   '5e6b1d995a244c97fde0b658ace81d28'),
-              (5, 'et_global_role_coverage(json, refcursor)', 'e0488ef9ba68479e8478e2b140406c51'),
-              (6, 'et_global_role_save(json, refcursor)',     'b4c9b10901f0b7849575b93e45b60dea')
-            ) t(n, fn, own)) v
-   WHERE v.live IS NOT NULL AND v.live <> v.own;
+              (3, 'et_pm_catalogue(json, refcursor)',         '28823957c0e070bfe3c0194aa9b28e94', NULL),
+              (4, 'et_global_role_detail(json, refcursor)',   '5e6b1d995a244c97fde0b658ace81d28', NULL),
+              (5, 'et_global_role_coverage(json, refcursor)', 'e0488ef9ba68479e8478e2b140406c51', NULL),
+              -- prev: the body of this script's first revision (commit b7957ce50), replaced by this one.
+              (6, 'et_global_role_save(json, refcursor)',     'd1775de6e43680139dc4b96bfdc07efe', 'b4c9b10901f0b7849575b93e45b60dea')
+            ) t(n, fn, own, prev)) v
+   WHERE v.live IS NOT NULL AND v.live <> v.own AND v.live IS DISTINCT FROM v.prev;
   IF bad IS NOT NULL THEN
     RAISE EXCEPTION 'Drift: % (a function this script creates already exists with another body, see the header); nothing was changed', bad;
   END IF;
@@ -561,10 +569,20 @@ BEGIN
   END IF;
 
   IF o_value IS NULL THEN
-    -- The legacy modules the role denies: those whose key is not in jOn.
-    SELECT COALESCE(array_agg(c."nPMid" ORDER BY c."nPMid"), '{}'::int[]) INTO v_den
-      FROM public."PermissionCatalogue" c
-     WHERE c."nPMid" IS NOT NULL AND NOT (c."cKey" = ANY (v_on));
+    -- The legacy modules the role denies: those whose key is not in jOn; and every module the catalogue does not list
+    -- (one added later) that the role denies today (edit) or the role it copies denies (create), or, for a create from
+    -- Blank, every such module of "PermissionModule". A module the page never showed keeps its denial.
+    SELECT COALESCE(array_agg(x.m ORDER BY x.m), '{}'::int[]) INTO v_den
+      FROM (SELECT c."nPMid" AS m FROM public."PermissionCatalogue" c
+             WHERE c."nPMid" IS NOT NULL AND NOT (c."cKey" = ANY (v_on))
+            UNION
+            SELECT t.m FROM unnest(public.et_role_template(COALESCE(v_role, v_based))) t(m)
+             WHERE (NOT v_create OR v_based IS NOT NULL)
+               AND NOT EXISTS (SELECT 1 FROM public."PermissionCatalogue" c WHERE c."nPMid" = t.m)
+            UNION
+            SELECT pm."nPMid" FROM public."PermissionModule" pm
+             WHERE v_create AND v_based IS NULL AND pm."nPMid" IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM public."PermissionCatalogue" c WHERE c."nPMid" = pm."nPMid")) x;
     -- The calls and the upserts in one block: a refusal of a call raises 'ETRS1', the block is rolled back and the save
     -- answers that refusal; nothing is written.
     BEGIN
@@ -646,7 +664,7 @@ BEGIN
               ('et_pm_catalogue(json, refcursor)',         '28823957c0e070bfe3c0194aa9b28e94'),
               ('et_global_role_detail(json, refcursor)',   '5e6b1d995a244c97fde0b658ace81d28'),
               ('et_global_role_coverage(json, refcursor)', 'e0488ef9ba68479e8478e2b140406c51'),
-              ('et_global_role_save(json, refcursor)',     'b4c9b10901f0b7849575b93e45b60dea')
+              ('et_global_role_save(json, refcursor)',     'd1775de6e43680139dc4b96bfdc07efe')
             ) t(fn, own)) v
    WHERE v.live IS DISTINCT FROM v.own;
   IF bad IS NOT NULL THEN
@@ -655,6 +673,14 @@ BEGIN
   SELECT count(*), md5(string_agg(c::text, '|' ORDER BY c."nOrder")) INTO n, h FROM public."PermissionCatalogue" c;
   IF n <> 185 OR h IS DISTINCT FROM '1d86ca45a08674ae6a984b0a255751c9' THEN
     RAISE EXCEPTION 'Catalogue check: "PermissionCatalogue" holds % rows with hash % (expected this script''s 185 rows, see the header); nothing was changed', n, h;
+  END IF;
+  -- Every legacy module must be in the catalogue (read only): a module added later is not shown by the role page, so
+  -- it must be catalogued before this script runs. Kept last (see the test, G4).
+  SELECT string_agg(pm."nPMid"::text, ', ' ORDER BY pm."nPMid") INTO bad
+    FROM public."PermissionModule" pm
+   WHERE NOT EXISTS (SELECT 1 FROM public."PermissionCatalogue" c WHERE c."nPMid" = pm."nPMid");
+  IF bad IS NOT NULL THEN
+    RAISE EXCEPTION 'Drift: "PermissionModule" has no "PermissionCatalogue" row for % (the role page would not show it; add it to the catalogue first, see the header); nothing was changed', bad;
   END IF;
 END $$;
 

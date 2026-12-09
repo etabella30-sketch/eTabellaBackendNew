@@ -29,7 +29,7 @@
 --        et_pm_catalogue(json, refcursor)            28823957c0e070bfe3c0194aa9b28e94
 --        et_global_role_detail(json, refcursor)      5e6b1d995a244c97fde0b658ace81d28
 --        et_global_role_coverage(json, refcursor)    e0488ef9ba68479e8478e2b140406c51
---        et_global_role_save(json, refcursor)        b4c9b10901f0b7849575b93e45b60dea
+--        et_global_role_save(json, refcursor)        d1775de6e43680139dc4b96bfdc07efe
 --      Any other body (a hand edit, a later migration's version) or a missing function stops with "Drift" and nothing is
 --      changed, so the rollback never drops a function it did not write.
 --   2. Release order: the script refuses while the body text (pg_proc.prosrc) of any other function, in any schema except
@@ -55,7 +55,7 @@ BEGIN
       ('public.et_pm_catalogue(json, refcursor)',          '28823957c0e070bfe3c0194aa9b28e94'),
       ('public.et_global_role_detail(json, refcursor)',    '5e6b1d995a244c97fde0b658ace81d28'),
       ('public.et_global_role_coverage(json, refcursor)',  'e0488ef9ba68479e8478e2b140406c51'),
-      ('public.et_global_role_save(json, refcursor)',      'b4c9b10901f0b7849575b93e45b60dea')) v(sig, own) LOOP
+      ('public.et_global_role_save(json, refcursor)',      'd1775de6e43680139dc4b96bfdc07efe')) v(sig, own) LOOP
     SELECT md5(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) INTO live
       FROM pg_proc p WHERE p.oid = to_regprocedure(f.sig);
     IF live IS DISTINCT FROM f.own THEN
