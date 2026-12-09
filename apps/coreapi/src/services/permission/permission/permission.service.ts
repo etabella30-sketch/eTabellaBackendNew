@@ -10,7 +10,7 @@ import { CASE_ADMINS_WITH_ROLE_SQL, caseAdminIds, caseAdminsOfCase, isSuperAdmin
 import { sameId } from '../../team/team-access';
 import { assertUserOverrideTarget, assertUserPermissionTargetInCase } from '../user-override-target';
 import { assertTeamInCase } from '../team-override-target';
-import { enforcementListReq, enforcementRow, enforcementSetReq, enforcementSetRes, globalRoleApplyCheckedReq, globalRoleApplyReq, globalRoleApplyRes, globalRoleBuilderReq, globalRoleBuilderRes, globalRoleListReq, globalRoleRefusal, globalRoleRow, globalRoleTemplateReq, globalRoleTemplateRes, globalUserRoleSetReq, globalUserRoleSetRes, globalUserRolesReq, globalUserRolesRes, roleBuilderReq, roleBuilderRes, roleModuleReq, roleModuleRes, roleModuleResetReq, roleModuleUpdateReq, roleModuleUpdateRes, rolePermissionReq, roleStatusReq, roleStatusRes, teamModuleReq, teamOverrideReq, teamOverrideRes, userModuleReq, userOverrideReq, userOverrideRes, userPermissionListReq, userPermissionReq, userQuotaReq, userQuotaRes, userStatusReq, userStatusRes } from 'apps/coreapi/src/interfaces/permissions.interface';
+import { catalogueReq, catalogueRow, enforcementListReq, enforcementRow, enforcementSetReq, enforcementSetRes, globalRoleApplyCheckedReq, globalRoleApplyReq, globalRoleApplyRes, globalRoleBuilderReq, globalRoleBuilderRes, globalRoleCoverageReq, globalRoleCoverageRow, globalRoleDetailReq, globalRoleDetailRes, globalRoleListReq, globalRoleRefusal, globalRoleRow, globalRoleSaveReq, globalRoleSaveRes, globalRoleTemplateReq, globalRoleTemplateRes, globalUserRoleSetReq, globalUserRoleSetRes, globalUserRolesReq, globalUserRolesRes, roleBuilderReq, roleBuilderRes, roleModuleReq, roleModuleRes, roleModuleResetReq, roleModuleUpdateReq, roleModuleUpdateRes, rolePermissionReq, roleStatusReq, roleStatusRes, teamModuleReq, teamOverrideReq, teamOverrideRes, userModuleReq, userOverrideReq, userOverrideRes, userPermissionListReq, userPermissionReq, userQuotaReq, userQuotaRes, userStatusReq, userStatusRes } from 'apps/coreapi/src/interfaces/permissions.interface';
 
 /** Global roles: what the client gets when the database call fails. Never the database's own text. */
 const GLOBAL_FAILED: globalRoleRefusal = { msg: -1, value: 'Failed' };
@@ -348,6 +348,31 @@ export class PermissionService {
             { nRoleid, nVersion, nCases, nPeople, nPeopleDisabled, nMasterid }));
     }
 
+    /** The permission catalogue by nOrder (et_pm_catalogue). A refusal comes back as { msg -1, value }, not as a list. */
+    async getCatalogue(query: catalogueReq): Promise<catalogueRow[] | globalRoleRefusal> {
+        return this.globalRows<catalogueRow>('pm_catalogue', { nMasterid: query.nMasterid });
+    }
+
+    /** One role's details and the permissions it has on (et_global_role_detail, read only). */
+    async getGlobalRoleDetail(query: globalRoleDetailReq): Promise<globalRoleDetailRes> {
+        const { nRoleid, nMasterid } = query;
+        return this.globalRow('global_role_detail', { nRoleid, nMasterid });
+    }
+
+    /** How many permissions of each heading each role has on (et_global_role_coverage, read only). */
+    async getGlobalRoleCoverage(query: globalRoleCoverageReq): Promise<globalRoleCoverageRow[] | globalRoleRefusal> {
+        return this.globalRows<globalRoleCoverageRow>('global_role_coverage', { nMasterid: query.nMasterid });
+    }
+
+    /**
+     * Creates or edits a global role with its permissions (et_global_role_save). nBasedOnRoleid is sent as given (null =
+     * Blank); an edit sends the cVersion it was opened with and gets 'Changed since you opened it' if the role moved.
+     */
+    async saveGlobalRole(body: globalRoleSaveReq): Promise<globalRoleSaveRes> {
+        const { nRoleid, cRole, nBasedOnRoleid, jOn, cPurpose, cAppliesTo, cVersion, nMasterid } = body;
+        return this.globalRow('global_role_save', { nRoleid, cRole, nBasedOnRoleid, jOn, cPurpose, cAppliesTo, cVersion, nMasterid });
+    }
+
     /** One page of the people in each case with their role (et_global_userroles, read only). */
     async getGlobalUserRoles(query: globalUserRolesReq): Promise<globalUserRolesRes> {
         const { cSearch, nRoleid, nCaseid, pageNumber, pageSize, nMasterid } = query;
@@ -363,6 +388,20 @@ export class PermissionService {
         // Migration E review E1: this change can deadlock with B's team setup (et_user_team_management) on the same
         // person in the same case; PostgreSQL rolls the aborted side back and the page is told to try again (no retry).
         return this.globalRow('global_userrole_set', { nUserid, nCaseid, nRoleid, nMasterid }, true);
+    }
+
+    /** The rows of an et_* read function; a refusal row (msg < 0) answers as { msg -1, value }, a failure as GLOBAL_FAILED. */
+    private async globalRows<T>(fn: string, params: object): Promise<T[] | globalRoleRefusal> {
+        const res = await this.db.executeRef(fn, params);
+        if (!res.success) {
+            return globalFailure(res.error);
+        }
+        const rows = res.data?.[0] ?? [];
+        const first = rows[0];
+        if (first && Number(first.msg) < 0) {
+            return { msg: -1, value: first.value };
+        }
+        return rows;
     }
 
     /**

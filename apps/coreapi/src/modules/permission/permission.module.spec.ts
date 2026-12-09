@@ -48,6 +48,11 @@ const GLOBAL_ROLE_ROUTES = [
     { path: 'permission/globalrole/apply', method: RequestMethod.POST },
     { path: 'permission/userroles', method: RequestMethod.GET },
     { path: 'permission/userrole', method: RequestMethod.POST },
+    // The role catalogue and the role save (2026-12-09, role creation flow).
+    { path: 'permission/catalogue', method: RequestMethod.GET },
+    { path: 'permission/globalrole/detail', method: RequestMethod.GET },
+    { path: 'permission/globalroles/coverage', method: RequestMethod.GET },
+    { path: 'permission/globalrole/save', method: RequestMethod.POST },
 ];
 
 const SUPER_ADMIN_ROUTES = [...SWITCH_ROUTES, ...GLOBAL_ROLE_ROUTES];
@@ -131,9 +136,9 @@ describe('PermissionModule middleware wiring', () => {
             expect(caseAdminCovers(g)).toBe(false);
             expect(adminChain.routes.some(sameRoute(g))).toBe(true);
         }
-        // Exactly these seven: an eighth global role handler would have to be added to the list on purpose.
-        expect(GLOBAL_ROLE_ROUTES).toHaveLength(7);
-        expect(routes.filter((r) => /^permission\/(globalrole|userrole)/.test(r.path))).toHaveLength(GLOBAL_ROLE_ROUTES.length);
+        // Exactly these eleven: a twelfth global role handler would have to be added to the list on purpose.
+        expect(GLOBAL_ROLE_ROUTES).toHaveLength(11);
+        expect(routes.filter((r) => /^permission\/(globalrole|userrole|catalogue)/.test(r.path))).toHaveLength(GLOBAL_ROLE_ROUTES.length);
     });
 
     it('puts the role change of one person in one case (POST permission/userrole) under super admin, not case admin', () => {
@@ -156,7 +161,7 @@ describe('PermissionModule middleware wiring', () => {
     it('gates every write route: super admin for the switch and the global roles, case admin for all the others', () => {
         const writes = controllerRoutes().filter((r) => r.method !== RequestMethod.GET);
         expect(writes.map((r) => r.path).sort()).toEqual([
-            'permission/enforcement', 'permission/globalrole', 'permission/globalrole/apply', 'permission/globalrole/template',
+            'permission/enforcement', 'permission/globalrole', 'permission/globalrole/apply', 'permission/globalrole/save', 'permission/globalrole/template',
             'permission/resetpermission', 'permission/rolebuilder', 'permission/rolestatus',
             'permission/teamoverride', 'permission/updatemodule', 'permission/updatequota', 'permission/usermanage', 'permission/useroverride', 'permission/userrole',
         ]);

@@ -335,6 +335,7 @@ describe('production PermissionModule access control', () => {
 
   describe('global roles and users with their roles (super admin only, owner decision D5)', () => {
     type Route = { method: 'get' | 'post'; path: string; input: Record<string, unknown> };
+    const SAVE = { nRoleid: ROLE, cRole: 'Paralegal', nBasedOnRoleid: COPY, jOn: ['case.view_case', 'exp.marked_pdf'], cPurpose: 'Prepares bundles', cAppliesTo: 'case', cVersion: '4.2' };
     const ROUTES: Route[] = [
       { method: 'get', path: '/permission/globalroles', input: {} },
       { method: 'post', path: '/permission/globalrole', input: { permission: 'N', cRole: 'Paralegal', nCopyRoleid: COPY, jDenied: [5, 15] } },
@@ -343,6 +344,10 @@ describe('production PermissionModule access control', () => {
       { method: 'post', path: '/permission/globalrole/apply', input: { nRoleid: ROLE, nVersion: '42', nCases: 3, nPeople: 7, nPeopleDisabled: 1 } },
       { method: 'get', path: '/permission/userroles', input: { cSearch: 'ada', pageNumber: '1', pageSize: '20' } },
       { method: 'post', path: '/permission/userrole', input: { nUserid: TARGET, nCaseid: CASE, nRoleid: ROLE } },
+      { method: 'get', path: '/permission/catalogue', input: {} },
+      { method: 'get', path: '/permission/globalrole/detail', input: { nRoleid: ROLE } },
+      { method: 'get', path: '/permission/globalroles/coverage', input: {} },
+      { method: 'post', path: '/permission/globalrole/save', input: SAVE },
     ];
     const call = (r: Route, input: Record<string, unknown> = r.input, signed = true) => {
       let req = request(app.getHttpServer())[r.method](r.path);
@@ -417,7 +422,7 @@ describe('production PermissionModule access control', () => {
       });
     });
 
-    it('documents the seven routes in the OpenAPI document main.ts builds at start-up (jDenied as a list of numbers)', () => {
+    it('documents the eleven routes in the OpenAPI document main.ts builds at start-up (jDenied as a list of numbers)', () => {
       const doc = SwaggerModule.createDocument(app, new DocumentBuilder().build());
       for (const r of ROUTES) {
         expect(doc.paths[r.path]?.[r.method]).toBeDefined();
@@ -815,6 +820,115 @@ describe('production PermissionModule access control', () => {
         superAdmin = true;
         const res = await call(r(), { ...r().input, ...change });
         expect(res.status).toBe(400);
+        expect(db.executeRef).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('role catalogue routes (GET catalogue, globalrole/detail, globalroles/coverage; POST globalrole/save)', () => {
+      const SAVE_ROUTE = () => route('/permission/globalrole/save');
+
+      it('GET catalogue sends the signed-in user only and returns the rows', async () => {
+        superAdmin = true;
+        const rows = [{ cKey: 'case.view_case', cHeading: 'Case', cGroup: 'Access', cLabel: 'View case', bSensitive: false, nOrder: 1, nPMid: 3 }];
+        db.executeRef.mockResolvedValueOnce({ success: true, data: [rows] });
+        const res = await call(route('/permission/catalogue'), { nMasterid: FORGED });
+        expect(res.status).toBe(200);
+        expect(res.body).toEqual(rows);
+        expect(db.executeRef).toHaveBeenCalledWith('pm_catalogue', { nMasterid: USER });
+      });
+
+      it('GET globalrole/detail sends nRoleid and the signed-in user; no role id or a bad one is a 400', async () => {
+        superAdmin = true;
+        const row = { msg: 1, value: 'Detail', nRoleid: ROLE, cRole: 'Paralegal', jOn: [], cVersion: '0.0' };
+        db.executeRef.mockResolvedValueOnce({ success: true, data: [[row]] });
+        const res = await call(route('/permission/globalrole/detail'), { nRoleid: ROLE, nMasterid: FORGED });
+        expect(res.body).toEqual(row);
+        expect(db.executeRef).toHaveBeenCalledWith('global_role_detail', { nRoleid: ROLE, nMasterid: USER });
+        db.executeRef.mockClear();
+        expect((await call(route('/permission/globalrole/detail'), {})).status).toBe(400);
+        expect((await call(route('/permission/globalrole/detail'), { nRoleid: 'x' })).status).toBe(400);
+        expect(db.executeRef).not.toHaveBeenCalled();
+      });
+
+      it('GET globalroles/coverage sends the signed-in user only; a refusal row is { msg -1, value }', async () => {
+        superAdmin = true;
+        db.executeRef.mockResolvedValueOnce({ success: true, data: [[{ msg: -1, value: 'Not allowed' }]] });
+        const res = await call(route('/permission/globalroles/coverage'), { nMasterid: FORGED });
+        expect(res.body).toEqual({ msg: -1, value: 'Not allowed' });
+        expect(db.executeRef).toHaveBeenCalledWith('global_role_coverage', { nMasterid: USER });
+      });
+
+      it('POST globalrole/save sends the eight keys, with the signed-in user, and returns the row', async () => {
+        superAdmin = true;
+        const row = { msg: 1, value: 'Saved', nRoleid: ROLE, cVersion: '4.3' };
+        db.executeRef.mockResolvedValueOnce({ success: true, data: [[row]] });
+        const res = await call(SAVE_ROUTE(), { ...SAVE, cRole: '  Paralegal  ', cPurpose: ' Prepares bundles ', nMasterid: FORGED });
+        expect(res.status).toBe(201);
+        expect(res.body).toEqual(row);
+        expect(db.executeRef).toHaveBeenCalledWith('global_role_save', { ...SAVE, nMasterid: USER });
+      });
+
+      it('POST globalrole/save accepts nBasedOnRoleid null (Blank) and sends null', async () => {
+        superAdmin = true;
+        const res = await call(SAVE_ROUTE(), { jOn: [], cRole: 'Blank role', cAppliesTo: 'teams', nBasedOnRoleid: null });
+        expect(res.status).toBe(201);
+        expect(db.executeRef.mock.calls[0][0]).toBe('global_role_save');
+        expect(db.executeRef.mock.calls[0][1].nBasedOnRoleid).toBeNull();
+      });
+
+      it('POST globalrole/save accepts an edit with no nBasedOnRoleid and an empty jOn', async () => {
+        superAdmin = true;
+        const res = await call(SAVE_ROUTE(), { nRoleid: ROLE, jOn: [], cVersion: '0.0' });
+        expect(res.status).toBe(201);
+      });
+
+      it.each([
+        ['sessions'], ['case'], ['party'], ['teams'],
+      ])('POST globalrole/save accepts cAppliesTo %s', async (cAppliesTo) => {
+        superAdmin = true;
+        expect((await call(SAVE_ROUTE(), { ...SAVE, cAppliesTo })).status).toBe(201);
+      });
+
+      it.each([
+        ['an unknown body key', { nTeamid: COPY }],
+        ['an unknown body key named like the database one', { cPassword: 'x' }],
+        ['a jOn entry that is SQL', { jOn: ['DROP TABLE'] }],
+        ['a jOn entry with a capital', { jOn: ['Case.view'] }],
+        ['a jOn entry without a prefix', { jOn: ['view_case'] }],
+        ['a jOn entry of 45 characters after the dot', { jOn: ['case.' + 'a'.repeat(45)] }],
+        ['a jOn entry that is not text', { jOn: [5] }],
+        ['jOn as text', { jOn: 'case.view_case' }],
+        ['no jOn', { jOn: undefined }],
+        ['a null jOn', { jOn: null }],
+        ['186 jOn entries', { jOn: Array.from({ length: 186 }, (_v, i) => `case.k${i}`) }],
+        ['a duplicate jOn entry', { jOn: ['case.view_case', 'case.view_case'] }],
+        ['cAppliesTo all', { cAppliesTo: 'all' }],
+        ['cPurpose of 201 characters', { cPurpose: 'p'.repeat(201) }],
+        ['cPurpose of 201 characters after 5 spaces of padding', { cPurpose: ' '.repeat(5) + 'p'.repeat(201) }],
+        ['an empty cRole', { cRole: '   ' }],
+        ['cRole of 51 characters', { cRole: 'r'.repeat(51) }],
+        ['cVersion abc', { cVersion: 'abc' }],
+        ['cVersion 4', { cVersion: '4' }],
+        ['cVersion 4.2.1', { cVersion: '4.2.1' }],
+        ['an nRoleid that is not a UUID', { nRoleid: 'role-1' }],
+        ['an nBasedOnRoleid that is not a UUID', { nBasedOnRoleid: 'role-1' }],
+      ])('POST globalrole/save refuses %s with a 400 before the database', async (_label, change) => {
+        superAdmin = true;
+        const res = await call(SAVE_ROUTE(), { ...SAVE, ...change });
+        expect(res.status).toBe(400);
+        expect(db.executeRef).not.toHaveBeenCalled();
+      });
+
+      it('POST globalrole/save accepts 185 distinct jOn entries', async () => {
+        superAdmin = true;
+        const jOn = Array.from({ length: 185 }, (_v, i) => `case.k${i}`);
+        expect((await call(SAVE_ROUTE(), { ...SAVE, jOn })).status).toBe(201);
+      });
+
+      it('GET catalogue and coverage refuse a key they do not know with a 400', async () => {
+        superAdmin = true;
+        expect((await call(route('/permission/catalogue'), { nRoleid: ROLE })).status).toBe(400);
+        expect((await call(route('/permission/globalroles/coverage'), { nRoleid: ROLE })).status).toBe(400);
         expect(db.executeRef).not.toHaveBeenCalled();
       });
     });

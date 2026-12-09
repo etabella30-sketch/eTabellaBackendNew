@@ -350,6 +350,7 @@ const NO_CASE: Record<string, string[]> = {
     'GET /user-dashboard/activity', 'GET /notifications/inbox', // lists across the caller's cases; their SQL drops ended cases itself
     // global role pages (Roles work): platform-wide role templates, no case named in the request
     'GET /permission/globalroles', 'POST /permission/globalrole', 'POST /permission/globalrole/template', 'GET /permission/globalrole/apply-preview', 'POST /permission/globalrole/apply',
+    'GET /permission/catalogue', 'GET /permission/globalrole/detail', 'GET /permission/globalroles/coverage', 'POST /permission/globalrole/save', // role catalogue and role save (role creation flow)
   ],
   'realtime-server': [
     'GET /', // venue-box enrolment and box admin: no case

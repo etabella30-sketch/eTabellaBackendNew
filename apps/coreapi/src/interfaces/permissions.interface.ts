@@ -1,6 +1,6 @@
 import { ApiProperty } from "@nestjs/swagger";
 import { Transform } from "class-transformer";
-import { ArrayMaxSize, ArrayUnique, IsArray, IsBoolean, IsIn, IsInt, IsNumber, IsOptional, IsString, IsUUID, Length, Max, MaxLength, Min, ValidateBy, ValidationArguments, isBoolean } from "class-validator";
+import { ArrayMaxSize, ArrayUnique, IsArray, IsBoolean, IsIn, IsInt, IsNumber, IsOptional, IsString, IsUUID, Length, Matches, Max, MaxLength, Min, ValidateBy, ValidationArguments, isBoolean } from "class-validator";
 import { IsItUUID } from "@app/global/decorator/is-uuid-nullable.decorator";
 
 
@@ -711,6 +711,135 @@ export class globalUserRoleSetRes {
   nCaseid?: string | null;
   nRoleid?: string | null;
   nPreviousRoleid?: string | null;
+}
+
+/* ----- The role catalogue and the role save (2026-12-09, role creation flow) ----- */
+
+/** The size of the permission catalogue (PermissionCatalogue): a role's jOn cannot be longer. */
+export const ROLE_CATALOGUE_SIZE = 185;
+/** What a role applies to (RoleDetail.cAppliesTo). */
+export const ROLE_APPLIES_TO = ['sessions', 'case', 'party', 'teams'] as const;
+
+/** GET permission/catalogue (et_pm_catalogue) and GET permission/globalroles/coverage (et_global_role_coverage): no client input. */
+export class catalogueReq {
+  /** Injected from the JWT by the middleware, never trusted from the client. */
+  @IsOptional()
+  @IsItUUID()
+  nMasterid?: string;
+}
+
+/** One permission of the catalogue, by nOrder. nPMid is set for the 16 legacy modules and null for the others. */
+export class catalogueRow {
+  cKey: string;
+  cHeading: string;
+  cGroup: string;
+  cLabel: string;
+  bSensitive: boolean;
+  nOrder: number;
+  nPMid: number | null;
+}
+
+/** GET permission/globalroles/coverage: how many permissions of a heading a role has on (headings with none are left out). */
+export class globalRoleCoverageReq extends catalogueReq { }
+
+export class globalRoleCoverageRow {
+  nRoleid: string;
+  cHeading: string;
+  nOn: number;
+}
+
+/** GET permission/globalrole/detail (et_global_role_detail): one default or active global role. */
+export class globalRoleDetailReq {
+
+  @ApiProperty({ description: 'A default or an active global role', required: true })
+  @IsUUID()
+  nRoleid: string;
+
+  /** Injected from the JWT by the middleware, never trusted from the client. */
+  @IsOptional()
+  @IsItUUID()
+  nMasterid?: string;
+}
+
+/**
+ * The row of et_global_role_detail: 'Detail' with the role, or a refusal (msg -1, value, nRoleid, the rest null).
+ * jOn = the cKeys that are on; cVersion = the text an edit must send back.
+ */
+export class globalRoleDetailRes {
+  msg: number;
+  value: string;
+  nRoleid?: string | null;
+  cRole?: string | null;
+  bDefault?: boolean | null;
+  nBaseRoleid?: string | null;
+  cPurpose?: string | null;
+  cAppliesTo?: string | null;
+  nBasedOnRoleid?: string | null;
+  jOn?: string[] | null;
+  cVersion?: string | null;
+}
+
+/**
+ * POST permission/globalrole/save (et_global_role_save). Create: no nRoleid (nBasedOnRoleid = the role copied, null = Blank).
+ * Edit: nRoleid and the cVersion the page was opened with. jOn = every permission that is on (the catalogue keys).
+ */
+export class globalRoleSaveReq {
+
+  @ApiProperty({ description: 'The role to edit; missing = create', required: false })
+  @IsOptional()
+  @IsUUID()
+  nRoleid?: string;
+
+  @ApiProperty({ example: 'Paralegal', description: 'Role name: trimmed, 1 to 50 characters', required: false })
+  @IsOptional()
+  @Transform(trimText)
+  @IsString()
+  @Length(1, 50)
+  cRole?: string;
+
+  @ApiProperty({ description: 'Create only: the role to copy; null = start from Blank', required: false, nullable: true })
+  @IsOptional()
+  @IsUUID()
+  nBasedOnRoleid?: string | null;
+
+  @ApiProperty({ type: [String], example: ['case.view_case'], description: `Every permission that is on: catalogue keys, at most ${ROLE_CATALOGUE_SIZE}, each once`, required: true })
+  @IsArray()
+  @ArrayMaxSize(ROLE_CATALOGUE_SIZE)
+  @ArrayUnique()
+  @IsString({ each: true })
+  @Matches(/^[a-z]+\.[a-z0-9_]{1,44}$/, { each: true })
+  jOn: string[];
+
+  @ApiProperty({ description: 'What the role is for: trimmed, at most 200 characters', required: false })
+  @IsOptional()
+  @Transform(trimText)
+  @IsString()
+  @MaxLength(200)
+  cPurpose?: string;
+
+  @ApiProperty({ enum: ROLE_APPLIES_TO, required: false })
+  @IsOptional()
+  @IsIn([...ROLE_APPLIES_TO])
+  cAppliesTo?: typeof ROLE_APPLIES_TO[number];
+
+  @ApiProperty({ example: '4.2', description: 'Edit: the cVersion the role was opened with', required: false })
+  @IsOptional()
+  @IsString()
+  @Matches(/^\d+\.\d+$/)
+  cVersion?: string;
+
+  /** Injected from the JWT by the middleware, never trusted from the client. */
+  @IsOptional()
+  @IsItUUID()
+  nMasterid?: string;
+}
+
+/** The row of et_global_role_save: 'Saved' with the role and its new version, or a refusal (msg -1). */
+export class globalRoleSaveRes {
+  msg: number;
+  value: string;
+  nRoleid?: string | null;
+  cVersion?: string | null;
 }
 
 /* ----- One person's own permissions in a case (2026-12-08) ----- */

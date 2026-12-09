@@ -2,7 +2,7 @@ import { Body, Controller, Get, Post, Query, Req, UseInterceptors, UsePipes, Val
 import { Request } from 'express';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { PermissionService } from '../../services/permission/permission/permission.service';
-import { enforcementListReq, enforcementRow, enforcementSetReq, enforcementSetRes, globalRoleApplyCheckedReq, globalRoleApplyReq, globalRoleApplyRes, globalRoleBuilderReq, globalRoleBuilderRes, globalRoleListReq, globalRoleRefusal, globalRoleRow, globalRoleTemplateReq, globalRoleTemplateRes, globalUserRoleSetReq, globalUserRoleSetRes, globalUserRolesReq, globalUserRolesRes, roleBuilderReq, roleBuilderRes, roleModuleReq, roleModuleRes, roleModuleResetReq, roleModuleUpdateReq, roleModuleUpdateRes, rolePermissionReq, roleStatusReq, roleStatusRes, teamModuleReq, teamOverrideReq, teamOverrideRes, userModuleReq, userModuleRes, userOverrideReq, userOverrideRes, userPermissionListReq, userPermissionReq, userQuotaReq, userQuotaRes, userStatusReq, userStatusRes } from '../../interfaces/permissions.interface';
+import { catalogueReq, catalogueRow, enforcementListReq, enforcementRow, enforcementSetReq, enforcementSetRes, globalRoleApplyCheckedReq, globalRoleApplyReq, globalRoleApplyRes, globalRoleBuilderReq, globalRoleBuilderRes, globalRoleCoverageReq, globalRoleCoverageRow, globalRoleDetailReq, globalRoleDetailRes, globalRoleListReq, globalRoleRefusal, globalRoleRow, globalRoleSaveReq, globalRoleSaveRes, globalRoleTemplateReq, globalRoleTemplateRes, globalUserRoleSetReq, globalUserRoleSetRes, globalUserRolesReq, globalUserRolesRes, roleBuilderReq, roleBuilderRes, roleModuleReq, roleModuleRes, roleModuleResetReq, roleModuleUpdateReq, roleModuleUpdateRes, rolePermissionReq, roleStatusReq, roleStatusRes, teamModuleReq, teamOverrideReq, teamOverrideRes, userModuleReq, userModuleRes, userOverrideReq, userOverrideRes, userPermissionListReq, userPermissionReq, userQuotaReq, userQuotaRes, userStatusReq, userStatusRes } from '../../interfaces/permissions.interface';
 import { LogInterceptor } from '@app/global/interceptor/log.interceptor';
 import { ApiId } from '@app/global/decorator/apiid';
 import { CallerIsAdmin } from '@app/global/case-access';
@@ -182,6 +182,36 @@ export class PermissionController {
     @UsePipes(strictPipe())
     async applyGlobalRole(@Body() body: globalRoleApplyCheckedReq): Promise<globalRoleApplyRes> {
         return await this.permissionService.applyGlobalRole(body);
+    }
+
+    // The role catalogue and the role save (2026-12-09): super admin only, as the routes above (permission.module.ts).
+
+    /** The permission catalogue (185 permissions in their order). */
+    @Get('catalogue')
+    @UsePipes(strictPipe())
+    async getCatalogue(@Query() query: catalogueReq): Promise<catalogueRow[] | globalRoleRefusal> {
+        return await this.permissionService.getCatalogue(query);
+    }
+
+    /** One role's details and the permissions it has on, with the version an edit must send back. */
+    @Get('globalrole/detail')
+    @UsePipes(strictPipe())
+    async getGlobalRoleDetail(@Query() query: globalRoleDetailReq): Promise<globalRoleDetailRes> {
+        return await this.permissionService.getGlobalRoleDetail(query);
+    }
+
+    /** How many permissions of each heading each role has on. */
+    @Get('globalroles/coverage')
+    @UsePipes(strictPipe())
+    async getGlobalRoleCoverage(@Query() query: globalRoleCoverageReq): Promise<globalRoleCoverageRow[] | globalRoleRefusal> {
+        return await this.permissionService.getGlobalRoleCoverage(query);
+    }
+
+    /** Create or edit a global role with its permissions (nBasedOnRoleid null = start from Blank). */
+    @Post('globalrole/save')
+    @UsePipes(strictPipe())
+    async saveGlobalRole(@Body() body: globalRoleSaveReq): Promise<globalRoleSaveRes> {
+        return await this.permissionService.saveGlobalRole(body);
     }
 
     /** One page of the people in each case with their role (search, role and case filters). */

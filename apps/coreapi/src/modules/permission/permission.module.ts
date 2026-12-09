@@ -25,6 +25,11 @@ const GLOBAL_ROLE_ROUTES = [
     { path: 'permission/globalrole/apply', method: RequestMethod.POST },
     { path: 'permission/userroles', method: RequestMethod.GET },
     { path: 'permission/userrole', method: RequestMethod.POST },
+    // The role catalogue and the role save (2026-12-09, role creation flow).
+    { path: 'permission/catalogue', method: RequestMethod.GET },
+    { path: 'permission/globalrole/detail', method: RequestMethod.GET },
+    { path: 'permission/globalroles/coverage', method: RequestMethod.GET },
+    { path: 'permission/globalrole/save', method: RequestMethod.POST },
 ];
 
 @Module({
