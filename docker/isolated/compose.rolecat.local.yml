@@ -1,19 +1,22 @@
-# Role creation flow (Task 9, 2026-12-09) and case role flow (e2e, 2026-12-10): the isolated coreapi with GET
-# permission/catalogue, GET permission/globalrole/detail, GET permission/globalroles/coverage, POST
-# permission/globalrole/save, and the case routes GET permission/caserole/detail, GET permission/caseroles/coverage and
-# POST permission/caserole/save.
+# Role creation flow (Task 9, 2026-12-09), case role flow (e2e, 2026-12-10) and its reset + log (e2e, 2026-12-10b):
+# the isolated coreapi with GET permission/catalogue, GET permission/globalrole/detail, GET
+# permission/globalroles/coverage, POST permission/globalrole/save, the case routes GET permission/caserole/detail, GET
+# permission/caseroles/coverage and POST permission/caserole/save, and POST permission/caserole/reset (2026-12-10b).
 # Image = etabella-coreapi-pagfiles:20261207 with main.js of `nest build coreapi` of the worktree D:\sec0\be-rolecat
-# (branch feat/case-role-catalogue-2026-12-10, commit ee8398ca7; built with build-rolecat-image.sh). Test image only,
+# (branch feat/case-role-reset-log-2026-12-10b, commit d753464c3; built with build-rolecat-image.sh). Test image only,
 # not a release build.
-# Needs 2026-12-09c_role_catalogue.up.sql and 2026-12-10_case_role_catalogue.up.sql in the isolated database (etabella).
+# Needs 2026-12-09c_role_catalogue.up.sql, 2026-12-10_case_role_catalogue.up.sql and
+# 2026-12-10b_case_role_reset_log.up.sql in the isolated database (etabella).
 # Note: this code base does not have migration E's log-only routes (commit fc1248110 of D:\sec0\be is not in it).
 #
 # The stack's files stay in the main checkout; this override is passed by path (from that folder):
 #   docker compose --env-file compose.env.local -f docker-compose.yml -f "D:\sec0\be-rolecat\docker\isolated\compose.rolecat.local.yml" up -d --no-deps coreapi
+# Back to the case role flow image of 2026-12-10 (no caserole/reset): set the image below to
+# etabella-coreapi-rolecat:ee8398ca7 and run the same command.
 # Back to the role catalogue image of 2026-12-09 (global flow only): set the image below to
 # etabella-coreapi-rolecat:9112fadad and run the same command.
 # Back to the previous coreapi (etabella-coreapi-upo:fc1248110):
 #   docker compose --env-file compose.env.local -f docker-compose.yml -f compose.upo.local.yml up -d --no-deps coreapi
 services:
   coreapi:
-    image: etabella-coreapi-rolecat:ee8398ca7
+    image: etabella-coreapi-rolecat:d753464c3
