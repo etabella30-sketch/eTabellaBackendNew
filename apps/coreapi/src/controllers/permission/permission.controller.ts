@@ -2,7 +2,7 @@ import { Body, Controller, Get, Post, Query, Req, UseInterceptors, UsePipes, Val
 import { Request } from 'express';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { PermissionService } from '../../services/permission/permission/permission.service';
-import { catalogueReq, catalogueRow, enforcementListReq, enforcementRow, enforcementSetReq, enforcementSetRes, globalRoleApplyCheckedReq, globalRoleApplyReq, globalRoleApplyRes, globalRoleBuilderReq, globalRoleBuilderRes, globalRoleCoverageReq, globalRoleCoverageRow, globalRoleDetailReq, globalRoleDetailRes, globalRoleListReq, globalRoleRefusal, globalRoleRow, globalRoleSaveReq, globalRoleSaveRes, globalRoleTemplateReq, globalRoleTemplateRes, globalUserRoleSetReq, globalUserRoleSetRes, globalUserRolesReq, globalUserRolesRes, roleBuilderReq, roleBuilderRes, roleModuleReq, roleModuleRes, roleModuleResetReq, roleModuleUpdateReq, roleModuleUpdateRes, rolePermissionReq, roleStatusReq, roleStatusRes, teamModuleReq, teamOverrideReq, teamOverrideRes, userModuleReq, userModuleRes, userOverrideReq, userOverrideRes, userPermissionListReq, userPermissionReq, userQuotaReq, userQuotaRes, userStatusReq, userStatusRes } from '../../interfaces/permissions.interface';
+import { caseRoleCoverageReq, caseRoleDetailReq, caseRoleDetailRes, caseRoleSaveReq, caseRoleSaveRes, catalogueReq, catalogueRow, enforcementListReq, enforcementRow, enforcementSetReq, enforcementSetRes, globalRoleApplyCheckedReq, globalRoleApplyReq, globalRoleApplyRes, globalRoleBuilderReq, globalRoleBuilderRes, globalRoleCoverageReq, globalRoleCoverageRow, globalRoleDetailReq, globalRoleDetailRes, globalRoleListReq, globalRoleRefusal, globalRoleRow, globalRoleSaveReq, globalRoleSaveRes, globalRoleTemplateReq, globalRoleTemplateRes, globalUserRoleSetReq, globalUserRoleSetRes, globalUserRolesReq, globalUserRolesRes, roleBuilderReq, roleBuilderRes, roleModuleReq, roleModuleRes, roleModuleResetReq, roleModuleUpdateReq, roleModuleUpdateRes, rolePermissionReq, roleStatusReq, roleStatusRes, teamModuleReq, teamOverrideReq, teamOverrideRes, userModuleReq, userModuleRes, userOverrideReq, userOverrideRes, userPermissionListReq, userPermissionReq, userQuotaReq, userQuotaRes, userStatusReq, userStatusRes } from '../../interfaces/permissions.interface';
 import { LogInterceptor } from '@app/global/interceptor/log.interceptor';
 import { ApiId } from '@app/global/decorator/apiid';
 import { CallerIsAdmin } from '@app/global/case-access';
@@ -102,6 +102,30 @@ export class PermissionController {
     @UsePipes(strictPipe())
     async roleBuilder(@Body() body: roleBuilderReq): Promise<roleBuilderRes> {
         return await this.permissionService.roleBuilder(body);
+    }
+
+    // The roles of one case against the catalogue (2026-12-10, case role flow): case admin of nCaseid
+    // (CaseAdminMiddleware) or super admin, as rolebuilder; each et_case_role_* function checks the same rule again.
+
+    /** Case admin of query.nCaseid: one role valid in the case, its permissions on there and the version a save sends back. */
+    @Get('caserole/detail')
+    @UsePipes(strictPipe())
+    async getCaseRoleDetail(@Query() query: caseRoleDetailReq): Promise<caseRoleDetailRes> {
+        return await this.permissionService.getCaseRoleDetail(query);
+    }
+
+    /** Case admin of query.nCaseid: how many permissions of each heading each role valid in the case has on there. */
+    @Get('caseroles/coverage')
+    @UsePipes(strictPipe())
+    async getCaseRoleCoverage(@Query() query: caseRoleCoverageReq): Promise<globalRoleCoverageRow[] | globalRoleRefusal> {
+        return await this.permissionService.getCaseRoleCoverage(query);
+    }
+
+    /** Case admin of body.nCaseid: create a role of the case (nRoleid null) or edit a role in the case, with its permissions. */
+    @Post('caserole/save')
+    @UsePipes(strictPipe())
+    async saveCaseRole(@Body() body: caseRoleSaveReq): Promise<caseRoleSaveRes> {
+        return await this.permissionService.saveCaseRole(body);
     }
 
     /**

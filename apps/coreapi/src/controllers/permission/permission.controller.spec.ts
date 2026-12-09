@@ -220,6 +220,182 @@ describe('production PermissionModule access control', () => {
     });
   });
 
+  // The case role flow (2026-12-10): the roles of one case against the catalogue. Case admin of nCaseid
+  // (CaseAdminMiddleware) or super admin, exactly as permission/rolebuilder.
+  describe('case role routes (GET caserole/detail, caseroles/coverage; POST caserole/save): case admin of nCaseid', () => {
+    const VERSION = '2.' + '0123456789abcdef'.repeat(2);
+    const SAVE = {
+      nCaseid: CASE, nRoleid: ROLE, cRole: 'Paralegal', jOn: ['case.view_case', 'exp.marked_pdf'], cPurpose: 'Prepares bundles',
+      cAppliesTo: 'case', cVersion: VERSION,
+    };
+    const get = (path: string, query: object) => request(app.getHttpServer()).get(path).query(query)
+      .set('Cookie', `access_token=${token()}`);
+    const save = (body: object) => request(app.getHttpServer()).post('/permission/caserole/save')
+      .set('Cookie', `access_token=${token()}`).send(body);
+
+    it('refuses an unsigned call on each route before any lookup', async () => {
+      expect((await request(app.getHttpServer()).get('/permission/caserole/detail').query({ nCaseid: CASE, nRoleid: ROLE })).status).toBe(403);
+      expect((await request(app.getHttpServer()).get('/permission/caseroles/coverage').query({ nCaseid: CASE })).status).toBe(403);
+      expect((await request(app.getHttpServer()).post('/permission/caserole/save').send(SAVE)).status).toBe(403);
+      expect(db.rowQuery).not.toHaveBeenCalled();
+      expect(db.executeRef).not.toHaveBeenCalled();
+    });
+
+    it('refuses a member who is not case admin of the nCaseid sent, on each route, before the database function', async () => {
+      for (const res of [
+        await get('/permission/caserole/detail', { nCaseid: CASE, nRoleid: ROLE, nMasterid: FORGED }),
+        await get('/permission/caseroles/coverage', { nCaseid: CASE, nMasterid: FORGED }),
+        await save({ ...SAVE, nMasterid: FORGED }),
+      ]) {
+        expect(res.status).toBe(403);
+        expect(res.body).toEqual({ message: 'Case Admin rights required' });
+      }
+      // The look-up is for the signed-in user in the case sent, never the forged actor.
+      expect(db.rowQuery).toHaveBeenCalledTimes(3);
+      for (const call of db.rowQuery.mock.calls as unknown as [string, unknown[]][]) {
+        expect(call[1]).toEqual(expect.arrayContaining([CASE, USER]));
+        expect(call[1]).not.toContain(FORGED);
+      }
+      expect(db.executeRef).not.toHaveBeenCalled();
+    });
+
+    it('GET caserole/detail: a case admin gets the row; the actor is the signed-in user, never a forged one', async () => {
+      caseAdmin = true;
+      const row = {
+        msg: 1, value: 'Detail', nCaseid: CASE, nRoleid: ROLE, cRole: 'Witness', bDefault: true, bCustom: false, nBaseRoleid: ROLE,
+        cPurpose: null, cAppliesTo: 'party', nBasedOnRoleid: null, jOn: ['case.view_case'], jRoleOn: ['case.view_case'], cVersion: VERSION,
+      };
+      db.executeRef.mockResolvedValueOnce({ success: true, data: [[row]] });
+      const res = await get('/permission/caserole/detail', { nCaseid: CASE, nRoleid: ROLE, nMasterid: FORGED });
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual(row);
+      expect(db.executeRef).toHaveBeenCalledTimes(1);
+      expect(db.executeRef).toHaveBeenCalledWith('case_role_detail', { nCaseid: CASE, nRoleid: ROLE, nMasterid: USER });
+    });
+
+    it('GET caseroles/coverage: a case admin gets the rows; a refusal row is { msg -1, value }', async () => {
+      caseAdmin = true;
+      const rows = [{ nRoleid: ROLE, cHeading: 'Case', nOn: 2 }];
+      db.executeRef.mockResolvedValueOnce({ success: true, data: [rows] });
+      const res = await get('/permission/caseroles/coverage', { nCaseid: CASE, nMasterid: FORGED });
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual(rows);
+      expect(db.executeRef).toHaveBeenCalledWith('case_role_coverage', { nCaseid: CASE, nMasterid: USER });
+      db.executeRef.mockResolvedValueOnce({ success: true, data: [[{ msg: -1, value: 'Not allowed' }]] });
+      expect((await get('/permission/caseroles/coverage', { nCaseid: CASE })).body).toEqual({ msg: -1, value: 'Not allowed' });
+    });
+
+    it('a super admin reaches all three without a case-admin look-up', async () => {
+      superAdmin = true;
+      expect((await get('/permission/caserole/detail', { nCaseid: CASE, nRoleid: ROLE })).status).toBe(200);
+      expect((await get('/permission/caseroles/coverage', { nCaseid: CASE })).status).toBe(200);
+      expect((await save(SAVE)).status).toBe(201);
+      expect(db.rowQuery).not.toHaveBeenCalled();
+      expect(db.executeRef.mock.calls.map((c) => c[0])).toEqual(['case_role_detail', 'case_role_coverage', 'case_role_save']);
+    });
+
+    it('POST caserole/save: a case admin saves; the nine keys go with the signed-in user, names trimmed', async () => {
+      caseAdmin = true;
+      const row = { msg: 1, value: 'Saved', nRoleid: ROLE, cVersion: '3.' + 'a'.repeat(32) };
+      db.executeRef.mockResolvedValueOnce({ success: true, data: [[row]] });
+      const res = await save({ ...SAVE, nBasedOnRoleid: COPY, cRole: '  Paralegal  ', cPurpose: ' Prepares bundles ', nMasterid: FORGED });
+      expect(res.status).toBe(201);
+      expect(res.body).toEqual(row);
+      expect(db.executeRef).toHaveBeenCalledTimes(1);
+      expect(db.executeRef).toHaveBeenCalledWith('case_role_save', { ...SAVE, nBasedOnRoleid: COPY, nMasterid: USER });
+    });
+
+    it('POST caserole/save: a Blank create (nRoleid null, nBasedOnRoleid null, no cVersion) sends nBasedOnRoleid null and no nRoleid', async () => {
+      caseAdmin = true;
+      const res = await save({ nCaseid: CASE, nRoleid: null, cRole: 'Clerk', nBasedOnRoleid: null, jOn: [], cAppliesTo: 'teams' });
+      expect(res.status).toBe(201);
+      expect(db.executeRef.mock.calls[0][0]).toBe('case_role_save');
+      expect(db.executeRef.mock.calls[0][1]).toStrictEqual({ nCaseid: CASE, cRole: 'Clerk', nBasedOnRoleid: null, jOn: [], cAppliesTo: 'teams', nMasterid: USER });
+    });
+
+    it('POST caserole/save: an edit with only nRoleid, jOn and cVersion sends no c key', async () => {
+      caseAdmin = true;
+      const res = await save({ nCaseid: CASE, nRoleid: ROLE, jOn: [], cVersion: VERSION });
+      expect(res.status).toBe(201);
+      expect(db.executeRef.mock.calls[0][1]).toStrictEqual({ nCaseid: CASE, nRoleid: ROLE, jOn: [], cVersion: VERSION, nMasterid: USER });
+    });
+
+    it.each([
+      ['sessions'], ['case'], ['party'], ['teams'],
+    ])('POST caserole/save accepts cAppliesTo %s', async (cAppliesTo) => {
+      superAdmin = true;
+      expect((await save({ ...SAVE, cAppliesTo })).status).toBe(201);
+    });
+
+    it('POST caserole/save accepts 185 distinct jOn entries and a 10-digit revision', async () => {
+      superAdmin = true;
+      expect((await save({ ...SAVE, jOn: Array.from({ length: 185 }, (_v, i) => `case.k${i}`) })).status).toBe(201);
+      expect((await save({ ...SAVE, cVersion: '1234567890.' + 'f'.repeat(32) })).status).toBe(201);
+    });
+
+    it.each([
+      ['no case id', { nCaseid: undefined }],
+      ['a case id that is not a UUID', { nCaseid: 'case-1' }],
+      ['an unknown body key', { nTeamid: COPY }],
+      ['a jOn entry that is SQL', { jOn: ['DROP TABLE'] }],
+      ['a jOn entry with a capital', { jOn: ['Case.view'] }],
+      ['a jOn entry without a prefix', { jOn: ['view_case'] }],
+      ['a jOn entry of 45 characters after the dot', { jOn: ['case.' + 'a'.repeat(45)] }],
+      ['a jOn entry that is not text', { jOn: [5] }],
+      ['jOn as text', { jOn: 'case.view_case' }],
+      ['no jOn', { jOn: undefined }],
+      ['a null jOn', { jOn: null }],
+      ['186 jOn entries', { jOn: Array.from({ length: 186 }, (_v, i) => `case.k${i}`) }],
+      ['a duplicate jOn entry', { jOn: ['case.view_case', 'case.view_case'] }],
+      ['cAppliesTo all', { cAppliesTo: 'all' }],
+      ['cPurpose of 201 characters', { cPurpose: 'p'.repeat(201) }],
+      ['an empty cRole', { cRole: '   ' }],
+      ['cRole of 51 characters', { cRole: 'r'.repeat(51) }],
+      ['cVersion abc', { cVersion: 'abc' }],
+      ['a global role version (4.2)', { cVersion: '4.2' }],
+      ['cVersion with a capital hex digit', { cVersion: '2.' + 'A'.repeat(32) }],
+      ['cVersion with 31 hex digits', { cVersion: '2.' + 'a'.repeat(31) }],
+      ['cVersion with an 11-digit revision', { cVersion: '12345678901.' + 'a'.repeat(32) }],
+      ['an nRoleid that is not a UUID', { nRoleid: 'role-1' }],
+      ['an nBasedOnRoleid that is not a UUID', { nBasedOnRoleid: "x'; DROP TABLE" }],
+    ])('POST caserole/save refuses %s with a 400 before the database (as a super admin)', async (_label, change) => {
+      superAdmin = true;
+      const res = await save({ ...SAVE, ...change });
+      expect(res.status).toBe(400);
+      expect(db.executeRef).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['detail without a role id', '/permission/caserole/detail', { nCaseid: CASE }],
+      ['detail with a role id that is not a UUID', '/permission/caserole/detail', { nCaseid: CASE, nRoleid: 'x' }],
+      ['detail without a case id', '/permission/caserole/detail', { nRoleid: ROLE }],
+      ['detail with an unknown key', '/permission/caserole/detail', { nCaseid: CASE, nRoleid: ROLE, nUserid: COPY }],
+      ['coverage without a case id', '/permission/caseroles/coverage', {}],
+      ['coverage with a case id that is not a UUID', '/permission/caseroles/coverage', { nCaseid: 'case-1' }],
+      ['coverage with an unknown key', '/permission/caseroles/coverage', { nCaseid: CASE, nRoleid: ROLE }],
+    ])('GET refuses %s with a 400 before the database (as a super admin)', async (_label, path, query) => {
+      superAdmin = true;
+      expect((await get(path, query)).status).toBe(400);
+      expect(db.executeRef).not.toHaveBeenCalled();
+    });
+
+    it('POST caserole/save answers a thrown 55P03 and a deadlock with the busy row, without database text', async () => {
+      caseAdmin = true;
+      db.executeRef.mockResolvedValueOnce({ success: false, error: { code: '55P03', message: 'could not obtain lock on row in relation "RoleMaster"' } });
+      const busy = await save(SAVE);
+      expect(busy.status).toBe(201);
+      expect(busy.body).toEqual(BUSY);
+      expect(busy.text).not.toContain('RoleMaster');
+      db.executeRef.mockResolvedValueOnce({ success: false, error: { code: '40P01', message: 'deadlock detected' } });
+      const deadlock = await save(SAVE);
+      expect(deadlock.body).toEqual(BUSY);
+      db.executeRef.mockResolvedValueOnce({ success: false, error: 'relation "CaseRoleRevision" does not exist' });
+      const failed = await save(SAVE);
+      expect(failed.body).toEqual({ msg: -1, value: 'Failed' });
+      expect(failed.text).not.toContain('CaseRoleRevision');
+    });
+  });
+
   describe('POST permission/resetpermission and permission/updatemodule (case admin): the busy answer', () => {
     const reset = { nCaseid: CASE, nRoleid: ROLE };
     const toggle = { nCaseid: CASE, nRoleid: ROLE, nPMid: 3, bValue: true };

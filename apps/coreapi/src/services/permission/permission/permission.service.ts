@@ -10,7 +10,7 @@ import { CASE_ADMINS_WITH_ROLE_SQL, caseAdminIds, caseAdminsOfCase, isSuperAdmin
 import { sameId } from '../../team/team-access';
 import { assertUserOverrideTarget, assertUserPermissionTargetInCase } from '../user-override-target';
 import { assertTeamInCase } from '../team-override-target';
-import { catalogueReq, catalogueRow, enforcementListReq, enforcementRow, enforcementSetReq, enforcementSetRes, globalRoleApplyCheckedReq, globalRoleApplyReq, globalRoleApplyRes, globalRoleBuilderReq, globalRoleBuilderRes, globalRoleCoverageReq, globalRoleCoverageRow, globalRoleDetailReq, globalRoleDetailRes, globalRoleListReq, globalRoleRefusal, globalRoleRow, globalRoleSaveReq, globalRoleSaveRes, globalRoleTemplateReq, globalRoleTemplateRes, globalUserRoleSetReq, globalUserRoleSetRes, globalUserRolesReq, globalUserRolesRes, roleBuilderReq, roleBuilderRes, roleModuleReq, roleModuleRes, roleModuleResetReq, roleModuleUpdateReq, roleModuleUpdateRes, rolePermissionReq, roleStatusReq, roleStatusRes, teamModuleReq, teamOverrideReq, teamOverrideRes, userModuleReq, userOverrideReq, userOverrideRes, userPermissionListReq, userPermissionReq, userQuotaReq, userQuotaRes, userStatusReq, userStatusRes } from 'apps/coreapi/src/interfaces/permissions.interface';
+import { caseRoleCoverageReq, caseRoleDetailReq, caseRoleDetailRes, caseRoleSaveReq, caseRoleSaveRes, catalogueReq, catalogueRow, enforcementListReq, enforcementRow, enforcementSetReq, enforcementSetRes, globalRoleApplyCheckedReq, globalRoleApplyReq, globalRoleApplyRes, globalRoleBuilderReq, globalRoleBuilderRes, globalRoleCoverageReq, globalRoleCoverageRow, globalRoleDetailReq, globalRoleDetailRes, globalRoleListReq, globalRoleRefusal, globalRoleRow, globalRoleSaveReq, globalRoleSaveRes, globalRoleTemplateReq, globalRoleTemplateRes, globalUserRoleSetReq, globalUserRoleSetRes, globalUserRolesReq, globalUserRolesRes, roleBuilderReq, roleBuilderRes, roleModuleReq, roleModuleRes, roleModuleResetReq, roleModuleUpdateReq, roleModuleUpdateRes, rolePermissionReq, roleStatusReq, roleStatusRes, teamModuleReq, teamOverrideReq, teamOverrideRes, userModuleReq, userOverrideReq, userOverrideRes, userPermissionListReq, userPermissionReq, userQuotaReq, userQuotaRes, userStatusReq, userStatusRes } from 'apps/coreapi/src/interfaces/permissions.interface';
 
 /** Global roles: what the client gets when the database call fails. Never the database's own text. */
 const GLOBAL_FAILED: globalRoleRefusal = { msg: -1, value: 'Failed' };
@@ -384,6 +384,42 @@ export class PermissionService {
         put('cVersion', cVersion);
         params.nMasterid = nMasterid;
         return this.globalRow('global_role_save', params);
+    }
+
+    /**
+     * One role valid in one case and the permissions it has on there (et_case_role_detail, read only). The route is
+     * behind CaseAdminMiddleware on nCaseid; the function checks the same rule again.
+     */
+    async getCaseRoleDetail(query: caseRoleDetailReq): Promise<caseRoleDetailRes> {
+        const { nCaseid, nRoleid, nMasterid } = query;
+        return this.globalRow('case_role_detail', { nCaseid, nRoleid, nMasterid });
+    }
+
+    /** How many permissions of each heading each role valid in a case has on there (et_case_role_coverage, read only). */
+    async getCaseRoleCoverage(query: caseRoleCoverageReq): Promise<globalRoleCoverageRow[] | globalRoleRefusal> {
+        const { nCaseid, nMasterid } = query;
+        return this.globalRows<globalRoleCoverageRow>('case_role_coverage', { nCaseid, nMasterid });
+    }
+
+    /**
+     * Creates a role of a case, or edits a role in a case, with its permissions (et_case_role_save, one transaction).
+     * Keys are sent as saveGlobalRole sends them: a c key or nRoleid without a value is left out (QueryBuilder would make
+     * a present one ''), nBasedOnRoleid keeps null (= Blank). The save takes the case's role locks, so a deadlock with
+     * another writer of the same case is answered as busy (PostgreSQL rolled this side back; never retried here).
+     */
+    async saveCaseRole(body: caseRoleSaveReq): Promise<caseRoleSaveRes> {
+        const { nCaseid, nRoleid, cRole, nBasedOnRoleid, jOn, cPurpose, cAppliesTo, cVersion, nMasterid } = body;
+        const params: Record<string, unknown> = { nCaseid };
+        const put = (key: string, value: string | null | undefined) => { if (value !== undefined && value !== null && value !== '') params[key] = value; };
+        put('nRoleid', nRoleid);
+        put('cRole', cRole);
+        if (nBasedOnRoleid !== undefined) params.nBasedOnRoleid = nBasedOnRoleid;
+        params.jOn = jOn;
+        put('cPurpose', cPurpose);
+        put('cAppliesTo', cAppliesTo);
+        put('cVersion', cVersion);
+        params.nMasterid = nMasterid;
+        return this.globalRow('case_role_save', params, true);
     }
 
     /** One page of the people in each case with their role (et_global_userroles, read only). */

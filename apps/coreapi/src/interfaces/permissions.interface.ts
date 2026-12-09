@@ -843,6 +843,126 @@ export class globalRoleSaveRes {
   cVersion?: string | null;
 }
 
+/* ----- The roles of one case against the catalogue (2026-12-10, case role flow) ----- */
+
+/**
+ * The cVersion of a role in a case (et_case_role_version): '<revision>.<md5 hex>'. The page sends back what
+ * caserole/detail returned; anything else (a global role's '<n>.<n>' included) is refused before the database.
+ */
+export const CASE_ROLE_VERSION_PATTERN = /^\d{1,10}\.[0-9a-f]{32}$/;
+
+/** GET permission/caseroles/coverage (et_case_role_coverage): the roles valid in one case. Case admin of nCaseid. */
+export class caseRoleCoverageReq {
+
+  @ApiProperty({ description: 'The case', required: true })
+  @IsUUID()
+  nCaseid: string;
+
+  /** Injected from the JWT by the middleware, never trusted from the client. */
+  @IsOptional()
+  @IsItUUID()
+  nMasterid?: string;
+}
+
+/** GET permission/caserole/detail (et_case_role_detail): one role valid in one case. Case admin of nCaseid. */
+export class caseRoleDetailReq extends caseRoleCoverageReq {
+
+  @ApiProperty({ description: 'A default, an active global or a case role valid in the case', required: true })
+  @IsUUID()
+  nRoleid: string;
+}
+
+/**
+ * The row of et_case_role_detail, always these fourteen keys: 'Detail' with the role, or a refusal (msg -1: 'Not allowed',
+ * 'Invalid request', 'Role not found'; all keys but msg, value, nCaseid and nRoleid null). jOn = the catalogue keys on
+ * in this case; jRoleOn = the role's global on-list (null for a case role); cVersion = the text a save must send back.
+ */
+export class caseRoleDetailRes {
+  msg: number;
+  value: string;
+  nCaseid?: string | null;
+  nRoleid?: string | null;
+  cRole?: string | null;
+  bDefault?: boolean | null;
+  bCustom?: boolean | null;
+  nBaseRoleid?: string | null;
+  cPurpose?: string | null;
+  cAppliesTo?: string | null;
+  nBasedOnRoleid?: string | null;
+  jOn?: string[] | null;
+  jRoleOn?: string[] | null;
+  cVersion?: string | null;
+}
+
+/**
+ * POST permission/caserole/save (et_case_role_save). Create: nRoleid null or missing (nBasedOnRoleid = the role copied,
+ * null = Blank). Edit: nRoleid and the cVersion the page was opened with. jOn = every permission that is on in this case.
+ * cRole renames only a case role of this case; cPurpose / cAppliesTo are written only for a case role of this case
+ * (an edit that leaves cPurpose out clears it; one that leaves cAppliesTo out keeps the stored one).
+ */
+export class caseRoleSaveReq {
+
+  @ApiProperty({ description: 'The case', required: true })
+  @IsUUID()
+  nCaseid: string;
+
+  @ApiProperty({ description: 'The role to edit; null or missing = create a role of this case', required: false, nullable: true })
+  @IsOptional()
+  @IsUUID()
+  nRoleid?: string | null;
+
+  @ApiProperty({ example: 'Paralegal', description: 'Role name: trimmed, 1 to 50 characters', required: false })
+  @IsOptional()
+  @Transform(trimText)
+  @IsString()
+  @Length(1, 50)
+  cRole?: string;
+
+  @ApiProperty({ description: 'Create only: the role to copy; null = start from Blank', required: false, nullable: true })
+  @IsOptional()
+  @IsUUID()
+  nBasedOnRoleid?: string | null;
+
+  @ApiProperty({ type: [String], example: ['case.view_case'], description: `Every permission that is on: catalogue keys, at most ${ROLE_CATALOGUE_SIZE}, each once`, required: true })
+  @IsArray()
+  @ArrayMaxSize(ROLE_CATALOGUE_SIZE)
+  @ArrayUnique()
+  @IsString({ each: true })
+  @Matches(/^[a-z]+\.[a-z0-9_]{1,44}$/, { each: true })
+  jOn: string[];
+
+  @ApiProperty({ description: 'What the role is for: trimmed, at most 200 characters', required: false })
+  @IsOptional()
+  @Transform(trimText)
+  @IsString()
+  @MaxLength(200)
+  cPurpose?: string;
+
+  @ApiProperty({ enum: ROLE_APPLIES_TO, required: false })
+  @IsOptional()
+  @IsIn([...ROLE_APPLIES_TO])
+  cAppliesTo?: typeof ROLE_APPLIES_TO[number];
+
+  @ApiProperty({ example: '2.0123456789abcdef0123456789abcdef', description: 'Edit: the cVersion caserole/detail returned', required: false })
+  @IsOptional()
+  @IsString()
+  @Matches(CASE_ROLE_VERSION_PATTERN)
+  cVersion?: string;
+
+  /** Injected from the JWT by the middleware, never trusted from the client. */
+  @IsOptional()
+  @IsItUUID()
+  nMasterid?: string;
+}
+
+/** The row of et_case_role_save: 'Saved' with the role and its new version, or a refusal (msg -1; cVersion only on 'Changed since you opened it'). */
+export class caseRoleSaveRes {
+  msg: number;
+  value: string;
+  nRoleid?: string | null;
+  cVersion?: string | null;
+}
+
 /* ----- One person's own permissions in a case (2026-12-08) ----- */
 
 /** permission/useroverride: one permission of one person in one case. 'role' removes the person's own setting. */

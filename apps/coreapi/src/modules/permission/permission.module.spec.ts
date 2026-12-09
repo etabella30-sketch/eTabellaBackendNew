@@ -141,6 +141,23 @@ describe('PermissionModule middleware wiring', () => {
         expect(routes.filter((r) => /^permission\/(globalrole|userrole|catalogue)/.test(r.path))).toHaveLength(GLOBAL_ROLE_ROUTES.length);
     });
 
+    it('puts the three case role routes (case role flow, 2026-12-10) under case admin of nCaseid, never in the super-admin chain', () => {
+        const routes = controllerRoutes();
+        const caseRoleRoutes = [
+            { path: 'permission/caserole/detail', method: RequestMethod.GET },
+            { path: 'permission/caseroles/coverage', method: RequestMethod.GET },
+            { path: 'permission/caserole/save', method: RequestMethod.POST },
+        ];
+        for (const r of caseRoleRoutes) {
+            expect(routes).toContainEqual(r);
+            expect(caseAdminCovers(r)).toBe(true);
+            expect(caseAdminChain.exclude.some(sameRoute(r))).toBe(false);
+            expect(adminChain.routes.some(sameRoute(r))).toBe(false);
+            expect(GLOBAL_ROLE_ROUTES.some(sameRoute(r))).toBe(false);
+        }
+        expect(routes.filter((r) => /^permission\/caseroles?\//.test(r.path))).toHaveLength(caseRoleRoutes.length);
+    });
+
     it('puts the role change of one person in one case (POST permission/userrole) under super admin, not case admin', () => {
         // It carries an nCaseid, but the case admin of that case must not reach it: the global page is super admin only.
         const userrole = { path: 'permission/userrole', method: RequestMethod.POST };
@@ -161,7 +178,7 @@ describe('PermissionModule middleware wiring', () => {
     it('gates every write route: super admin for the switch and the global roles, case admin for all the others', () => {
         const writes = controllerRoutes().filter((r) => r.method !== RequestMethod.GET);
         expect(writes.map((r) => r.path).sort()).toEqual([
-            'permission/enforcement', 'permission/globalrole', 'permission/globalrole/apply', 'permission/globalrole/save', 'permission/globalrole/template',
+            'permission/caserole/save', 'permission/enforcement', 'permission/globalrole','permission/globalrole/apply', 'permission/globalrole/save', 'permission/globalrole/template',
             'permission/resetpermission', 'permission/rolebuilder', 'permission/rolestatus',
             'permission/teamoverride', 'permission/updatemodule', 'permission/updatequota', 'permission/usermanage', 'permission/useroverride', 'permission/userrole',
         ]);
