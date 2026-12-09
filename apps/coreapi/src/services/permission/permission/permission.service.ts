@@ -370,7 +370,20 @@ export class PermissionService {
      */
     async saveGlobalRole(body: globalRoleSaveReq): Promise<globalRoleSaveRes> {
         const { nRoleid, cRole, nBasedOnRoleid, jOn, cPurpose, cAppliesTo, cVersion, nMasterid } = body;
-        return this.globalRow('global_role_save', { nRoleid, cRole, nBasedOnRoleid, jOn, cPurpose, cAppliesTo, cVersion, nMasterid });
+        // QueryBuilder turns every c key that is missing or null into '' (and the function would read '' as a value), so
+        // a key without a value is left out altogether: the function then sees it as missing. nBasedOnRoleid keeps null
+        // (= Blank) when the client sent null and stays absent when it did not (JSON drops undefined).
+        const params: Record<string, unknown> = {};
+        const put = (key: string, value: string | null | undefined) => { if (value !== undefined && value !== null && value !== '') params[key] = value; };
+        put('nRoleid', nRoleid);
+        put('cRole', cRole);
+        if (nBasedOnRoleid !== undefined) params.nBasedOnRoleid = nBasedOnRoleid;
+        params.jOn = jOn;
+        put('cPurpose', cPurpose);
+        put('cAppliesTo', cAppliesTo);
+        put('cVersion', cVersion);
+        params.nMasterid = nMasterid;
+        return this.globalRow('global_role_save', params);
     }
 
     /** One page of the people in each case with their role (et_global_userroles, read only). */

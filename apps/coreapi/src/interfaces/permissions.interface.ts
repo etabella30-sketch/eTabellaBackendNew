@@ -782,6 +782,7 @@ export class globalRoleDetailRes {
 /**
  * POST permission/globalrole/save (et_global_role_save). Create: no nRoleid (nBasedOnRoleid = the role copied, null = Blank).
  * Edit: nRoleid and the cVersion the page was opened with. jOn = every permission that is on (the catalogue keys).
+ * An edit REPLACES purpose and applies-to: a field left out is cleared, so a client sends every field it wants kept.
  */
 export class globalRoleSaveReq {
 

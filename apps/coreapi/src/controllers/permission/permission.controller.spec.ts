@@ -880,6 +880,8 @@ describe('production PermissionModule access control', () => {
         superAdmin = true;
         const res = await call(SAVE_ROUTE(), { nRoleid: ROLE, jOn: [], cVersion: '0.0' });
         expect(res.status).toBe(201);
+        // Keys without a value are not sent at all (QueryBuilder would make a present c key '').
+        expect(db.executeRef.mock.calls[0][1]).toStrictEqual({ nRoleid: ROLE, jOn: [], cVersion: '0.0', nMasterid: USER });
       });
 
       it.each([

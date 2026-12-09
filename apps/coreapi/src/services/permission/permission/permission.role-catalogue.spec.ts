@@ -100,22 +100,42 @@ describe('PermissionService role catalogue', () => {
       cPurpose: 'Prepares bundles', cAppliesTo: 'case' as const, cVersion: '4.2', nMasterid: ADMIN,
     };
 
-    it('passes exactly nRoleid, cRole, nBasedOnRoleid, jOn, cPurpose, cAppliesTo, cVersion and nMasterid', async () => {
+    const sent = () => db.executeRef.mock.calls[0][1];
+
+    it('a full edit passes exactly the eight keys, and drops any other body key', async () => {
       const row = { msg: 1, value: 'Saved', nRoleid: ROLE, cVersion: '4.3' };
       db.executeRef.mockResolvedValue({ success: true, data: [[row]] });
       await expect(service.saveGlobalRole({ ...body, extra: 'x' } as never)).resolves.toEqual(row);
       expect(db.executeRef).toHaveBeenCalledTimes(1);
       expect(db.executeRef.mock.calls[0][0]).toBe('global_role_save');
-      expect(db.executeRef.mock.calls[0][1]).toStrictEqual({
+      expect(sent()).toStrictEqual({
         nRoleid: ROLE, cRole: 'Paralegal', nBasedOnRoleid: null, jOn: ['case.view_case', 'exp.marked_pdf'],
         cPurpose: 'Prepares bundles', cAppliesTo: 'case', cVersion: '4.2', nMasterid: ADMIN,
       });
     });
 
-    it('lets nBasedOnRoleid null (Blank) reach the function as null', async () => {
+    it('an edit with only nRoleid, jOn and cVersion sends no c key at all (QueryBuilder would turn a present one into "")', async () => {
       db.executeRef.mockResolvedValue({ success: true, data: [[{ msg: 1, value: 'Saved' }]] });
-      await service.saveGlobalRole({ ...body, nRoleid: undefined, cVersion: undefined });
-      expect(db.executeRef.mock.calls[0][1].nBasedOnRoleid).toBeNull();
+      await service.saveGlobalRole({ nRoleid: ROLE, jOn: ['case.view_case'], cVersion: '4.2', nMasterid: ADMIN });
+      expect(sent()).toStrictEqual({ nRoleid: ROLE, jOn: ['case.view_case'], cVersion: '4.2', nMasterid: ADMIN });
+      for (const key of ['cRole', 'cPurpose', 'cAppliesTo', 'nBasedOnRoleid']) {
+        expect(sent()).not.toHaveProperty(key);
+      }
+    });
+
+    it('drops c keys that are null or empty, and nRoleid when null', async () => {
+      db.executeRef.mockResolvedValue({ success: true, data: [[{ msg: 1, value: 'Saved' }]] });
+      await service.saveGlobalRole({ nRoleid: null, cRole: '', cPurpose: null, cAppliesTo: null, cVersion: '', jOn: [], nMasterid: ADMIN } as never);
+      expect(sent()).toStrictEqual({ jOn: [], nMasterid: ADMIN });
+    });
+
+    it('a Blank create keeps nBasedOnRoleid null present and sends no nRoleid or cVersion', async () => {
+      db.executeRef.mockResolvedValue({ success: true, data: [[{ msg: 1, value: 'Saved' }]] });
+      await service.saveGlobalRole({ cRole: 'Blank role', nBasedOnRoleid: null, jOn: [], cAppliesTo: 'teams', nMasterid: ADMIN });
+      expect(sent()).toStrictEqual({ cRole: 'Blank role', nBasedOnRoleid: null, jOn: [], cAppliesTo: 'teams', nMasterid: ADMIN });
+      expect(sent().nBasedOnRoleid).toBeNull();
+      expect(sent()).not.toHaveProperty('nRoleid');
+      expect(sent()).not.toHaveProperty('cVersion');
     });
 
     it('passes a refusal row on as it came', async () => {
@@ -124,8 +144,10 @@ describe('PermissionService role catalogue', () => {
       await expect(service.saveGlobalRole(body)).resolves.toEqual(refusal);
     });
 
-    it('answers "Roles are being updated, try again" when the call fails with 55P03', async () => {
+    it('answers "Roles are being updated, try again" when the call fails with 55P03 (its message, and the error code)', async () => {
       db.executeRef.mockResolvedValue({ success: false, error: 'Roles are being updated, try again' });
+      await expect(service.saveGlobalRole(body)).resolves.toEqual(BUSY);
+      db.executeRef.mockResolvedValue({ success: false, error: { code: '55P03', message: 'could not obtain lock on row in relation "GlobalRole"' } });
       await expect(service.saveGlobalRole(body)).resolves.toEqual(BUSY);
     });
 
