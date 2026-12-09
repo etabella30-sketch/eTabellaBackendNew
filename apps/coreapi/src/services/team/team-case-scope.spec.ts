@@ -96,6 +96,28 @@ describe('Task 27 fix 3: team writes stay in the request case (C1) and ids match
         });
     });
 
+    // 2026-12-09 team side and description (Admin 3.0 Teams). Both keys are optional: absent = left as it is.
+    describe('teambuilder request validation: side and description', () => {
+        const check = async (patch: Record<string, unknown>) => (await validate(plainToInstance(TeamBuilderReq,
+            { nCaseid: CASE_X, nTeamid: TEAM_X, cTeamname: 'A', cClr: 'red', permission: 'E', ...patch }))).map((e) => e.property);
+
+        it('accepts a request without the keys, with null, and with each side', async () => {
+            expect(await check({})).toEqual([]);
+            expect(await check({ cSide: null, cDescription: null })).toEqual([]);
+            for (const cSide of ['C', 'R', 'T', 'S']) expect(await check({ cSide })).toEqual([]);
+            expect(await check({ cDescription: 'x'.repeat(500) })).toEqual([]);
+            expect(await check({ cDescription: '' })).toEqual([]);
+        });
+
+        it('refuses a side that is not C, R, T or S', async () => {
+            for (const cSide of ['W', 'c', '', 'Claimant', 1, {}, ['C']]) expect(await check({ cSide })).toEqual(['cSide']);
+        });
+
+        it('refuses a description that is not text or is longer than 500 characters', async () => {
+            for (const cDescription of ['x'.repeat(501), 5, {}, ['a']]) expect(await check({ cDescription })).toEqual(['cDescription']);
+        });
+    });
+
     describe('teambuilder (et_teambuilder)', () => {
         const build = (patch: any) => ({ nCaseid: CASE_X, cTeamname: 'A', cClr: 'red', nMasterid: CALLER, ...patch } as any);
 

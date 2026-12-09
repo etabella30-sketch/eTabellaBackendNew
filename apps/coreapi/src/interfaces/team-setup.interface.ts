@@ -1,6 +1,6 @@
 import { ApiProperty } from "@nestjs/swagger";
 import { Type } from "class-transformer";
-import { ArrayMaxSize, ArrayUnique, IsArray, IsBoolean, IsEmail, IsIn, IsISO8601, IsInt, IsNotEmpty, IsNumber, IsOptional, IsString, IsUUID, Matches, Min, Validate, ValidateIf, ValidateNested, ValidatorConstraint, ValidatorConstraintInterface, isString } from "class-validator";
+import { ArrayMaxSize, ArrayUnique, IsArray, IsBoolean, IsEmail, IsIn, IsISO8601, IsInt, IsNotEmpty, IsNumber, IsOptional, IsString, IsUUID, Matches, MaxLength, Min, Validate, ValidateIf, ValidateNested, ValidatorConstraint, ValidatorConstraintInterface, isString } from "class-validator";
 import { IsItUUID } from "@app/global/decorator/is-uuid-nullable.decorator";
 
 
@@ -40,6 +40,21 @@ export class TeamBuilderReq {
   @ValidateIf((o) => o.nDefaultRoleid !== undefined && o.nDefaultRoleid !== null)
   @IsUUID()
   nDefaultRoleid?: string | null;
+
+  /** Side of the team (2026-12-09): 'C' claimant, 'R' respondent, 'T' tribunal, 'S' service provider. A value sets it,
+   *  null clears it; with no key the side stays as it is. A label only: it changes no permission. */
+  @ApiProperty({ example: 'C', description: 'Side: C, R, T, S, null (not set) or absent (unchanged)', required: false })
+  @ValidateIf((o) => o.cSide !== undefined && o.cSide !== null)
+  @IsIn(['C', 'R', 'T', 'S'])
+  cSide?: string | null;
+
+  /** What the team does on the case (2026-12-09), up to 500 characters. Text sets it, null or blank clears it; with no
+   *  key it stays as it is. */
+  @ApiProperty({ example: '', description: 'Description: text up to 500 characters, null (none) or absent (unchanged)', required: false })
+  @ValidateIf((o) => o.cDescription !== undefined && o.cDescription !== null)
+  @IsString()
+  @MaxLength(500)
+  cDescription?: string | null;
 
   @IsItUUID()
   nMasterid?: string;
