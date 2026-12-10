@@ -737,6 +737,18 @@ export class catalogueRow {
   bSensitive: boolean;
   nOrder: number;
   nPMid: number | null;
+  /** Where the role pages show it (migration 2026-12-10e_role_page_display_rules; absent before it): the card. */
+  cShowHeading?: string;
+  /** The group inside the card. */
+  cShowGroup?: string;
+  /** The order on the role pages. */
+  nShowOrder?: number;
+  /** Offered on the global role pages. */
+  bShowGlobal?: boolean;
+  /** Offered on a case's role pages. */
+  bShowCase?: boolean;
+  /** The label on a case's role pages; null: cLabel. */
+  cCaseLabel?: string | null;
 }
 
 /** GET permission/globalroles/coverage: how many permissions of a heading a role has on (headings with none are left out). */
@@ -1097,4 +1109,121 @@ export class teamModuleRes {
   cType?: string;
   bRole?: boolean | null;
   cOverride?: 'allow' | 'deny' | null;
+}
+
+/* ----- Person and team changes of the new permissions (2026-12-10f) ----- */
+
+/** A catalogue key of a new permission (the case page shows it, it has no nPMid; the database checks that). */
+const CATALOGUE_KEY = /^[a-z]+\.[a-z0-9_]{1,44}$/;
+
+/** GET permission/usercatalogue (et_pm_user_catalogue): the new permissions of one person in one case. Case admin of nCaseid. */
+export class userCatalogueReq {
+
+  @IsUUID()
+  nCaseid: string;
+
+  @IsUUID()
+  nUserid: string;
+
+  /** Injected from the JWT by the middleware, never trusted from the client. */
+  @IsOptional()
+  @IsItUUID()
+  nMasterid?: string;
+}
+
+/** A row of et_pm_user_catalogue: the role's value, the team verdict, the person's own change and the value now. */
+export class userCatalogueRow {
+  cKey: string;
+  bRole: boolean;
+  cTeam: 'allow' | 'deny' | null;
+  cOverride: 'allow' | 'deny' | null;
+  bValue: boolean;
+}
+
+/** POST permission/usercatalogueoverride (et_pm_user_catalogue_set): one new permission of one person in one case. */
+export class userCatalogueOverrideReq {
+
+  @IsUUID()
+  nCaseid: string;
+
+  @IsUUID()
+  nUserid: string;
+
+  @IsString()
+  @Matches(CATALOGUE_KEY)
+  cKey: string;
+
+  @IsIn(['role', 'allow', 'deny'])
+  cState: 'role' | 'allow' | 'deny';
+
+  /** The token user (JwtMiddleware writes it over whatever the client sent). */
+  @IsOptional()
+  @IsUUID()
+  nMasterid?: string;
+}
+
+export class userCatalogueOverrideRes {
+  msg: number;
+  value: string;
+  nUserid?: string;
+  cKey?: string;
+  cOverride?: 'allow' | 'deny' | null;
+  bValue?: boolean;
+}
+
+/** GET permission/teamcatalogue (et_pm_team_catalogue): the new permissions of a team (or of a role, for a team not created yet). */
+export class teamCatalogueReq {
+
+  @IsUUID()
+  nCaseid: string;
+
+  @IsOptional()
+  @IsItUUID()
+  nTeamid?: string;
+
+  @IsOptional()
+  @IsItUUID()
+  nRoleid?: string;
+
+  @IsOptional()
+  @IsItUUID()
+  nMasterid?: string;
+}
+
+/** A row of et_pm_team_catalogue: the value of the role picked (null without a valid one) and the team's change. */
+export class teamCatalogueRow {
+  cKey: string;
+  bRole: boolean | null;
+  cOverride: 'allow' | 'deny' | null;
+}
+
+/** POST permission/teamcatalogueoverride (et_pm_team_catalogue_set): one new permission of one team in one case. */
+export class teamCatalogueOverrideReq {
+
+  @IsUUID()
+  nCaseid: string;
+
+  @IsUUID()
+  nTeamid: string;
+
+  @IsString()
+  @Matches(CATALOGUE_KEY)
+  cKey: string;
+
+  @IsIn(['role', 'allow', 'deny'])
+  cState: 'role' | 'allow' | 'deny';
+
+  /** The token user (JwtMiddleware writes it over whatever the client sent). */
+  @IsOptional()
+  @IsUUID()
+  nMasterid?: string;
+}
+
+export class teamCatalogueOverrideRes {
+  msg: number;
+  value: string;
+  nTeamid?: string;
+  cKey?: string;
+  cOverride?: 'allow' | 'deny' | null;
+  nMembers?: number;
 }

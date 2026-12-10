@@ -10,7 +10,7 @@ import { CASE_ADMINS_WITH_ROLE_SQL, caseAdminIds, caseAdminsOfCase, isSuperAdmin
 import { sameId } from '../../team/team-access';
 import { assertUserOverrideTarget, assertUserPermissionTargetInCase } from '../user-override-target';
 import { assertTeamInCase } from '../team-override-target';
-import { caseRoleCoverageReq, caseRoleDetailReq, caseRoleDetailRes, caseRoleResetReq, caseRoleResetRes, caseRoleSaveReq, caseRoleSaveRes, catalogueReq, catalogueRow, enforcementListReq, enforcementRow, enforcementSetReq, enforcementSetRes, globalRoleApplyCheckedReq, globalRoleApplyReq, globalRoleApplyRes, globalRoleBuilderReq, globalRoleBuilderRes, globalRoleCoverageReq, globalRoleCoverageRow, globalRoleDetailReq, globalRoleDetailRes, globalRoleListReq, globalRoleRefusal, globalRoleRow, globalRoleSaveReq, globalRoleSaveRes, globalRoleTemplateReq, globalRoleTemplateRes, globalUserRoleSetReq, globalUserRoleSetRes, globalUserRolesReq, globalUserRolesRes, roleBuilderReq, roleBuilderRes, roleModuleReq, roleModuleRes, roleModuleResetReq, roleModuleUpdateReq, roleModuleUpdateRes, rolePermissionReq, roleStatusReq, roleStatusRes, teamModuleReq, teamOverrideReq, teamOverrideRes, userModuleReq, userOverrideReq, userOverrideRes, userPermissionListReq, userPermissionReq, userQuotaReq, userQuotaRes, userStatusReq, userStatusRes } from 'apps/coreapi/src/interfaces/permissions.interface';
+import { caseRoleCoverageReq, caseRoleDetailReq, caseRoleDetailRes, caseRoleResetReq, caseRoleResetRes, caseRoleSaveReq, caseRoleSaveRes, catalogueReq, catalogueRow, enforcementListReq, enforcementRow, enforcementSetReq, enforcementSetRes, globalRoleApplyCheckedReq, globalRoleApplyReq, globalRoleApplyRes, globalRoleBuilderReq, globalRoleBuilderRes, globalRoleCoverageReq, globalRoleCoverageRow, globalRoleDetailReq, globalRoleDetailRes, globalRoleListReq, globalRoleRefusal, globalRoleRow, globalRoleSaveReq, globalRoleSaveRes, globalRoleTemplateReq, globalRoleTemplateRes, globalUserRoleSetReq, globalUserRoleSetRes, globalUserRolesReq, globalUserRolesRes, roleBuilderReq, roleBuilderRes, roleModuleReq, roleModuleRes, roleModuleResetReq, roleModuleUpdateReq, roleModuleUpdateRes, rolePermissionReq, roleStatusReq, roleStatusRes, teamCatalogueOverrideReq, teamCatalogueOverrideRes, teamCatalogueReq, teamCatalogueRow, teamModuleReq, teamOverrideReq, teamOverrideRes, userCatalogueOverrideReq, userCatalogueOverrideRes, userCatalogueReq, userCatalogueRow, userModuleReq, userOverrideReq, userOverrideRes, userPermissionListReq, userPermissionReq, userQuotaReq, userQuotaRes, userStatusReq, userStatusRes } from 'apps/coreapi/src/interfaces/permissions.interface';
 
 /** Global roles: what the client gets when the database call fails. Never the database's own text. */
 const GLOBAL_FAILED: globalRoleRefusal = { msg: -1, value: 'Failed' };
@@ -27,6 +27,24 @@ const versionAsText = (row: globalRoleApplyRes): globalRoleApplyRes =>
 
 /** N3: has the caller an ACTIVE team row in the case? ($1 case, $2 verified caller). */
 export const PERMISSIONLIST_ACTIVE_ROW_SQL = `SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = $1 AND t."nUserid" = $2 AND t."cStatus" = 'A' LIMIT 1`;
+
+/** permission/resetpermission of one person when the legacy reset ran but the reset of the new permissions did not (a retry is safe). */
+export const CATALOGUE_RESET_FAILED = 'The role was reset, but the newer permissions could not be reset. Try again.';
+
+/** A database without 2026-12-10f: the function is missing (SQLSTATE 42883, or DbService's message only). */
+const isMissingFunction = (error: unknown, name: string): boolean => {
+    if (error && typeof error === 'object' && (error as { code?: unknown }).code === '42883') return true;
+    const text = typeof error === 'string' ? error : String((error as { message?: unknown } | null)?.message ?? '');
+    return text.includes(name) && text.includes('does not exist');
+};
+
+/** The rows of a SETOF refcursor read, or its one refusal row as an object. */
+const rowsOrRefusal = <T>(rows: unknown): T[] | { msg: number; value: string } => {
+    const list = Array.isArray(rows) ? rows : [];
+    const first = list[0] as { msg?: unknown; value?: unknown } | undefined;
+    if (list.length === 1 && first?.msg === -1) return { msg: -1, value: String(first.value ?? 'Failed to fetch') };
+    return list as T[];
+};
 
 @Injectable()
 export class PermissionService {
@@ -145,6 +163,57 @@ export class PermissionService {
         return { msg: -1, value: 'Failed to fetch' };
     }
 
+    // ---- Person and team changes of the new permissions (2026-12-10f) -------------------------------------------------
+    // The same target rules as permission/useroverride and permission/teamoverride; each et_pm_*_catalogue* function
+    // checks the caller (et_case_role_allowed) and the target again and answers its own refusal row.
+
+    /** The new permissions of one person in one case: role value, team verdict, own change, value now. */
+    async getUserCatalogue(query: userCatalogueReq): Promise<userCatalogueRow[] | { msg: number; value: string }> {
+        const res = await this.db.executeRef('pm_user_catalogue', query);
+        if (res.success) {
+            return rowsOrRefusal<userCatalogueRow>(res.data[0]);
+        }
+        return { msg: -1, value: 'Failed to fetch' };
+    }
+
+    /** One new permission of one person in one case: never the caller's own; a Case Admin's only by a super admin. */
+    async setUserCatalogueOverride(body: userCatalogueOverrideReq, req?: Request): Promise<userCatalogueOverrideRes> {
+        await assertUserOverrideTarget(this.db, req, body.nCaseid, body.nUserid, body.nMasterid);
+        const res = await this.db.executeRef('pm_user_catalogue_set', body);
+        if (res.success) {
+            return res.data[0][0];
+        }
+        if (isRolesBusy(res.error)) {
+            return rolesBusy() as userCatalogueOverrideRes;
+        }
+        return { msg: -1, value: 'updation failed' };
+    }
+
+    /** The new permissions of a team (or, with no team yet, of a role); a named team must belong to the case. */
+    async getTeamCatalogue(query: teamCatalogueReq): Promise<teamCatalogueRow[] | { msg: number; value: string }> {
+        if (query.nTeamid) {
+            await assertTeamInCase(this.db, query.nCaseid, query.nTeamid);
+        }
+        const res = await this.db.executeRef('pm_team_catalogue', query);
+        if (res.success) {
+            return rowsOrRefusal<teamCatalogueRow>(res.data[0]);
+        }
+        return { msg: -1, value: 'Failed to fetch' };
+    }
+
+    /** One new permission of one team in one case; the team must belong to the case (403 before the procedure). */
+    async setTeamCatalogueOverride(body: teamCatalogueOverrideReq): Promise<teamCatalogueOverrideRes> {
+        await assertTeamInCase(this.db, body.nCaseid, body.nTeamid);
+        const res = await this.db.executeRef('pm_team_catalogue_set', body);
+        if (res.success) {
+            return res.data[0][0];
+        }
+        if (isRolesBusy(res.error)) {
+            return rolesBusy() as teamCatalogueOverrideRes;
+        }
+        return { msg: -1, value: 'updation failed' };
+    }
+
     async updateModule(body: roleModuleUpdateReq, req?: Request): Promise<roleModuleUpdateRes> {
         // A change for one person (not a role): never the caller's own, a Case Admin's only by a super admin.
         // (With a role named the procedure takes its role branch and ignores the person.)
@@ -234,7 +303,27 @@ export class PermissionService {
     
     async resetPermission(body: roleModuleResetReq, req?: Request): Promise<roleModuleUpdateRes> {
         await this.assertPersonTarget(body, req);
-        return await this.runResetPermission(body);
+        const res = await this.runResetPermission(body);
+        // Owner decision D2 (2026-12-10f): a person's reset to the role clears their changes of the new permissions too.
+        if (body.nUserid && !body.nRoleid && Number(res?.msg) === 1) {
+            return await this.resetUserCatalogue(body, res);
+        }
+        return res;
+    }
+
+    /**
+     * After the legacy reset of one person: et_pm_user_catalogue_reset (2026-12-10f). A database without that migration
+     * keeps the legacy answer; any other failure or refusal says so (the legacy part is done; running both again is safe).
+     */
+    private async resetUserCatalogue(body: roleModuleResetReq, legacy: roleModuleUpdateRes): Promise<roleModuleUpdateRes> {
+        const res = await this.db.executeRef('pm_user_catalogue_reset', { nCaseid: body.nCaseid, nUserid: body.nUserid, nMasterid: body.nMasterid });
+        if (res.success && Number(res.data?.[0]?.[0]?.msg) === 1) {
+            return legacy;
+        }
+        if (!res.success && isMissingFunction(res.error, 'et_pm_user_catalogue_reset')) {
+            return legacy;
+        }
+        return { msg: -1, value: CATALOGUE_RESET_FAILED };
     }
 
     private async assertPersonTarget(body: { nCaseid: string; nRoleid?: string; nUserid?: string; nMasterid?: string }, req?: Request): Promise<void> {

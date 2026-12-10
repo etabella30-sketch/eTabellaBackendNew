@@ -2,7 +2,7 @@ import { Body, Controller, Get, Post, Query, Req, UseInterceptors, UsePipes, Val
 import { Request } from 'express';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { PermissionService } from '../../services/permission/permission/permission.service';
-import { caseRoleCoverageReq, caseRoleDetailReq, caseRoleDetailRes, caseRoleResetReq, caseRoleResetRes, caseRoleSaveReq, caseRoleSaveRes, catalogueReq, catalogueRow, enforcementListReq, enforcementRow, enforcementSetReq, enforcementSetRes, globalRoleApplyCheckedReq, globalRoleApplyReq, globalRoleApplyRes, globalRoleBuilderReq, globalRoleBuilderRes, globalRoleCoverageReq, globalRoleCoverageRow, globalRoleDetailReq, globalRoleDetailRes, globalRoleListReq, globalRoleRefusal, globalRoleRow, globalRoleSaveReq, globalRoleSaveRes, globalRoleTemplateReq, globalRoleTemplateRes, globalUserRoleSetReq, globalUserRoleSetRes, globalUserRolesReq, globalUserRolesRes, roleBuilderReq, roleBuilderRes, roleModuleReq, roleModuleRes, roleModuleResetReq, roleModuleUpdateReq, roleModuleUpdateRes, rolePermissionReq, roleStatusReq, roleStatusRes, teamModuleReq, teamOverrideReq, teamOverrideRes, userModuleReq, userModuleRes, userOverrideReq, userOverrideRes, userPermissionListReq, userPermissionReq, userQuotaReq, userQuotaRes, userStatusReq, userStatusRes } from '../../interfaces/permissions.interface';
+import { caseRoleCoverageReq, caseRoleDetailReq, caseRoleDetailRes, caseRoleResetReq, caseRoleResetRes, caseRoleSaveReq, caseRoleSaveRes, catalogueReq, catalogueRow, enforcementListReq, enforcementRow, enforcementSetReq, enforcementSetRes, globalRoleApplyCheckedReq, globalRoleApplyReq, globalRoleApplyRes, globalRoleBuilderReq, globalRoleBuilderRes, globalRoleCoverageReq, globalRoleCoverageRow, globalRoleDetailReq, globalRoleDetailRes, globalRoleListReq, globalRoleRefusal, globalRoleRow, globalRoleSaveReq, globalRoleSaveRes, globalRoleTemplateReq, globalRoleTemplateRes, globalUserRoleSetReq, globalUserRoleSetRes, globalUserRolesReq, globalUserRolesRes, roleBuilderReq, roleBuilderRes, roleModuleReq, roleModuleRes, roleModuleResetReq, roleModuleUpdateReq, roleModuleUpdateRes, rolePermissionReq, roleStatusReq, roleStatusRes, teamCatalogueOverrideReq, teamCatalogueOverrideRes, teamCatalogueReq, teamCatalogueRow, teamModuleReq, teamOverrideReq, teamOverrideRes, userCatalogueOverrideReq, userCatalogueOverrideRes, userCatalogueReq, userCatalogueRow, userModuleReq, userModuleRes, userOverrideReq, userOverrideRes, userPermissionListReq, userPermissionReq, userQuotaReq, userQuotaRes, userStatusReq, userStatusRes } from '../../interfaces/permissions.interface';
 import { LogInterceptor } from '@app/global/interceptor/log.interceptor';
 import { ApiId } from '@app/global/decorator/apiid';
 import { CallerIsAdmin } from '@app/global/case-access';
@@ -160,6 +160,37 @@ export class PermissionController {
     @UsePipes(new ValidationPipe({ transform: true }))
     async getTeamModules(@Query() query: teamModuleReq): Promise<any> {
         return await this.permissionService.getTeamModules(query);
+    }
+
+    /** Case admin of query.nCaseid (CaseAdminMiddleware): the new permissions of one person of that case (2026-12-10f). */
+    @Get('usercatalogue')
+    @UsePipes(strictPipe())
+    async getUserCatalogue(@Query() query: userCatalogueReq): Promise<userCatalogueRow[] | { msg: number; value: string }> {
+        return await this.permissionService.getUserCatalogue(query);
+    }
+
+    /**
+     * Case admin of body.nCaseid (CaseAdminMiddleware): one new permission of one person, 'role' | 'allow' | 'deny'.
+     * Never the caller's own; a Case Admin's only by a super admin (checked in the service before the procedure).
+     */
+    @Post('usercatalogueoverride')
+    @UsePipes(strictPipe())
+    async setUserCatalogueOverride(@Body() body: userCatalogueOverrideReq, @Req() req: Request): Promise<userCatalogueOverrideRes> {
+        return await this.permissionService.setUserCatalogueOverride(body, req);
+    }
+
+    /** Case admin of query.nCaseid (CaseAdminMiddleware): the new permissions of a team of that case (or of a role). */
+    @Get('teamcatalogue')
+    @UsePipes(strictPipe())
+    async getTeamCatalogue(@Query() query: teamCatalogueReq): Promise<teamCatalogueRow[] | { msg: number; value: string }> {
+        return await this.permissionService.getTeamCatalogue(query);
+    }
+
+    /** Case admin of body.nCaseid (CaseAdminMiddleware): one new permission of one team of that case. */
+    @Post('teamcatalogueoverride')
+    @UsePipes(strictPipe())
+    async setTeamCatalogueOverride(@Body() body: teamCatalogueOverrideReq): Promise<teamCatalogueOverrideRes> {
+        return await this.permissionService.setTeamCatalogueOverride(body);
     }
 
     /** Super admin only (AdminMiddleware; excluded from CaseAdminMiddleware): every permission's release switch. */

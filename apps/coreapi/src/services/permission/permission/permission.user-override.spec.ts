@@ -67,8 +67,10 @@ describe('PermissionService: one person\'s own permissions', () => {
         it('runs the procedure for an ordinary member, and for a Case Admin when the caller is a super admin', async () => {
             await expect(run(body(MEMBER), caseAdminReq)).resolves.toEqual({ msg: 1, value: 'Updated' });
             await expect(run(body(CASE_ADMIN), superAdminReq)).resolves.toEqual({ msg: 1, value: 'Updated' });
-            expect(db.executeRef).toHaveBeenCalledTimes(2);
-            expect(db.executeRef).toHaveBeenLastCalledWith(fn, body(CASE_ADMIN));
+            // resetPermission of a person also runs pm_user_catalogue_reset after it (2026-12-10f, permission.catalogue-override.spec.ts).
+            const calls = db.executeRef.mock.calls.filter((c) => c[0] === fn);
+            expect(calls).toHaveLength(2);
+            expect(calls[1]).toEqual([fn, body(CASE_ADMIN)]);
         });
 
         it('answers "try again" while the roles are being updated', async () => {

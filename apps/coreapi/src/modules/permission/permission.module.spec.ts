@@ -176,12 +176,28 @@ describe('PermissionModule middleware wiring', () => {
         expect(jwtOnly).toHaveLength(2);
     });
 
+    it('puts the four person / team routes of the new permissions (2026-12-10f) under case admin of nCaseid, never in the super-admin chain', () => {
+        const routes = [
+            { path: 'permission/usercatalogue', method: RequestMethod.GET },
+            { path: 'permission/usercatalogueoverride', method: RequestMethod.POST },
+            { path: 'permission/teamcatalogue', method: RequestMethod.GET },
+            { path: 'permission/teamcatalogueoverride', method: RequestMethod.POST },
+        ];
+        for (const r of routes) {
+            expect(controllerRoutes().some(sameRoute(r))).toBe(true);
+            expect(jwtChain.routes).toEqual([PermissionController]);
+            expect(caseAdminCovers(r)).toBe(true);
+            expect(adminChain.routes.some(sameRoute(r))).toBe(false);
+        }
+    });
+
     it('gates every write route: super admin for the switch and the global roles, case admin for all the others', () => {
         const writes = controllerRoutes().filter((r) => r.method !== RequestMethod.GET);
         expect(writes.map((r) => r.path).sort()).toEqual([
             'permission/caserole/reset', 'permission/caserole/save', 'permission/enforcement', 'permission/globalrole','permission/globalrole/apply', 'permission/globalrole/save', 'permission/globalrole/template',
             'permission/resetpermission', 'permission/rolebuilder', 'permission/rolestatus',
-            'permission/teamoverride', 'permission/updatemodule', 'permission/updatequota', 'permission/usermanage', 'permission/useroverride', 'permission/userrole',
+            'permission/teamcatalogueoverride', 'permission/teamoverride', 'permission/updatemodule', 'permission/updatequota', 'permission/usercatalogueoverride', 'permission/usermanage',
+            'permission/useroverride', 'permission/userrole',
         ]);
         for (const w of writes) {
             expect(w.method).toBe(RequestMethod.POST);
