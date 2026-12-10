@@ -2,7 +2,7 @@ import { DbService } from '@app/global/db/pg/db.service';
 import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
 // import { OpenFgaService } from '@app/global/open-fga/open-fga.service';
 import { PasswordHashService } from '@app/global/utility/cryptography/password-hash.service';
-import { ForbiddenException, Injectable, Logger, Optional } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, InternalServerErrorException, Logger, Optional } from '@nestjs/common';
 import { isCaseAdmin } from '@app/global/middleware/case.admin.middleware';
 import { Request } from 'express';
 import { CaseAccessGateService, announceCaseAccessChanged } from '@app/global/case-access';
@@ -11,6 +11,8 @@ import { EventLogService } from '@app/global/utility/event-log/event-log.service
 import { ACCESS_LIMIT_OLD_SQL, ACCESS_LIMIT_REFUSAL_CODES, writeAccessLimitAudit } from './access-limit-audit';
 import { ACCESS_LIMIT_DATE_RE, effectiveZone, readCaseZones, startOfNextDayUtc } from './access-limit-zone';
 import { AccessLimitListReq, AccessLimitSetReq, HighlightPrefsQuery, HighlightPrefsReq, HighlightPrefsRes, UiModeQuery } from '../../../interfaces/team-setup.interface';
+import { CaseMemberExportRow, CaseMemberImportResultRow, CaseMembersBulkAddReq, CaseMembersBulkAddRes, CaseMembersExportReq, CaseMembersExportRes } from '../../../interfaces/team-setup.interface';
+import { anyAccessDay, todayInZone, toImportRows } from './case-members-import';
 import { caseUserRow, sameId } from '../team-access';
 import { CASE_ADMIN_ROLE_ID } from '@app/permissions';
 import { CASE_ADMINS_ON_TEAM_SQL, CASE_ADMIN_TARGET_REFUSAL, caseAdminIds, caseAdminsOfCase, isSuperAdminRequest, refuseCaseAdminTargets } from '../case-admin-target';
@@ -35,6 +37,16 @@ function lowerItem(p: { u: string; t?: unknown; r?: unknown }): { u: string; t?:
     if ('t' in p) out.t = low(p.t);
     if ('r' in p) out.r = low(p.r);
     return out;
+}
+
+/**
+ * A refusal row of et_case_members_bulk_add / et_case_members_export ({ msg -1, value }): 400 for 'Invalid request',
+ * 403 'Not allowed' for anything else. Only these two fixed texts reach the client.
+ */
+function refuseFunctionAnswer(row: any): void {
+    if (Number(row?.msg) === 1) return;
+    if (row?.value === 'Invalid request') throw new BadRequestException({ msg: -1, value: 'Invalid request' });
+    throw new ForbiddenException({ msg: -1, value: 'Not allowed' });
 }
 
 /** What a userbuilder caller may do; null = nothing. */
@@ -232,6 +244,77 @@ export class TeamSetupService {
             return { msg: -1, value: 'Update failed', error: error }
         }
 
+    }
+
+    /**
+     * Case Users Import (owner 2026-12-10): adds the people of a file to the case through et_case_members_bulk_add, which
+     * decides every row (insert only: an existing member is never moved or changed) and, on a real run, logs the
+     * result under cRequestId, so the same id again returns the stored rows (bReplay) and adds nobody. bSuper comes
+     * from the signed-in session, never from the request (the function also reads it from UserMaster).
+     * A refusal is 403 (400 for a request the function cannot read); a failure is 500 without the database text.
+     * Only a real run that added somebody re-opens their access (gate + CASE-ACCESS-CHANGED); a dry run or a replay
+     * changes nothing.
+     */
+    async bulkAddMembers(body: CaseMembersBulkAddReq, req?: Request): Promise<CaseMembersBulkAddRes | { msg: -1; value: string }> {
+        let zone = 'UTC';
+        if (anyAccessDay(body.jRows)) {
+            const zones = await readCaseZones(this.db, [body.nCaseid]);
+            if (!zones) throw new InternalServerErrorException({ msg: -1, value: 'Could not read the case time zone' });
+            zone = effectiveZone(zones.get(String(body.nCaseid).toLowerCase()));
+        }
+        const params = {
+            nCaseid: body.nCaseid, nMasterid: body.nMasterid, bSuper: isSuperAdminRequest(req), bDryRun: body.bDryRun,
+            cRequestId: body.cRequestId, cFile: body.cFile ?? null, jRows: toImportRows(body.jRows, zone, todayInZone(zone)),
+        };
+        let res: any;
+        try {
+            res = await this.db.executeRef('case_members_bulk_add', params);
+        } catch {
+            throw new InternalServerErrorException({ msg: -1, value: 'Could not import the people' });
+        }
+        if (!res?.success) {
+            if (isDeadlock(res?.error)) return rolesBusy();
+            throw new InternalServerErrorException({ msg: -1, value: 'Could not import the people' });
+        }
+        const rows: any[] = Array.isArray(res.data?.[0]) ? res.data[0] : [];
+        if (!rows.length) throw new InternalServerErrorException({ msg: -1, value: 'Could not import the people' });
+        refuseFunctionAnswer(rows[0]);
+        const out: CaseMemberImportResultRow[] = rows.map((r) => ({
+            n: r.n, e: r.e, nUserid: r.nUserid ?? null, cName: r.cName ?? null, cTeam: r.cTeam ?? null, cRole: r.cRole ?? null, cStatus: r.cStatus,
+        }));
+        const bReplay = rows[0].bReplay === true;
+        if (!body.bDryRun && !bReplay) {
+            const added = out.filter((r) => r.cStatus === 'added' && r.nUserid).map((r) => String(r.nUserid));
+            if (added.length) {
+                for (const user of added) this.gate.forget(user, body.nCaseid);
+                void announceCaseAccessChanged(this.kafka, body.nCaseid, added);
+            }
+        }
+        return { msg: 1, bReplay, rows: out };
+    }
+
+    /**
+     * Case Users Export (owner 2026-12-10): the active members of the case with their team, role, access end and number
+     * of personal permission changes (et_case_members_export), and the case time zone the access end is read in.
+     * Only the seven listed fields of each row leave the server.
+     */
+    async exportMembers(query: CaseMembersExportReq, req?: Request): Promise<CaseMembersExportRes> {
+        let res: any;
+        try {
+            res = await this.db.executeRef('case_members_export', { nCaseid: query.nCaseid, nMasterid: query.nMasterid, bSuper: isSuperAdminRequest(req) });
+        } catch {
+            throw new InternalServerErrorException({ msg: -1, value: 'Could not read the people of the case' });
+        }
+        if (!res?.success) throw new InternalServerErrorException({ msg: -1, value: 'Could not read the people of the case' });
+        const rows: any[] = Array.isArray(res.data?.[0]) ? res.data[0] : [];
+        if (rows.length) refuseFunctionAnswer(rows[0]);
+        const zones = await readCaseZones(this.db, [query.nCaseid]);
+        if (!zones) throw new InternalServerErrorException({ msg: -1, value: 'Could not read the case time zone' });
+        const out: CaseMemberExportRow[] = rows.map((r) => ({
+            cFname: r.cFname ?? null, cLname: r.cLname ?? null, cEmail: r.cEmail ?? null, cTeam: r.cTeam ?? null,
+            cRole: r.cRole ?? null, dAccessEnd: r.dAccessEnd ?? null, nChanges: Number(r.nChanges ?? 0),
+        }));
+        return { msg: 1, cTimezone: effectiveZone(zones.get(String(query.nCaseid).toLowerCase())), rows: out };
     }
 
 

@@ -1,6 +1,7 @@
 /* eslint-disable prettier/prettier */
-import { Body, Controller, Get, HttpStatus, Query, Post, Req, Res, UseInterceptors } from '@nestjs/common';
+import { Body, Controller, Get, HttpException, HttpStatus, Query, Post, Req, Res, UseInterceptors } from '@nestjs/common';
 import { AccessLimitListReq, AccessLimitSetReq, HighlightPrefsQuery, HighlightPrefsReq, HighlightPrefsRes, UiModeQuery } from '../../interfaces/team-setup.interface';
+import { CaseMembersBulkAddReq, CaseMembersBulkAddRes, CaseMembersExportReq, CaseMembersExportRes } from '../../interfaces/team-setup.interface';
 import { Request, Response } from 'express';
 import { TeamSetupService } from '../../services/team/team-setup/team-setup.service';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
@@ -9,6 +10,26 @@ import { LogInterceptor } from '@app/global/interceptor/log.interceptor';
 import { ApiId } from '@app/global/decorator/apiid';
 import { ACCESS_LIMIT_AUDITED, ACCESS_LIMIT_FORBIDDEN_REFUSALS } from '../../services/team/team-setup/access-limit-audit';
 import { CaseAccessSessionRoute } from '@app/permissions';
+
+type Refusal = { msg: -1; value: string };
+
+/**
+ * Case Users Import / Export: a refusal or failure the service throws is answered with its status and its own
+ * { msg -1, value } body, set here and not left to HttpErrorFilter (which rewraps the body), as accesslimit does
+ * (Task 30 R3). Any other error is thrown on.
+ */
+async function answerWithStatus<T>(res: Response | undefined, run: () => Promise<T>): Promise<T | Refusal> {
+    try {
+        return await run();
+    } catch (error) {
+        const body = error instanceof HttpException ? (error.getResponse() as any) : null;
+        if (res && body && Number(body.msg) === -1 && typeof body.value === 'string') {
+            res.status((error as HttpException).getStatus());
+            return { msg: -1, value: body.value };
+        }
+        throw error;
+    }
+}
 
 @ApiBearerAuth('JWT')
 @ApiTags('team-setup')
@@ -86,6 +107,22 @@ export class TeamSetupController {
     @ApiId(12)
     async assignTeam(@Body() body: teamSetup, @Req() req: Request): Promise<teamSetupRes> {
         return await this.teamService.teamAssignment(body, req);
+    }
+
+    /**
+     * Case Users Import (owner 2026-12-10): adds the people of a file to the case, insert only (CaseAdminMiddleware
+     * gates it on nCaseid; et_case_members_bulk_add checks again and keeps its own log, so no LogInterceptor).
+     * bDryRun true checks the file and writes nothing.
+     */
+    @Post('members/bulk-add')
+    async bulkAddMembers(@Body() body: CaseMembersBulkAddReq, @Req() req?: Request, @Res({ passthrough: true }) res?: Response): Promise<CaseMembersBulkAddRes | Refusal> {
+        return answerWithStatus(res, () => this.teamService.bulkAddMembers(body, req));
+    }
+
+    /** Case Users Export (owner 2026-12-10): the active members of the case for the Excel file (CaseAdminMiddleware gates it). */
+    @Get('members/export')
+    async exportMembers(@Query() query: CaseMembersExportReq, @Req() req?: Request, @Res({ passthrough: true }) res?: Response): Promise<CaseMembersExportRes | Refusal> {
+        return answerWithStatus(res, () => this.teamService.exportMembers(query, req));
     }
     @Post('userdelete')
     async deleteUser(@Body() body: UserDeleteReq, @Req() req: Request): Promise<UserDeleteRes> {

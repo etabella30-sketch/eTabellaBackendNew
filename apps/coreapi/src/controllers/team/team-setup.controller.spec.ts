@@ -331,4 +331,119 @@ describe('production TeamSetupModule access control', () => {
       expect((await get({ nCaseid: CASE })).body).toEqual({ msg: -1, value: 'Could not read the highlight preferences' });
     });
   });
+
+  // Case Users Import / Export (owner 2026-12-10): both routes are gated by CaseAdminMiddleware on nCaseid (body / query)
+  // and validated before the database; the export answers only the seven documented fields of each row.
+  describe('members/bulk-add and members/export', () => {
+    const REQ = 'abababab-abab-4bab-8bab-abababababab';
+    const row = (n = 2, more: object = {}) => ({ n, e: `p${n}@example.test`, t: 'Claimant', r: '', d: '', ...more });
+    const valid = (more: object = {}) => ({ nCaseid: CASE, bDryRun: true, cRequestId: REQ, cFile: 'people.xlsx', jRows: [row()], ...more });
+    const post = (body: object) => request(app.getHttpServer()).post('/team-setup/members/bulk-add')
+      .set('Cookie', `access_token=${token()}`).send(body);
+    const get = (query: object) => request(app.getHttpServer()).get('/team-setup/members/export')
+      .set('Cookie', `access_token=${token()}`).query(query);
+    // Earlier 400 tests (teambuilder default role) queue lookups the validation pipe never reaches; clearAllMocks keeps
+    // queued answers, so start these from the default answer (no Case Admin row).
+    beforeEach(() => {
+      db.rowQuery.mockReset();
+      db.rowQuery.mockImplementation((async () => ({ success: true, data: [] })) as never);
+    });
+
+    it('refuses a caller who is neither super admin nor Case Admin of the case, before the function', async () => {
+      const res = await post(valid());
+      expect(res.status).toBe(403);
+      expect(res.body).toEqual({ message: 'Case Admin rights required' });
+      expect(db.rowQuery).toHaveBeenCalledWith(expect.any(String), expect.arrayContaining([CASE, USER]));
+      const ex = await get({ nCaseid: CASE });
+      expect(ex.status).toBe(403);
+      expect(db.executeRef).not.toHaveBeenCalled();
+    });
+
+    it('runs the function for a Case Admin of the case, as the signed-in user, never a forged one', async () => {
+      db.rowQuery.mockResolvedValueOnce({ success: true, data: [{ '?column?': 1 }] } as never);
+      db.executeRef.mockResolvedValueOnce({ success: true, data: [[{ msg: 1, n: 2, e: 'p2@example.test', nUserid: null, cName: null, cTeam: 'Claimant', cRole: 'Default User', cStatus: 'ready', bReplay: false }]] } as never);
+      const res = await post(valid({ nMasterid: FORGED }));
+      expect(res.status).toBe(201);
+      expect(res.body).toEqual({ msg: 1, bReplay: false, rows: [{ n: 2, e: 'p2@example.test', nUserid: null, cName: null, cTeam: 'Claimant', cRole: 'Default User', cStatus: 'ready' }] });
+      expect(db.executeRef).toHaveBeenCalledWith('case_members_bulk_add', expect.objectContaining({ nCaseid: CASE, nMasterid: USER, bSuper: false }));
+    });
+
+    it.each([
+      ['no case id', { nCaseid: undefined }],
+      ['a case id that is not a UUID', { nCaseid: 'case-1' }],
+      ['no request id', { cRequestId: undefined }],
+      ['no rows', { jRows: [] }],
+      ['501 rows', { jRows: Array.from({ length: 501 }, (_, i) => row(i + 2)) }],
+      ['rows that are not a list', { jRows: { n: 2 } }],
+      ['a row with an unknown field', { jRows: [row(2, { password: 'x' })] }],
+      ['a row without an email', { jRows: [row(2, { e: undefined })] }],
+      ['a row number that is not a whole number', { jRows: [row(2, { n: 2.5 })] }],
+      ['an email longer than 320', { jRows: [row(2, { e: `${'a'.repeat(320)}@x.y` })] }],
+      ['a day longer than 40', { jRows: [row(2, { d: '1'.repeat(41) })] }],
+      ['bDryRun that is not true or false', { bDryRun: 'yes' }],
+      ['a field the route does not know', { bSuper: true }],
+    ])('refuses %s with a 400 before the function', async (_label, change) => {
+      admin = true;
+      const res = await post({ ...valid(), ...change });
+      expect(res.status).toBe(400);
+      expect(db.executeRef).not.toHaveBeenCalled();
+    });
+
+    it('export refuses a request without a case id with a 400', async () => {
+      admin = true;
+      const res = await get({});
+      expect(res.status).toBe(400);
+      expect(db.executeRef).not.toHaveBeenCalled();
+    });
+
+    it('export answers exactly the seven fields of each row, even when the function row carries more', async () => {
+      admin = true;
+      db.executeRef.mockResolvedValueOnce({ success: true, data: [[{ msg: 1, cFname: 'Ann', cLname: 'A', cEmail: 'a@example.test', cTeam: 'Claimant',
+        cRole: 'Default User', dAccessEnd: null, nChanges: 0, cPassword: '$2b$10$hash', nUserid: TARGET }]] } as never);
+      const res = await get({ nCaseid: CASE });
+      expect(res.status).toBe(200);
+      expect(res.body.msg).toBe(1);
+      expect(typeof res.body.cTimezone).toBe('string');
+      expect(res.body.rows.map((r: object) => Object.keys(r).sort())).toEqual([['cEmail', 'cFname', 'cLname', 'cRole', 'cTeam', 'dAccessEnd', 'nChanges']]);
+      expect(JSON.stringify(res.body)).not.toContain('hash');
+      expect(db.executeRef).toHaveBeenCalledWith('case_members_export', { nCaseid: CASE, nMasterid: USER, bSuper: true });
+    });
+  });
+});
+
+// Case Users Import / Export: main.ts installs HttpErrorFilter, which rewraps a thrown error's body. The routes answer a
+// refusal (403 / 400 / 500 from the service) with the status and the service's own { msg -1, value } body instead, as
+// accesslimit does (Task 30 R3), so the screen can read value.
+describe('members routes keep the { msg -1, value } body of a refusal', () => {
+  const { TeamSetupController } = require('./team-setup.controller');
+  const { BadRequestException, ForbiddenException, InternalServerErrorException } = require('@nestjs/common');
+  const resStub = () => { const res: any = { status: jest.fn(() => res) }; return res; };
+  const ctl = (fail: unknown, ok: unknown = { msg: 1 }) => new TeamSetupController({
+    bulkAddMembers: jest.fn(async () => { if (fail) throw fail; return ok; }),
+    exportMembers: jest.fn(async () => { if (fail) throw fail; return ok; }),
+  } as any);
+
+  it.each([
+    [new ForbiddenException({ msg: -1, value: 'Not allowed' }), 403],
+    [new BadRequestException({ msg: -1, value: 'Invalid request' }), 400],
+    [new InternalServerErrorException({ msg: -1, value: 'Could not import the people' }), 500],
+  ])('bulk-add and export answer %s with its status and body', async (error: any, status) => {
+    for (const call of ['bulkAddMembers', 'exportMembers']) {
+      const res = resStub();
+      await expect((ctl(error) as any)[call]({}, {}, res)).resolves.toEqual(error.getResponse());
+      expect(res.status).toHaveBeenCalledWith(status);
+    }
+  });
+
+  it('an answer is passed on as it is, with no status change', async () => {
+    const res = resStub();
+    await expect(ctl(null, { msg: 1, bReplay: false, rows: [] }).bulkAddMembers({}, {}, res)).resolves.toEqual({ msg: 1, bReplay: false, rows: [] });
+    expect(res.status).not.toHaveBeenCalled();
+  });
+
+  it('an error that is not an HTTP answer is thrown on', async () => {
+    const res = resStub();
+    await expect(ctl(new Error('boom')).exportMembers({}, {}, res)).rejects.toThrow('boom');
+    expect(res.status).not.toHaveBeenCalled();
+  });
 });

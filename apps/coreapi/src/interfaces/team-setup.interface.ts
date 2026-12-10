@@ -1,6 +1,6 @@
 import { ApiProperty } from "@nestjs/swagger";
 import { Type } from "class-transformer";
-import { ArrayMaxSize, ArrayUnique, IsArray, IsBoolean, IsEmail, IsIn, IsISO8601, IsInt, IsNotEmpty, IsNumber, IsOptional, IsString, IsUUID, Matches, MaxLength, Min, Validate, ValidateIf, ValidateNested, ValidatorConstraint, ValidatorConstraintInterface, isString } from "class-validator";
+import { ArrayMaxSize, ArrayMinSize, ArrayUnique, IsArray, IsBoolean, IsEmail, IsIn, IsISO8601, IsInt, IsNotEmpty, IsNumber, IsOptional, IsString, IsUUID, Matches, MaxLength, Min, Validate, ValidateIf, ValidateNested, ValidatorConstraint, ValidatorConstraintInterface, isString } from "class-validator";
 import { IsItUUID } from "@app/global/decorator/is-uuid-nullable.decorator";
 
 
@@ -405,4 +405,117 @@ export class AccessLimitSetReq {
   /** Injected from the JWT by the middleware. */
   @IsItUUID()
   nMasterid?: string;
+}
+
+/** Case Users Import (owner 2026-12-10): at most this many people in one file (also checked by the browser and the function). */
+export const CASE_MEMBERS_IMPORT_MAX_ROWS = 500;
+
+/** One person of an import file, as typed: the function trims and matches each value. */
+export class CaseMemberImportRowReq {
+  @ApiProperty({ example: 2, description: 'Row number in the file (for the result list)', required: true })
+  @IsInt()
+  @Min(1)
+  n: number;
+
+  @ApiProperty({ example: 'ann@example.com', description: 'Email of an existing account', required: true })
+  @IsString()
+  @MaxLength(320)
+  e: string;
+
+  @ApiProperty({ example: 'Claimant', description: 'Team name in this case', required: true })
+  @IsString()
+  @MaxLength(200)
+  t: string;
+
+  @ApiProperty({ example: '', description: 'Case role name; empty = the team default role', required: true })
+  @IsString()
+  @MaxLength(200)
+  r: string;
+
+  @ApiProperty({ example: '', description: 'Access until: yyyy-mm-dd or dd/mm/yyyy, the last valid day in the case time zone; empty = none', required: true })
+  @IsString()
+  @MaxLength(40)
+  d: string;
+}
+
+/** POST team-setup/members/bulk-add: adds people to a case (insert only); bDryRun checks the file without writing. */
+export class CaseMembersBulkAddReq {
+  @ApiProperty({ description: 'Case id', required: true })
+  @IsUUID()
+  nCaseid: string;
+
+  @ApiProperty({ example: true, description: 'true = check only, nothing is written', required: true })
+  @IsBoolean()
+  bDryRun: boolean;
+
+  @ApiProperty({ description: 'A new id per Add click; the same id again returns the stored result (bReplay)', required: true })
+  @IsUUID()
+  cRequestId: string;
+
+  @ApiProperty({ example: 'people.xlsx', description: 'File name, kept in the import log', required: false })
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  cFile?: string;
+
+  @ApiProperty({ type: [CaseMemberImportRowReq], required: true })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(CASE_MEMBERS_IMPORT_MAX_ROWS)
+  @ValidateNested({ each: true })
+  @Type(() => CaseMemberImportRowReq)
+  jRows: CaseMemberImportRowReq[];
+
+  /** Injected from the JWT by the middleware. */
+  @IsItUUID()
+  nMasterid?: string;
+}
+
+/** What happened to one row (or, on a dry run, what would happen). */
+export type CaseMemberImportStatus =
+  | 'ready' | 'added' | 'invalid_email' | 'duplicate_row' | 'account_not_found' | 'account_ambiguous' | 'account_inactive'
+  | 'already_member' | 'team_not_found' | 'team_ambiguous' | 'role_not_found' | 'role_ambiguous' | 'role_not_allowed'
+  | 'limit_not_allowed' | 'invalid_date' | 'old_changes';
+
+export interface CaseMemberImportResultRow {
+  n: number;
+  e: string;
+  nUserid: string | null;
+  cName: string | null;
+  cTeam: string | null;
+  cRole: string | null;
+  cStatus: CaseMemberImportStatus;
+}
+
+export interface CaseMembersBulkAddRes {
+  msg: 1;
+  bReplay: boolean;
+  rows: CaseMemberImportResultRow[];
+}
+
+/** GET team-setup/members/export. */
+export class CaseMembersExportReq {
+  @ApiProperty({ description: 'Case id', required: true })
+  @IsUUID()
+  nCaseid: string;
+
+  /** Injected from the JWT by the middleware. */
+  @IsItUUID()
+  nMasterid?: string;
+}
+
+export interface CaseMemberExportRow {
+  cFname: string | null;
+  cLname: string | null;
+  cEmail: string | null;
+  cTeam: string | null;
+  cRole: string | null;
+  dAccessEnd: string | null;
+  nChanges: number;
+}
+
+export interface CaseMembersExportRes {
+  msg: 1;
+  cTimezone: string;
+  rows: CaseMemberExportRow[];
 }

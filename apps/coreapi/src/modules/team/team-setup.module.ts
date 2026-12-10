@@ -35,6 +35,9 @@ export class TeamSetupModule implements NestModule {
                     { path: 'team-setup/assignteam', method: RequestMethod.ALL },
                     { path: 'team-setup/accesslimits', method: RequestMethod.ALL },
                     { path: 'team-setup/accesslimit', method: RequestMethod.ALL },
+                    // Case Users Import / Export (owner 2026-12-10): super admin or Case Admin of nCaseid only.
+                    { path: 'team-setup/members/bulk-add', method: RequestMethod.ALL },
+                    { path: 'team-setup/members/export', method: RequestMethod.ALL },
                     { path: 'team-data/teamlist', method: RequestMethod.ALL },
                 );
     }
