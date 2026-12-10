@@ -26,6 +26,7 @@
 --       U01  a second run changes nothing;
 --       A01  refusals of both functions (Invalid request, Not allowed): nothing written;
 --       D01  a dry run: statuses, resolved names, NOTHING written;
+--       Q01  jRows sent as JSON text (as coreapi's DbService sends every j... key): the same answer as the list;
 --       S01  every row status, in the documented check order;
 --       R01  a real import: added rows get the role and the permission rows Add user would give them (checked against
 --            et_admin_case_teamsetup in a rolled-back sub-transaction); the access end is stored exactly; every other
@@ -194,7 +195,7 @@ CREATE FUNCTION pg_temp.chk10g() RETURNS text LANGUAGE sql AS $$
   SELECT CASE WHEN count(p.oid) = 0 AND (to_regclass('public."CaseMemberImportLog"') IS NULL OR pg_temp.own10g()) THEN 'ready'
               WHEN count(p.oid) = 2 AND bool_and(md5(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) = f.own) AND pg_temp.own10g() THEN 'applied'
               ELSE 'refuse' END
-    FROM (VALUES ('public.et_case_members_bulk_add(json, refcursor)', 'a37702e3ee7a9ddb0f09d13a9ed0eda6'),
+    FROM (VALUES ('public.et_case_members_bulk_add(json, refcursor)', '9e3da31801768ff5718c0e5eea07dd20'),
                  ('public.et_case_members_export(json, refcursor)',   'c522ce40181a41ea126893a58b7e5980')) f(sig, own)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(f.sig) $$;
 
@@ -317,6 +318,26 @@ BEGIN
   PERFORM pg_temp.eq10g('D01 row 3 team name as stored', res->2->>'cTeam', 'Delta');
   PERFORM pg_temp.eq10g('D01 row 4 typed role as stored', res->3->>'cRole', 'Presenter');
   RAISE NOTICE 'PASS D01 a dry run: statuses and resolved names, NOTHING written: OK';
+END $$;
+
+-- Q01 jRows as JSON text: coreapi's DbService sends every j... key as JSON text (QueryBuilderService.setNullValues).
+DO $$
+DECLARE before jsonb := pg_temp.state(); rows jsonb; as_list jsonb; as_text jsonb;
+BEGIN
+  rows := jsonb_build_array(pg_temp.r10g(2, '  N1@Example.TEST ', 'claimant '), pg_temp.r10g(3, 'nobody@example.test'));
+  as_list := pg_temp.imp10g(0, true, pg_temp.req(1), rows);
+  as_text := pg_temp.call('et_case_members_bulk_add',
+               jsonb_set(pg_temp.body10g(0, true, pg_temp.req(1), rows), '{jRows}', to_jsonb(rows::text)));
+  PERFORM pg_temp.eq10g('Q01 text = list', as_text, as_list);
+  PERFORM pg_temp.eq10g('Q01 statuses', pg_temp.sts10g(as_text), ARRAY['ready', 'account_not_found']);
+  PERFORM pg_temp.no('Q01 text that is not JSON', 'et_case_members_bulk_add',
+    jsonb_set(pg_temp.body10g(0, true, pg_temp.req(1), rows), '{jRows}', to_jsonb('not json'::text)), 'Invalid request');
+  PERFORM pg_temp.no('Q01 text of an object', 'et_case_members_bulk_add',
+    jsonb_set(pg_temp.body10g(0, true, pg_temp.req(1), rows), '{jRows}', to_jsonb('{"n":2}'::text)), 'Invalid request');
+  PERFORM pg_temp.no('Q01 text of an empty list', 'et_case_members_bulk_add',
+    jsonb_set(pg_temp.body10g(0, true, pg_temp.req(1), rows), '{jRows}', to_jsonb('[]'::text)), 'Invalid request');
+  PERFORM pg_temp.eq10g('Q01 nothing written', pg_temp.diff(before, pg_temp.state()), NULL::text);
+  RAISE NOTICE 'PASS Q01 jRows as JSON text (as DbService sends it): the same answer as the list: OK';
 END $$;
 
 -- S01 every status, in the check order (dry run by the super admin).
@@ -529,4 +550,4 @@ DO $$ BEGIN
   RAISE NOTICE 'PASS X02 the up script again: applied, the log rows kept: OK';
 END $$;
 
-\echo 'ALL TESTS PASSED: 2026-12-10g_case_members_bulk_add (PRE G0 G1 G2 U00 U01 A01 D01 S01 R01 C01 P01 E01 N01 X01 X02): OK'
+\echo 'ALL TESTS PASSED: 2026-12-10g_case_members_bulk_add (PRE G0 G1 G2 U00 U01 A01 D01 Q01 S01 R01 C01 P01 E01 N01 X01 X02): OK'

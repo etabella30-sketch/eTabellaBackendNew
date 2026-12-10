@@ -24,7 +24,7 @@ BEGIN
   SELECT count(p.oid),
          count(p.oid) FILTER (WHERE md5(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) = f.own)
     INTO n_any, n_own
-    FROM (VALUES ('public.et_case_members_bulk_add(json, refcursor)', 'a37702e3ee7a9ddb0f09d13a9ed0eda6'),
+    FROM (VALUES ('public.et_case_members_bulk_add(json, refcursor)', '9e3da31801768ff5718c0e5eea07dd20'),
                  ('public.et_case_members_export(json, refcursor)',   'c522ce40181a41ea126893a58b7e5980')) f(sig, own)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(f.sig);
   IF n_own <> n_any THEN

@@ -64,7 +64,7 @@
 --   * Drift guard: each of the two functions must be missing (first run, or again after the rollback: then the log table
 --     may only be missing or have exactly this script's columns) or have this script's own body (a second run changes
 --     nothing). Anything else stops with "Drift". Body hash = md5(btrim(regexp_replace(prosrc, '\s+', ' ', 'g'))).
---       et_case_members_bulk_add(json, refcursor)   a37702e3ee7a9ddb0f09d13a9ed0eda6
+--       et_case_members_bulk_add(json, refcursor)   9e3da31801768ff5718c0e5eea07dd20
 --       et_case_members_export(json, refcursor)     c522ce40181a41ea126893a58b7e5980
 --   * Test: 2026-12-10g_case_members_bulk_add.test.sql (new, empty etabella_scratch_roles_* database only).
 --   * Rollback: 2026-12-10g_case_members_bulk_add.down.sql. It removes the two functions only and KEEPS the log table and
@@ -74,7 +74,7 @@
 --   SELECT CASE WHEN count(p.oid) = 0 AND (to_regclass('public."CaseMemberImportLog"') IS NULL OR o.own) THEN 'ready'
 --               WHEN count(p.oid) = 2 AND bool_and(md5(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) = f.own) AND o.own
 --               THEN 'applied' ELSE 'refuse' END AS verdict
---     FROM (VALUES ('public.et_case_members_bulk_add(json, refcursor)', 'a37702e3ee7a9ddb0f09d13a9ed0eda6'),
+--     FROM (VALUES ('public.et_case_members_bulk_add(json, refcursor)', '9e3da31801768ff5718c0e5eea07dd20'),
 --                  ('public.et_case_members_export(json, refcursor)',   'c522ce40181a41ea126893a58b7e5980')) f(sig, own)
 --     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(f.sig)
 --    CROSS JOIN (SELECT COALESCE((SELECT string_agg(column_name || ' ' || data_type || CASE WHEN is_nullable = 'NO' THEN ' NN' ELSE '' END, ', ' ORDER BY ordinal_position)
@@ -119,7 +119,7 @@ BEGIN
   SELECT count(p.oid),
          count(p.oid) FILTER (WHERE md5(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) = f.own)
     INTO n_any, n_own
-    FROM (VALUES ('public.et_case_members_bulk_add(json, refcursor)', 'a37702e3ee7a9ddb0f09d13a9ed0eda6'),
+    FROM (VALUES ('public.et_case_members_bulk_add(json, refcursor)', '9e3da31801768ff5718c0e5eea07dd20'),
                  ('public.et_case_members_export(json, refcursor)',   'c522ce40181a41ea126893a58b7e5980')) f(sig, own)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(f.sig);
   IF n_any = 0 THEN
@@ -169,7 +169,13 @@ BEGIN
   END;
   v_dry  := COALESCE((parameter->>'bDryRun')::boolean, false);
   v_file := NULLIF(btrim(parameter->>'cFile'), '');
-  v_rows := (parameter->'jRows')::jsonb;
+  -- coreapi's DbService sends every j... key as JSON text (QueryBuilderService.setNullValues): the list or its text.
+  BEGIN
+    v_rows := CASE WHEN json_typeof(parameter->'jRows') = 'string' THEN (parameter->>'jRows')::jsonb
+                   ELSE (parameter->'jRows')::jsonb END;
+  EXCEPTION WHEN invalid_text_representation THEN
+    v_rows := NULL;
+  END;
   IF v_case IS NULL OR v_actor IS NULL OR v_req IS NULL OR v_rows IS NULL OR jsonb_typeof(v_rows) <> 'array'
      OR jsonb_array_length(v_rows) NOT BETWEEN 1 AND 500
      OR EXISTS (SELECT 1 FROM jsonb_array_elements(v_rows) e
@@ -378,7 +384,7 @@ DO $$
 DECLARE n int;
 BEGIN
   SELECT count(*) INTO n
-    FROM (VALUES ('public.et_case_members_bulk_add(json, refcursor)', 'a37702e3ee7a9ddb0f09d13a9ed0eda6'),
+    FROM (VALUES ('public.et_case_members_bulk_add(json, refcursor)', '9e3da31801768ff5718c0e5eea07dd20'),
                  ('public.et_case_members_export(json, refcursor)',   'c522ce40181a41ea126893a58b7e5980')) f(sig, own)
     JOIN pg_proc p ON p.oid = to_regprocedure(f.sig)
    WHERE md5(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) = f.own;
