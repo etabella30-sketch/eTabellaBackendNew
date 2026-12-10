@@ -1,0 +1,16 @@
+# Case users import / export (Task 3, 2026-12-10): the isolated coreapi with POST team-setup/members/bulk-add and
+# GET team-setup/members/export. Image = etabella-coreapi-pagfiles:20261207 with main.js of `nest build coreapi` of the
+# worktree D:\sec0\be-bulkadd (branch feat/case-members-bulk-add-2026-12-10, commit b8483937e; built with
+# build-bulkadd-image.sh). Test image only, not a release build.
+# Needs in the isolated database (etabella): 2026-12-10c, 10d, 10e, 10f and 10g up scripts, and - because that database
+# lacks the realtime functions the 2026-12-05 access limit series needs - the same access limit fixture the 10g SQL test
+# adds (the "TeamRelation"."dAccessEnd" column and et_case_access_ended with its 2026-12-06g body). The access limit
+# routes (accesslimits / accesslimit) do not work on the isolated stack.
+#
+# The stack's files stay in the main checkout; this override is passed by path (from that folder):
+#   docker compose --env-file compose.env.local -f docker-compose.yml -f "D:\sec0\be-bulkadd\docker\isolated\compose.bulkadd.local.yml" up -d --no-deps coreapi
+# Back to the case role flow image (2026-12-10b):
+#   docker compose --env-file compose.env.local -f docker-compose.yml -f "D:\sec0\be-rolecat\docker\isolated\compose.rolecat.local.yml" up -d --no-deps coreapi
+services:
+  coreapi:
+    image: etabella-coreapi-bulkadd:b8483937e
