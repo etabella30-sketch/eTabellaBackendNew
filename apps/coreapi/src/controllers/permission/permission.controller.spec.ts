@@ -11,6 +11,9 @@ import { DbService } from '@app/global/db/pg/db.service';
 import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
 import { PermissionModule } from '../../modules/permission/permission.module';
 import { withActiveAccountCache } from '@app/global/middleware/account-status.testing';
+import { CASE_ADMIN_ROLE_SQL, KEYS_GAINED_SQL, ROLE_KEYS_SQL } from '../../modules/permission/role-grant-guard';
+import { GLOBAL_ROLE_KEYS_SQL, MODULE_KEYS_SQL, PERSON_DENIED_KEYS_SQL, PERSON_TARGET_SQL } from '../../modules/permission/access-card.middleware';
+import { TEAM_CASE_SQL } from '../../services/team/team-case-scope';
 
 const SECRET = 'permission-wiring-test-secret';
 const USER = '11111111-1111-4111-8111-111111111111';
@@ -30,8 +33,21 @@ describe('production PermissionModule access control', () => {
   let caseAdmin = false;
   // Redis session flag `a` = super admin (UserMaster.isAdmin), read by JwtMiddleware into req.isAdmin.
   let superAdmin = false;
+  /**
+   * The database's answer to the access checks. Roles and access card (2026-12-11): a case admin holds every key, only
+   * the Case Admin role is the Case Admin role, a change adds no key they lack, the person is an ordinary member and the
+   * team is in CASE (access-card.route-matrix.spec.ts covers the refusals); anything else is the Case Admin row, as before.
+   */
+  const rowAnswer = async (sql: string, params: unknown[] = []) => {
+    if (/et_my_case_allows/.test(sql)) return { success: true, data: [{ ok: caseAdmin }] };
+    if (sql === CASE_ADMIN_ROLE_SQL) return { success: true, data: [{ bCaseAdmin: String(params[0]).toLowerCase() === '8632ee5c-e854-411c-b83d-c21656ad39ac' }] };
+    if ([KEYS_GAINED_SQL, ROLE_KEYS_SQL, GLOBAL_ROLE_KEYS_SQL, MODULE_KEYS_SQL, PERSON_DENIED_KEYS_SQL].includes(sql)) return { success: true, data: [{ aKeys: [] }] };
+    if (sql === PERSON_TARGET_SQL) return { success: true, data: [{ isAdmin: false, nHere: 1, nAdmin: 0 }] };
+    if (sql === TEAM_CASE_SQL) return { success: true, data: [{ nCaseid: CASE }] };
+    return { success: true, data: caseAdmin ? [{ '?column?': 1 }] : [] };
+  };
   const db = {
-    rowQuery: jest.fn(async () => ({ success: true, data: caseAdmin ? [{ '?column?': 1 }] : [] })),
+    rowQuery: jest.fn(rowAnswer),
     executeRef: jest.fn(async (..._args: any[]) => ({ success: true, data: [[{ msg: 1 }]] } as any)),
   };
 
@@ -50,7 +66,11 @@ describe('production PermissionModule access control', () => {
   });
 
   afterAll(async () => { await app?.close(); });
-  beforeEach(() => { caseAdmin = false; superAdmin = false; db.rowQuery.mockClear(); db.executeRef.mockClear(); });
+  beforeEach(() => {
+    caseAdmin = false; superAdmin = false;
+    // mockReset: an answer queued by a test that was refused before the database is not left for the next one.
+    db.rowQuery.mockReset(); db.rowQuery.mockImplementation(rowAnswer as never); db.executeRef.mockClear();
+  });
   const token = () => jwt.sign({ userId: USER, broweserId: 'browser-1' }, SECRET);
 
   it('denies a non-admin permission change before running a write', async () => {
@@ -63,37 +83,52 @@ describe('production PermissionModule access control', () => {
 
   it('allows a case admin and uses the authenticated user as actor', async () => {
     caseAdmin = true;
+    // TARGET is an ordinary member of CASE for the service's own person check (no Case Admin among the case's admins).
+    db.rowQuery.mockImplementation((async (sql: string, params: unknown[]) => {
+      if (/"bMember"/.test(sql)) return { success: true, data: [{ bAdmin: false, bMember: true }] };
+      if (/"nRoleid" = \$2/.test(sql)) return { success: true, data: [] };
+      return rowAnswer(sql, params);
+    }) as never);
     const res = await request(app.getHttpServer()).post('/permission/resetpermission')
-      .set('Cookie', `access_token=${token()}`).send({ nCaseid: CASE, nMasterid: FORGED });
+      .set('Cookie', `access_token=${token()}`).send({ nCaseid: CASE, nUserid: TARGET, nMasterid: FORGED });
     expect(res.status).toBe(201);
     expect(res.body).toEqual({ msg: 1 });
-    expect(db.executeRef).toHaveBeenCalledWith('pm_reset_permission', expect.objectContaining({ nCaseid: CASE, nMasterid: USER }));
+    expect(db.executeRef).toHaveBeenCalledWith('pm_reset_permission', expect.objectContaining({ nCaseid: CASE, nUserid: TARGET, nMasterid: USER }));
+  });
+
+  // Roles and access card (2026-12-11): a reset that names no person (a role, or nothing) is a super admin's alone.
+  it('refuses a case admin a reset that names no person, before any write', async () => {
+    caseAdmin = true;
+    for (const body of [{ nCaseid: CASE }, { nCaseid: CASE, nRoleid: ROLE }]) {
+      const res = await request(app.getHttpServer()).post('/permission/resetpermission')
+        .set('Cookie', `access_token=${token()}`).send({ ...body, nMasterid: FORGED });
+      expect(res.status).toBe(403);
+      expect(res.body).toEqual({ message: 'Only a super admin can reset a role this way.', cCode: 'permission_denied' });
+    }
+    expect(db.executeRef).not.toHaveBeenCalled();
   });
 
   // Task 27 I2: the controller hands the request to the service, so only a super admin deactivates another Case Admin.
+  // Roles and access card (2026-12-11): no screen uses usermanage or rolestatus; they are now a super admin's alone, so a
+  // case admin is refused by the super admin check before the I2 look-up (the service's I2 check stays behind it).
   describe('POST permission/usermanage and rolestatus on a Case Admin (Task 27 I2)', () => {
     const CASE_ADMIN_ROLE = '8632ee5c-e854-411c-b83d-c21656ad39ac';
-    const REFUSAL = { msg: -1, value: 'A case admin cannot change or remove another case admin' };
     const post = (path: string, body: object) => request(app.getHttpServer()).post(path)
       .set('Cookie', `access_token=${token()}`).send({ nCaseid: CASE, nMasterid: FORGED, ...body });
-    const targetIsCaseAdmin = () => {
-      db.rowQuery.mockResolvedValueOnce({ success: true, data: [{ '?column?': 1 }] } as never); // CaseAdminMiddleware
-      db.rowQuery.mockResolvedValueOnce({ success: true, data: [{ nUserid: TARGET }] } as never); // the I2 lookup
-    };
 
     it('refuses a case admin who deactivates another case admin, before any write', async () => {
-      targetIsCaseAdmin();
+      caseAdmin = true;
       const res = await post('/permission/usermanage', { nUserid: TARGET, cStatus: 'I' });
       expect(res.status).toBe(403);
-      expect(res.body).toEqual(REFUSAL);
+      expect(res.body).toEqual({ message: 'Admin rights required' });
       expect(db.executeRef).not.toHaveBeenCalled();
     });
 
     it('refuses a case admin who deactivates the Case Admin role while another case admin holds it', async () => {
-      targetIsCaseAdmin();
+      caseAdmin = true;
       const res = await post('/permission/rolestatus', { nRoleid: CASE_ADMIN_ROLE, cStatus: 'I' });
       expect(res.status).toBe(403);
-      expect(res.body).toEqual(REFUSAL);
+      expect(res.body).toEqual({ message: 'Admin rights required' });
       expect(db.executeRef).not.toHaveBeenCalled();
     });
 
@@ -557,14 +592,15 @@ describe('production PermissionModule access control', () => {
     });
   });
 
-  describe('POST permission/resetpermission and permission/updatemodule (case admin): the busy answer', () => {
+  // Roles and access card (2026-12-11): the role branch of resetpermission and updatemodule are a super admin's alone.
+  describe('POST permission/resetpermission and permission/updatemodule (super admin): the busy answer', () => {
     const reset = { nCaseid: CASE, nRoleid: ROLE };
     const toggle = { nCaseid: CASE, nRoleid: ROLE, nPMid: 3, bValue: true };
     const post = (path: string, body: object) => request(app.getHttpServer()).post(path)
       .set('Cookie', `access_token=${token()}`).send(body);
 
     it("resetpermission passes et_pm_reset_permission's busy row on as a normal 201 answer", async () => {
-      caseAdmin = true;
+      superAdmin = true;
       db.executeRef.mockResolvedValueOnce({ success: true, data: [[{ ...BUSY }]] });
       const res = await post('/permission/resetpermission', reset);
       expect(res.status).toBe(201);
@@ -575,7 +611,7 @@ describe('production PermissionModule access control', () => {
       ['/permission/resetpermission', reset, 'pm_reset_permission'],
       ['/permission/updatemodule', toggle, 'pm_update_modules'],
     ])("%s answers the seed's 55P03 (its message, or the error object) as the busy answer, never database text", async (path, body, fn) => {
-      caseAdmin = true;
+      superAdmin = true;
       db.executeRef.mockResolvedValueOnce({ success: false, error: 'Roles are being updated, try again' });
       const message = await post(path, body);
       expect(message.status).toBe(201);
@@ -1301,7 +1337,10 @@ describe('production PermissionModule access control', () => {
         caseAdmin = !asSuper; superAdmin = asSuper;
         const res = await post({ ...body, nUserid: USER, nMasterid: FORGED });
         expect(res.status).toBe(403);
-        expect(res.body).toEqual({ msg: -1, value: 'You cannot change your own permissions' });
+        // A case admin is refused by the Roles and access card's person rule (2026-12-11) before the service's own check.
+        expect(res.body).toEqual(asSuper
+          ? { msg: -1, value: 'You cannot change your own permissions' }
+          : { message: 'You cannot change your own permissions. A super admin can.', cCode: 'person_locked', cLock: 'self' });
       }
       expect(db.executeRef).not.toHaveBeenCalled();
     });
@@ -1332,19 +1371,24 @@ describe('production PermissionModule access control', () => {
   ] as const)('POST permission/%s for one person', (route, body, fn) => {
     const post = (b: object) => request(app.getHttpServer()).post(`/permission/${route}`)
       .set('Cookie', `access_token=${token()}`).send(b);
-    const asTarget = (row: object | null, admins: string[] = []) => db.rowQuery.mockImplementation((async (sql: string) => {
+    const asTarget = (row: object | null, admins: string[] = []) => db.rowQuery.mockImplementation((async (sql: string, params: unknown[]) => {
       if (/"bMember"/.test(sql)) return { success: true, data: row ? [row] : [] };
       if (/"nRoleid" = \$2/.test(sql)) return { success: true, data: admins.map((nUserid) => ({ nUserid })) };
-      return { success: true, data: caseAdmin ? [{ '?column?': 1 }] : [] };
+      return rowAnswer(sql, params);
     }) as never);
-    afterEach(() => db.rowQuery.mockImplementation((async () => ({ success: true, data: caseAdmin ? [{ '?column?': 1 }] : [] })) as never));
+    afterEach(() => db.rowQuery.mockImplementation(rowAnswer as never));
 
     it('refuses the signed-in person as their own target, a super admin too', async () => {
       for (const asSuper of [false, true]) {
         caseAdmin = !asSuper; superAdmin = asSuper;
         const res = await post({ ...body, nUserid: USER, nMasterid: FORGED });
         expect(res.status).toBe(403);
-        expect(res.body).toEqual({ msg: -1, value: 'You cannot change your own permissions' });
+        // A case admin is refused first by the Roles and access card (2026-12-11): updatemodule is a super admin's
+        // alone, and resetpermission checks the person rule before the service's own check.
+        const caseAdminRefusal = route === 'updatemodule'
+          ? { message: 'Admin rights required' }
+          : { message: 'You cannot change your own permissions. A super admin can.', cCode: 'person_locked', cLock: 'self' };
+        expect(res.body).toEqual(asSuper ? { msg: -1, value: 'You cannot change your own permissions' } : caseAdminRefusal);
       }
       expect(db.executeRef).not.toHaveBeenCalled();
     });

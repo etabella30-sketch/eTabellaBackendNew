@@ -145,6 +145,7 @@
     "GET /ocrqueue/get_ocrfilelist",
     "GET /ocrqueue/get_ocrlist",
     "GET /permission/casepermission",
+    "GET /permission/caserole/catalogue",
     "GET /permission/caserole/detail",
     "GET /permission/caseroles/coverage",
     "GET /permission/catalogue",

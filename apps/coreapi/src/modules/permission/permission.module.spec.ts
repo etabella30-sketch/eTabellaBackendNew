@@ -5,6 +5,10 @@ import { PermissionController } from '../../controllers/permission/permission.co
 import { JwtMiddleware } from '@app/global/middleware/jwt.middleware';
 import { CaseAdminMiddleware } from '@app/global/middleware/case.admin.middleware';
 import { AdminMiddleware } from '@app/global/middleware/admin.middleware';
+import {
+    AccessPersonMiddleware, AccessPersonResetMiddleware, AccessReadMiddleware, AccessRoleBuilderMiddleware, AccessRoleResetMiddleware,
+    AccessRoleSaveMiddleware, AccessTeamMiddleware,
+} from './access-card.middleware';
 
 /** Records what configure() applies, excludes and binds. */
 function recordConsumer() {
@@ -87,7 +91,8 @@ describe('PermissionModule middleware wiring', () => {
     });
 
     it('then requires case-admin rights on the controller, then super admin on the switch and the global role routes', () => {
-        expect(chains).toHaveLength(3);
+        // Then the Roles and access card's chains (2026-12-11): see the describe below.
+        expect(chains).toHaveLength(11);
         expect(caseAdminChain.middleware).toEqual([CaseAdminMiddleware]);
         expect(caseAdminChain.routes).toEqual([PermissionController]);
         expect(adminChain.middleware).toEqual([AdminMiddleware]);
@@ -149,6 +154,8 @@ describe('PermissionModule middleware wiring', () => {
         const caseRoleRoutes = [
             { path: 'permission/caserole/detail', method: RequestMethod.GET },
             { path: 'permission/caseroles/coverage', method: RequestMethod.GET },
+            // The catalogue the role pages of a case read (Roles and access card, 2026-12-11).
+            { path: 'permission/caserole/catalogue', method: RequestMethod.GET },
             { path: 'permission/caserole/save', method: RequestMethod.POST },
             { path: 'permission/caserole/reset', method: RequestMethod.POST },
         ];
@@ -216,5 +223,42 @@ describe('PermissionModule middleware wiring', () => {
         for (const r of controllerRoutes()) {
             expect([RequestMethod.GET, RequestMethod.POST, RequestMethod.PUT, RequestMethod.DELETE]).toContain(r.method);
         }
+    });
+});
+
+describe('Roles and access card wiring (plan 2026-12-11-roles-and-access-card)', () => {
+    const { consumer, chains } = recordConsumer();
+    new PermissionModule().configure(consumer);
+    const later = chains.slice(3);
+    const post = (path: string) => ({ path: `permission/${path}`, method: RequestMethod.POST });
+    const get = (path: string) => ({ path: `permission/${path}`, method: RequestMethod.GET });
+    const routesOf = (mw: unknown) => later.filter((c) => c.middleware.includes(mw)).flatMap((c) => c.routes);
+
+    it('runs every card check after CaseAdminMiddleware (they come after it in configure)', () => {
+        expect(chains[1].middleware).toEqual([CaseAdminMiddleware]);
+        for (const c of later) expect(c.exclude).toEqual([]);
+    });
+
+    it('makes the five routes no screen uses a super admin\'s alone', () => {
+        expect(routesOf(AdminMiddleware)).toEqual([post('rolestatus'), get('userpermission'), post('usermanage'), post('updatequota'), post('updatemodule')]);
+    });
+
+    it.each([
+        [AccessReadMiddleware, [get('rolepermission'), get('rolemodules'), get('caserole/detail'), get('caseroles/coverage'), get('caserole/catalogue'), get('usermodules'), get('usercatalogue'), get('teamcatalogue'), get('teammodules')]],
+        [AccessRoleBuilderMiddleware, [post('rolebuilder')]],
+        [AccessRoleSaveMiddleware, [post('caserole/save')]],
+        [AccessRoleResetMiddleware, [post('caserole/reset')]],
+        [AccessPersonMiddleware, [post('usercatalogueoverride'), post('useroverride')]],
+        [AccessPersonResetMiddleware, [post('resetpermission')]],
+        [AccessTeamMiddleware, [post('teamcatalogueoverride'), post('teamoverride')]],
+    ])('binds %p to its routes', (mw, routes) => {
+        expect(routesOf(mw)).toEqual(routes);
+    });
+
+    it('leaves no case-level route of the controller without a card check', () => {
+        const checked = later.flatMap((c) => c.routes);
+        const own = ['permission/casepermission', 'permission/permissionlist', 'permission/myadmin', 'permission/mycatalogue'];
+        const caseLevel = controllerRoutes().filter((r) => !SUPER_ADMIN_ROUTES.some((s) => s.path === r.path && s.method === r.method) && !own.includes(r.path));
+        for (const r of caseLevel) expect(checked).toContainEqual(r);
     });
 });

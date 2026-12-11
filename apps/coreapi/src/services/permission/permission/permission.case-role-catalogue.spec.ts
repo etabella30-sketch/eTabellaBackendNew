@@ -18,7 +18,7 @@ const FAILED = { msg: -1, value: 'Failed' };
 const BUSY = { msg: -1, value: 'Roles are being updated, try again' };
 
 describe('PermissionService case role catalogue', () => {
-  const db = { executeRef: jest.fn() };
+  const db = { executeRef: jest.fn(), rowQuery: jest.fn() };
   const service = new PermissionService(db as unknown as DbService, {} as RedisDbService);
 
   beforeEach(() => jest.resetAllMocks());
@@ -28,6 +28,33 @@ describe('PermissionService case role catalogue', () => {
     expect(res).toEqual(FAILED);
     expect(res).not.toHaveProperty('error');
   };
+
+  describe('getCaseCatalogue (GET permission/caserole/catalogue, Roles and access card)', () => {
+    const row = {
+      cKey: 'case.view_case', cHeading: 'Case', cGroup: 'Case', cLabel: 'View case', bSensitive: false, nOrder: 1, nPMid: null,
+      cShowHeading: 'Case', cShowGroup: 'Case', nShowOrder: 1, bShowGlobal: true, bShowCase: true, cCaseLabel: null,
+    };
+
+    it('reads the catalogue table in its order, with no parameter from the request', async () => {
+      db.rowQuery.mockResolvedValue({ success: true, data: [row] });
+      await expect(service.getCaseCatalogue({ nCaseid: CASE, nMasterid: ADMIN })).resolves.toEqual([row]);
+      expect(db.rowQuery).toHaveBeenCalledTimes(1);
+      const [sql, params] = db.rowQuery.mock.calls[0];
+      expect(sql).toMatch(/FROM public\."PermissionCatalogue" c\s+ORDER BY c\."nOrder"$/);
+      for (const col of Object.keys(row)) expect(sql).toContain(`c."${col}"`);
+      expect(params ?? []).toEqual([]);
+      expect(db.executeRef).not.toHaveBeenCalled();
+    });
+
+    it('answers Failed (never the database text) when the read fails or answers no list', async () => {
+      db.rowQuery.mockResolvedValue({ success: false, error: 'relation "PermissionCatalogue" does not exist' });
+      expectNoDbText(await service.getCaseCatalogue({ nCaseid: CASE, nMasterid: ADMIN }));
+      db.rowQuery.mockResolvedValue({ success: true, data: null });
+      expectNoDbText(await service.getCaseCatalogue({ nCaseid: CASE, nMasterid: ADMIN }));
+      db.rowQuery.mockRejectedValue(new Error('connection lost'));
+      expectNoDbText(await service.getCaseCatalogue({ nCaseid: CASE, nMasterid: ADMIN }));
+    });
+  });
 
   describe('getCaseRoleDetail (GET permission/caserole/detail)', () => {
     const row = {

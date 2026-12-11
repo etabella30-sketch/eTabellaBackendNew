@@ -10,13 +10,18 @@ import { CASE_ADMINS_WITH_ROLE_SQL, caseAdminIds, caseAdminsOfCase, isSuperAdmin
 import { sameId } from '../../team/team-access';
 import { assertUserOverrideTarget, assertUserPermissionTargetInCase } from '../user-override-target';
 import { assertTeamInCase } from '../team-override-target';
-import { caseRoleCoverageReq, caseRoleDetailReq, caseRoleDetailRes, caseRoleResetReq, caseRoleResetRes, caseRoleSaveReq, caseRoleSaveRes, catalogueReq, catalogueRow, enforcementListReq, enforcementRow, enforcementSetReq, enforcementSetRes, globalRoleApplyCheckedReq, globalRoleApplyReq, globalRoleApplyRes, globalRoleBuilderReq, globalRoleBuilderRes, globalRoleCoverageReq, globalRoleCoverageRow, globalRoleDetailReq, globalRoleDetailRes, globalRoleListReq, globalRoleRefusal, globalRoleRow, globalRoleSaveReq, globalRoleSaveRes, globalRoleTemplateReq, globalRoleTemplateRes, globalUserRoleSetReq, globalUserRoleSetRes, globalUserRolesReq, globalUserRolesRes, roleBuilderReq, roleBuilderRes, roleModuleReq, roleModuleRes, roleModuleResetReq, roleModuleUpdateReq, roleModuleUpdateRes, rolePermissionReq, roleStatusReq, roleStatusRes, teamCatalogueOverrideReq, teamCatalogueOverrideRes, teamCatalogueReq, teamCatalogueRow, teamModuleReq, teamOverrideReq, teamOverrideRes, userCatalogueOverrideReq, userCatalogueOverrideRes, userCatalogueReq, userCatalogueRow, userModuleReq, userOverrideReq, userOverrideRes, userPermissionListReq, userPermissionReq, userQuotaReq, userQuotaRes, userStatusReq, userStatusRes, myAdminReq, myAdminRes, myCatalogueReq, myCatalogueRes } from 'apps/coreapi/src/interfaces/permissions.interface';
+import { caseCatalogueReq, caseRoleCoverageReq, caseRoleDetailReq, caseRoleDetailRes, caseRoleResetReq, caseRoleResetRes, caseRoleSaveReq, caseRoleSaveRes, catalogueReq, catalogueRow, enforcementListReq, enforcementRow, enforcementSetReq, enforcementSetRes, globalRoleApplyCheckedReq, globalRoleApplyReq, globalRoleApplyRes, globalRoleBuilderReq, globalRoleBuilderRes, globalRoleCoverageReq, globalRoleCoverageRow, globalRoleDetailReq, globalRoleDetailRes, globalRoleListReq, globalRoleRefusal, globalRoleRow, globalRoleSaveReq, globalRoleSaveRes, globalRoleTemplateReq, globalRoleTemplateRes, globalUserRoleSetReq, globalUserRoleSetRes, globalUserRolesReq, globalUserRolesRes, roleBuilderReq, roleBuilderRes, roleModuleReq, roleModuleRes, roleModuleResetReq, roleModuleUpdateReq, roleModuleUpdateRes, rolePermissionReq, roleStatusReq, roleStatusRes, teamCatalogueOverrideReq, teamCatalogueOverrideRes, teamCatalogueReq, teamCatalogueRow, teamModuleReq, teamOverrideReq, teamOverrideRes, userCatalogueOverrideReq, userCatalogueOverrideRes, userCatalogueReq, userCatalogueRow, userModuleReq, userOverrideReq, userOverrideRes, userPermissionListReq, userPermissionReq, userQuotaReq, userQuotaRes, userStatusReq, userStatusRes, myAdminReq, myAdminRes, myCatalogueReq, myCatalogueRes } from 'apps/coreapi/src/interfaces/permissions.interface';
 
 /** Global roles: what the client gets when the database call fails. Never the database's own text. */
 const GLOBAL_FAILED: globalRoleRefusal = { msg: -1, value: 'Failed' };
 
 /** A failed global roles call: "try again" when the global roles key was busy (55P03), otherwise GLOBAL_FAILED. */
 const globalFailure = (error: unknown): globalRoleRefusal => (isRolesBusy(error) ? rolesBusy() : { ...GLOBAL_FAILED });
+
+/** The catalogue for the role pages of a case: the columns of et_pm_catalogue (migration 2026-12-10e), in its order. */
+export const CASE_CATALOGUE_SQL = 'SELECT c."cKey", c."cHeading", c."cGroup", c."cLabel", c."bSensitive", c."nOrder", c."nPMid", '
+    + 'c."cShowHeading", c."cShowGroup", c."nShowOrder", c."bShowGlobal", c."bShowCase", c."cCaseLabel" '
+    + 'FROM public."PermissionCatalogue" c ORDER BY c."nOrder"';
 
 /**
  * nVersion is a bigint: node-pg hands it over as text and it goes to the client as that text. Should a driver ever
@@ -503,6 +508,20 @@ export class PermissionService {
     }
 
     /** How many permissions of each heading each role valid in a case has on there (et_case_role_coverage, read only). */
+    /**
+     * The permission catalogue for the role pages of a case (Roles and access card, 2026-12-11): the columns
+     * et_pm_catalogue returns, read from the table (no case data in it; that function stays a super admin's). Who may
+     * read it is checked before (case admin of nCaseid with View case); a failure is Failed, never the database text.
+     */
+    async getCaseCatalogue(_query: caseCatalogueReq): Promise<catalogueRow[] | globalRoleRefusal> {
+        try {
+            const res: any = await this.db.rowQuery(CASE_CATALOGUE_SQL, []);
+            return res?.success && Array.isArray(res.data) ? res.data : { ...GLOBAL_FAILED };
+        } catch {
+            return { ...GLOBAL_FAILED };
+        }
+    }
+
     async getCaseRoleCoverage(query: caseRoleCoverageReq): Promise<globalRoleCoverageRow[] | globalRoleRefusal> {
         const { nCaseid, nMasterid } = query;
         return this.globalRows<globalRoleCoverageRow>('case_role_coverage', { nCaseid, nMasterid });

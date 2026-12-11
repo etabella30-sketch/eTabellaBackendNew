@@ -876,6 +876,22 @@ export class caseRoleCoverageReq {
   nMasterid?: string;
 }
 
+/**
+ * GET permission/caserole/catalogue (Roles and access card, 2026-12-11): the permission catalogue the role pages of a
+ * case show. Case admin of nCaseid with View case (et_pm_catalogue stays a super admin's).
+ */
+export class caseCatalogueReq {
+
+  @ApiProperty({ description: 'The case', required: true })
+  @IsUUID()
+  nCaseid: string;
+
+  /** Injected from the JWT by the middleware, never trusted from the client. */
+  @IsOptional()
+  @IsItUUID()
+  nMasterid?: string;
+}
+
 /** GET permission/caserole/detail (et_case_role_detail): one role valid in one case. Case admin of nCaseid. */
 export class caseRoleDetailReq extends caseRoleCoverageReq {
 
