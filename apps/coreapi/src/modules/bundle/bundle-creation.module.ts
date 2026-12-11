@@ -3,6 +3,12 @@ import { BundleCreationController } from '../../controllers/bundle/bundle-creati
 import { BundleCreationService } from '../../services/bundle/bundle-creation.service';
 import { SharedModule } from '../../shared/shared.module';
 import { JwtMiddleware } from '@app/global/middleware/jwt.middleware';
+import { AdminMiddleware } from '@app/global/middleware/admin.middleware';
+import { RequestMethod } from '@nestjs/common';
+import {
+    DocsColumnsMiddleware, DocsCopyMiddleware, DocsEditDetailsMiddleware, DocsFolderMiddleware, DocsImportTabsMiddleware,
+    DocsMoveMiddleware, DocsReferencesMiddleware, DocsRenameFileMiddleware,
+} from './documents-card.middleware';
 import { BundlesController } from '../../controllers/bundle/bundles.controller';
 import { AssignController } from '../../controllers/assign/assign.controller';
 import { AssignService } from '../../services/assign/assign.service';
@@ -82,5 +88,24 @@ export class BundleCreationModule implements NestModule {
         consumer
             .apply(JwtMiddleware)
             .forRoutes(BundlesController, BundleCreationController, AssignController, ExportController);
+        // Documents card H1 / H2 (2026-12-11, owner D3 (a)): no screen calls these two routes; any member could delete or
+        // rename any section but the Master Bundle, or give themselves access to hidden documents. Super admin only.
+        consumer
+            .apply(AdminMiddleware)
+            .forRoutes(
+                { path: 'bundles-creations/sectionbuilder', method: RequestMethod.POST },
+                { path: 'bundles-creations/setpermission', method: RequestMethod.POST },
+            );
+        // Documents card S1 (plan 2026-12-11-documents-card, owner D1 (a)): each Document Store write needs a case admin of
+        // the case with View case and its key, every id in that one case; a private section's folders stay with their owner.
+        const post = (p: string) => ({ path: `bundles-creations/${p}`, method: RequestMethod.POST });
+        consumer.apply(DocsFolderMiddleware).forRoutes(post('bundlebuilder'));
+        consumer.apply(DocsRenameFileMiddleware).forRoutes(post('renamefile'));
+        consumer.apply(DocsEditDetailsMiddleware).forRoutes(post('updatebundledetail'));
+        consumer.apply(DocsReferencesMiddleware).forRoutes(post('updatetab'), post('updatetag'));
+        consumer.apply(DocsColumnsMiddleware).forRoutes(post('updatedetails'));
+        consumer.apply(DocsMoveMiddleware).forRoutes(post('movefiles'));
+        consumer.apply(DocsCopyMiddleware).forRoutes(post('copyfiles'));
+        consumer.apply(DocsImportTabsMiddleware).forRoutes(post('updatetabs'));
     }
 }
