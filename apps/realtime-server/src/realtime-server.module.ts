@@ -26,6 +26,7 @@ import { SavedataService } from '@app/global/utility/savedata/savedata.service';
 import { StreamDataService } from '@app/global/utility/stream-data/stream-data.service';
 import { FirebaseService } from './services/firebase/firebase.service';
 import { IssueController } from './controllers/issue/issue.controller';
+import { ReaderCardMiddleware } from './middleware/reader-card.middleware';
 import { IssueService } from './services/issue/issue.service';
 import { UsersService } from './services/users/users.service';
 import { AnnotTransferService } from './services/annot-transfer/annot-transfer.service';
@@ -173,6 +174,9 @@ export class RealtimeServerModule implements NestModule {
       .exclude(...VENUE_SESSION_ROUTES, ...SERVICE_OR_ADMIN_ROUTES, ...TARGET_USER_ROUTES)
       .forRoutes(RealtimeEntryController, CaseModeController, CaseParticipantsController, IssueController, IssuesController, RealtimeCodeTableController, CommentsController, DocumentsController, MarknavController, MarkNavNeedsReviewController, MarkNavigatorController, FeedController, UploadController, CaseTupleController, SessionController, TranscriptExportFileController);
     // Registered after the auth middleware above, which sets req.user for these routes.
+    // Reader and analysis card (plan 2026-12-11): the card keys of the issue / claim / mark / comment writes. After the
+    // sign-in above (req.user); wired here only, so the venue box (rt-edge) keeps today's rules.
+    consumer.apply(ReaderCardMiddleware).forRoutes(IssueController, IssuesController, CommentsController);
     consumer.apply(RealtimeAdminMiddleware).forRoutes(...SESSION_ADMIN_ROUTES, ...UPLOAD_ADMIN_ROUTES);
     consumer.apply(RealtimeVenueAuthMiddleware).forRoutes(SyncController, ...VENUE_SESSION_ROUTES);
     consumer.apply(RealtimeServiceOrAdminMiddleware).forRoutes(...SERVICE_OR_ADMIN_ROUTES);

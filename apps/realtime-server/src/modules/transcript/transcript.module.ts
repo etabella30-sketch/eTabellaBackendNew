@@ -27,6 +27,7 @@ import { ConversionJsService } from '../../services/conversion.js/conversion.js.
 import { FeedDataService } from '../../services/feed-data/feed-data.service';
 import { AnnotTransferService } from '../../services/annot-transfer/annot-transfer.service';
 import { FactController } from '../../controllers/fact/fact.controller';
+import { ReaderCardMiddleware } from '../../middleware/reader-card.middleware';
 import { FactService } from '../../services/fact/fact.service';
 import { DoclinkService } from '../../services/doclink/doclink.service';
 import { DocLinkController, DocLinkHttpModule, DocLinkLiveController } from '@app/rt-features/doclink';
@@ -95,5 +96,8 @@ export class TranscriptModule implements NestModule {
       );
     // Registered after the auth middleware above, which sets req.user for these routes.
     consumer.apply(RealtimeAdminMiddleware).forRoutes(...TRANSCRIPT_ADMIN_ROUTES);
+    // Reader and analysis card (plan 2026-12-11): the card keys of the fact, factsheet and DocLink routes, after the
+    // sign-in above (req.user).
+    consumer.apply(ReaderCardMiddleware).forRoutes(FactController, FactsheetController, DocLinkController);
   }
 }
