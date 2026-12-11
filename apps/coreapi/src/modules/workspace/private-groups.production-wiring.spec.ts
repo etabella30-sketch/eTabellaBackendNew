@@ -8,6 +8,8 @@ import * as request from 'supertest';
 import { of } from 'rxjs';
 import { DbService } from '@app/global/db/pg/db.service';
 import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
+import { ACCOUNT_STATUS_SQL } from '@app/global/middleware/jwt.middleware';
+import { ACTIVE_MEMBER_SQL, READER } from '@app/global/utility/module-permission/reader-keys';
 import { WorkspaceModule } from './workspace.module';
 
 const SECRET = 'workspace-module-test-secret';
@@ -19,7 +21,15 @@ class WorkspaceHarness {}
 
 describe('private-group authenticated event wiring', () => {
   let app: INestApplication;
-  const db = { executeRef: jest.fn(async () => ({ success: true, data: [[{ msg: 1, groups: [], assignments: {} }]] })) };
+  // Reader card (2026-12-11): the write first asks Create Private Analysis Groups (an active member; et_my_case_allows).
+  let groupKeyOn = true;
+  const db = {
+    executeRef: jest.fn(async () => ({ success: true, data: [[{ msg: 1, groups: [], assignments: {} }]] })),
+    rowQuery: jest.fn(async (sql: string) => {
+      if (sql === ACCOUNT_STATUS_SQL) return { success: true, data: [{ cStatus: 'A', isAdmin: false }] };
+      return { success: true, data: [{ ok: sql === ACTIVE_MEMBER_SQL ? true : groupKeyOn }] };
+    }),
+  };
   const kafka = { connect: jest.fn(), close: jest.fn(), emit: jest.fn(() => of({})), send: jest.fn() };
   beforeAll(async () => {
     const module = await Test.createTestingModule({ imports: [WorkspaceHarness] })
@@ -31,7 +41,7 @@ describe('private-group authenticated event wiring', () => {
     app = module.createNestApplication({ logger: false }); app.use(cookieParser()); await app.init();
   });
   afterAll(async () => { await app?.close(); });
-  beforeEach(() => { db.executeRef.mockClear(); kafka.emit.mockClear(); });
+  beforeEach(() => { db.executeRef.mockClear(); db.rowQuery.mockClear(); kafka.emit.mockClear(); groupKeyOn = true; });
 
   it('rejects unsigned writes without emitting', async () => {
     const res = await request(app.getHttpServer()).post('/workspace/private-groups').send({ nCaseid: CASE, operation: 'create', cName: 'Private' });
@@ -44,5 +54,16 @@ describe('private-group authenticated event wiring', () => {
     expect(res.status).toBe(201);
     expect(db.executeRef).toHaveBeenCalledWith('workspace_private_groups', expect.objectContaining({ nMasterid: USER }));
     expect(kafka.emit).toHaveBeenCalledWith('private-groups-changed', { userId: USER });
+  });
+  it('a member without Create Private Analysis Groups is refused before the write, with no event', async () => {
+    groupKeyOn = false;
+    const token = jwt.sign({ userId: USER, broweserId: 'browser-1' }, SECRET);
+    const res = await request(app.getHttpServer()).post('/workspace/private-groups').set('Cookie', `access_token=${token}`)
+      .send({ nCaseid: CASE, operation: 'create', cName: 'Private' });
+    expect(res.status).toBe(403);
+    expect(res.body).toMatchObject({ cKey: READER.CREATE_GROUP, cCode: 'permission_denied' });
+    expect(db.rowQuery).toHaveBeenCalledWith(expect.stringContaining('et_my_case_allows'), [CASE, USER, READER.CREATE_GROUP]);
+    expect(db.executeRef).not.toHaveBeenCalledWith('workspace_private_groups', expect.anything());
+    expect(kafka.emit).not.toHaveBeenCalled();
   });
 });

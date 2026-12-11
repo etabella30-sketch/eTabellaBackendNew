@@ -1,10 +1,11 @@
-import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
+import { MiddlewareConsumer, Module, NestModule, RequestMethod } from '@nestjs/common';
 import { SharedModule } from '../../shared/shared.module';
 import { JwtMiddleware } from '@app/global/middleware/jwt.middleware';
 import { WorkspaceController } from '../../controllers/workspace/workspace.controller';
 import { WorkspaceService } from '../../services/workspace/workspace.service';
 import { SidenavController } from '../../controllers/sidenav/sidenav.controller';
 import { SidenavService } from '../../services/sidenav/sidenav.service';
+import { ReaderPrivateGroupsMiddleware } from '../reader-card/reader-card.middleware';
 // import { ContactFgaService } from '../../services/contact-fga/contact-fga.service';
 // import { TaskfgaService } from '../../services/fga/taskfga/taskfga.service';
 
@@ -21,5 +22,8 @@ export class WorkspaceModule implements NestModule {
     consumer
       .apply(JwtMiddleware)
       .forRoutes(WorkspaceController, SidenavController);
+    // Reader and analysis card (2026-12-11): create / rename / delete a Private Analysis Group needs its key. After
+    // JwtMiddleware, which sets the token user and req.isAdmin.
+    consumer.apply(ReaderPrivateGroupsMiddleware).forRoutes({ path: 'workspace/private-groups', method: RequestMethod.POST });
   }
 }

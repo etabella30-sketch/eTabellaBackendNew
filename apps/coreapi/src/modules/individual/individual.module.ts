@@ -1,4 +1,4 @@
-import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
+import { MiddlewareConsumer, Module, NestModule, RequestMethod } from '@nestjs/common';
 import { SharedModule } from '../../shared/shared.module';
 import { IndividualController } from '../../controllers/individual/individual.controller';
 import { IndividualService } from '../../services/individual/individual.service';
@@ -16,6 +16,7 @@ import { TaskService } from '../../services/task/task.service';
 import { TagController } from '../../controllers/tag/tag.controller';
 import { TagService } from '../../services/tag/tag.service';
 import { CaseAccessModule } from '@app/global/case-access';
+import { ReaderCardMiddleware } from '../reader-card/reader-card.middleware';
 // import { TaskfgaService } from '../../services/fga/taskfga/taskfga.service';
 // import { FactFgaService } from '../../services/fact-fga/fact-fga.service';
 
@@ -39,6 +40,11 @@ export class IndividualModule implements NestModule {
         consumer
             .apply(JwtMiddleware)
             .forRoutes(IndividualController, FactController, DocLinkController, WeblinkController, TaskController, TagController);
+        // Reader and analysis card (plan 2026-12-11): the card keys of the legacy fact writes and the DocLink routes, and
+        // decision D4 (hyperlink / DocLink file, finding S1). After the sign-in above (nMasterid, isAdmin).
+        consumer
+            .apply(ReaderCardMiddleware)
+            .forRoutes(FactController, DocLinkController, { path: 'individual/gethyperlinkfile', method: RequestMethod.GET });
 
     }
 }

@@ -13,6 +13,7 @@ import {
     PeopleAccessLimitMiddleware, PeopleAssignMiddleware, PeopleFindMiddleware, PeopleImportMiddleware, PeopleReadMiddleware, PeopleTeamDeleteMiddleware,
     PeopleTeamMiddleware,
 } from './people-card.middleware';
+import { ReaderHighlightPrefsMiddleware } from '../reader-card/reader-card.middleware';
 
 @Module({
     imports: [SharedModule, CaseAccessModule],
@@ -60,5 +61,7 @@ export class TeamSetupModule implements NestModule {
             { path: 'team-setup/members/people', method: RequestMethod.GET },
             { path: 'team-data/teamlist', method: RequestMethod.GET },
         );
+        // Reader and analysis card (2026-12-11): saving the Highlight ranking needs Set highlight ranking.
+        consumer.apply(ReaderHighlightPrefsMiddleware).forRoutes({ path: 'team-setup/highlight-prefs', method: RequestMethod.POST });
     }
 }
