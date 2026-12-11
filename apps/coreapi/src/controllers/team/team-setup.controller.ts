@@ -1,7 +1,7 @@
 /* eslint-disable prettier/prettier */
 import { Body, Controller, Get, HttpException, HttpStatus, Query, Post, Req, Res, UseInterceptors } from '@nestjs/common';
 import { AccessLimitListReq, AccessLimitSetReq, HighlightPrefsQuery, HighlightPrefsReq, HighlightPrefsRes, UiModeQuery } from '../../interfaces/team-setup.interface';
-import { CaseMembersBulkAddReq, CaseMembersBulkAddRes, CaseMembersExportReq, CaseMembersExportRes } from '../../interfaces/team-setup.interface';
+import { CaseMemberFindReq, CaseMembersBulkAddReq, CaseMembersBulkAddRes, CaseMembersExportReq, CaseMembersExportRes } from '../../interfaces/team-setup.interface';
 import { Request, Response } from 'express';
 import { TeamSetupService } from '../../services/team/team-setup/team-setup.service';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
@@ -128,6 +128,11 @@ export class TeamSetupController {
     @Get('members/people')
     async casePeople(@Query() query: CaseMembersExportReq, @Res({ passthrough: true }) res?: Response) {
         return answerWithStatus(res, () => this.teamService.casePeople(query));
+    }
+    /** Add existing user (2026-12-11): a person by the exact email (CaseAdminMiddleware + View case + Add existing user). */
+    @Get('members/find')
+    async findCaseCandidate(@Query() query: CaseMemberFindReq, @Res({ passthrough: true }) res?: Response) {
+        return answerWithStatus(res, () => this.teamService.findCaseCandidate(query));
     }
     @Post('userdelete')
     async deleteUser(@Body() body: UserDeleteReq, @Req() req: Request): Promise<UserDeleteRes> {

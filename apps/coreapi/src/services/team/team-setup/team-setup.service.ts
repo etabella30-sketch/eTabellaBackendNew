@@ -11,10 +11,10 @@ import { EventLogService } from '@app/global/utility/event-log/event-log.service
 import { ACCESS_LIMIT_OLD_SQL, ACCESS_LIMIT_REFUSAL_CODES, writeAccessLimitAudit } from './access-limit-audit';
 import { ACCESS_LIMIT_DATE_RE, effectiveZone, readCaseZones, startOfNextDayUtc } from './access-limit-zone';
 import { AccessLimitListReq, AccessLimitSetReq, HighlightPrefsQuery, HighlightPrefsReq, HighlightPrefsRes, UiModeQuery } from '../../../interfaces/team-setup.interface';
-import { CaseMemberExportRow, CaseMemberImportResultRow, CaseMembersBulkAddReq, CaseMembersBulkAddRes, CaseMembersExportReq, CaseMembersExportRes } from '../../../interfaces/team-setup.interface';
+import { CaseMemberExportRow, CaseMemberFindReq, CaseMemberImportResultRow, CaseMembersBulkAddReq, CaseMembersBulkAddRes, CaseMembersExportReq, CaseMembersExportRes } from '../../../interfaces/team-setup.interface';
 import { anyAccessDay, todayInZone, toImportRows } from './case-members-import';
 import {
-    ACCOUNT_LOCKED, CASE_PEOPLE_SQL, CHANGE_USER_ROLE, CasePerson, NOT_CASE_ADMIN, PEOPLE, PEOPLE_DENIED, accountLockOf,
+    ACCOUNT_LOCKED, CASE_FIND_SQL, CASE_PEOPLE_SQL, CHANGE_USER_ROLE, CaseFindResult, CasePerson, NOT_CASE_ADMIN, PEOPLE, PEOPLE_DENIED, accountLockOf,
     missingPeopleKey, readAccountScope,
 } from '../../../modules/team/people-card.middleware';
 import { caseUserRow, sameId } from '../team-access';
@@ -423,6 +423,35 @@ export class TeamSetupService {
                 cLock: accountLockOf({ isAdmin: r.isAdmin === true }, { nOther: Number(r.nOther) || 0, nHere: 1, nAdmin: r.bCaseAdmin === true ? 1 : 0 }),
             })),
         };
+    }
+
+    /**
+     * Add existing user (2026-12-11): the person with this exact email, for the case admin's Add existing user. Only an
+     * active account that is not in the case comes back with its id, name and email; otherwise only why (not found, two
+     * accounts, inactive, already in the case), as Import tells the same case admin.
+     */
+    async findCaseCandidate(query: CaseMemberFindReq): Promise<{ msg: 1; cResult: CaseFindResult; row?: { nUserid: string; cFname: string | null; cLname: string | null; cEmail: string | null } }> {
+        const email = typeof query.cEmail === 'string' ? query.cEmail.trim().toLowerCase() : '';
+        if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+            throw new BadRequestException({ msg: -1, value: 'Type the full email address of the person.' });
+        }
+        let res: any;
+        try {
+            res = await this.db.rowQuery(CASE_FIND_SQL, [email, query.nCaseid]);
+        } catch {
+            res = null;
+        }
+        if (!res?.success || !Array.isArray(res.data)) {
+            throw new InternalServerErrorException({ msg: -1, value: 'Could not look up the email address' });
+        }
+        const rows = res.data as any[];
+        if (!rows.length) return { msg: 1, cResult: 'not_found' };
+        if (rows.length > 1) return { msg: 1, cResult: 'ambiguous' };
+        const r = rows[0];
+        if (r.cStatus !== 'A') return { msg: 1, cResult: 'inactive' };
+        if (r.bMember === true) return { msg: 1, cResult: 'member' };
+        const text = (v: unknown) => (typeof v === 'string' ? v : null);
+        return { msg: 1, cResult: 'found', row: { nUserid: r.nUserid, cFname: text(r.cFname), cLname: text(r.cLname), cEmail: text(r.cEmail) } };
     }
 
     async setUiMode(body: UiModeReq): Promise<UiModeRes> {

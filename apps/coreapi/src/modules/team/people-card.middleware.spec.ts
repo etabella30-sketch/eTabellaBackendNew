@@ -1,6 +1,6 @@
 import {
   CHANGE_USER_ROLE, PEOPLE, PEOPLE_DENIED, PeopleAssignMiddleware, PeopleImportMiddleware, PeopleAccessLimitMiddleware,
-  PeopleReadMiddleware, PeopleTeamDeleteMiddleware, PeopleTeamMiddleware, membershipChanges, membershipKeys,
+  PeopleFindMiddleware, PeopleReadMiddleware, PeopleTeamDeleteMiddleware, PeopleTeamMiddleware, membershipChanges, membershipKeys,
 } from './people-card.middleware';
 
 /**
@@ -149,6 +149,20 @@ describe('PeopleReadMiddleware - teamlist, accesslimits, members/export (S1)', (
   it('needs View case', async () => {
     expect((await run(mw(), get({ keys: [] }))).res.body).toEqual(refusedWith(VIEW));
     expect((await run(mw(), get({ keys: [VIEW] }))).next).toHaveBeenCalled();
+  });
+});
+
+describe('PeopleFindMiddleware - members/find (Add existing user by email, 2026-12-11)', () => {
+  const mw = () => new PeopleFindMiddleware(db as any);
+  const get = (more: Partial<World>) => {
+    const req = caseAdmin({}, more);
+    return { ...req, method: 'GET', body: {}, query: { nCaseid: CASE, cEmail: 'p2@example.test', nMasterid: ME } };
+  };
+
+  it('needs View case, then Add existing user to case', async () => {
+    expect((await run(mw(), get({ keys: [] }))).res.body).toEqual(refusedWith(VIEW));
+    expect((await run(mw(), get({ keys: [VIEW] }))).res.body).toEqual(refusedWith(PEOPLE.ADD_EXISTING));
+    expect((await run(mw(), get({ keys: [VIEW, PEOPLE.ADD_EXISTING] }))).next).toHaveBeenCalled();
   });
 });
 

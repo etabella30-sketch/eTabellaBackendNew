@@ -10,7 +10,7 @@ import { CaseAccessModule } from '@app/global/case-access';
 import { CaseAdminMiddleware } from '@app/global/middleware/case.admin.middleware';
 import { AccessLimitAuditMiddleware } from '../../services/team/team-setup/access-limit-audit';
 import {
-    PeopleAccessLimitMiddleware, PeopleAssignMiddleware, PeopleImportMiddleware, PeopleReadMiddleware, PeopleTeamDeleteMiddleware,
+    PeopleAccessLimitMiddleware, PeopleAssignMiddleware, PeopleFindMiddleware, PeopleImportMiddleware, PeopleReadMiddleware, PeopleTeamDeleteMiddleware,
     PeopleTeamMiddleware,
 } from './people-card.middleware';
 
@@ -43,6 +43,7 @@ export class TeamSetupModule implements NestModule {
                     { path: 'team-setup/members/bulk-add', method: RequestMethod.ALL },
                     { path: 'team-setup/members/export', method: RequestMethod.ALL },
                     { path: 'team-setup/members/people', method: RequestMethod.ALL },
+                    { path: 'team-setup/members/find', method: RequestMethod.ALL },
                     { path: 'team-data/teamlist', method: RequestMethod.ALL },
                 );
         // People and teams card (2026-12-11): after CaseAdminMiddleware, a case admin also needs View case and the
@@ -52,6 +53,7 @@ export class TeamSetupModule implements NestModule {
         consumer.apply(PeopleAssignMiddleware).forRoutes({ path: 'team-setup/assignteam', method: RequestMethod.ALL });
         consumer.apply(PeopleAccessLimitMiddleware).forRoutes({ path: 'team-setup/accesslimit', method: RequestMethod.POST });
         consumer.apply(PeopleImportMiddleware).forRoutes({ path: 'team-setup/members/bulk-add', method: RequestMethod.ALL });
+        consumer.apply(PeopleFindMiddleware).forRoutes({ path: 'team-setup/members/find', method: RequestMethod.GET });
         consumer.apply(PeopleReadMiddleware).forRoutes(
             { path: 'team-setup/accesslimits', method: RequestMethod.GET },
             { path: 'team-setup/members/export', method: RequestMethod.GET },

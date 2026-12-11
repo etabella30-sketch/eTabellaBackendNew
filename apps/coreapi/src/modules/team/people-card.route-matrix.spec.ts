@@ -61,6 +61,7 @@ const ROUTES: Route[] = [
   { name: 'Export', method: 'get', path: `/team-setup/members/export?nCaseid=${CASE}`, allowed: READERS },
   { name: 'Teams (list)', method: 'get', path: `/team-data/teamlist?nCaseid=${CASE}`, allowed: READERS },
   { name: 'People list', method: 'get', path: `/team-setup/members/people?nCaseid=${CASE}`, allowed: READERS },
+  { name: 'Find by email (Add existing user)', method: 'get', path: `/team-setup/members/find?nCaseid=${CASE}&cEmail=p2%40example.test`, allowed: WRITERS },
 ];
 
 /** The access checks' own SQL. Nothing else may run for a refused caller. */

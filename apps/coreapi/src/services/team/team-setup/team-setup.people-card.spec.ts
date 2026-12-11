@@ -1,7 +1,7 @@
 import { ForbiddenException } from '@nestjs/common';
 import { TeamSetupService } from './team-setup.service';
 import { UserBuilderReq } from 'apps/coreapi/src/interfaces/team-setup.interface';
-import { ACCOUNT_LOCKED, ACCOUNT_SCOPE_SQL, CASE_PEOPLE_SQL, CHANGE_USER_ROLE, PEOPLE, accountLockOf } from '../../../modules/team/people-card.middleware';
+import { ACCOUNT_LOCKED, ACCOUNT_SCOPE_SQL, CASE_FIND_SQL, CASE_PEOPLE_SQL, CHANGE_USER_ROLE, PEOPLE, accountLockOf } from '../../../modules/team/people-card.middleware';
 
 /**
  * People and teams card S3 (plan 2026-12-11, owner P2 (a)): what a case admin may do through userbuilder. Every change
@@ -209,6 +209,45 @@ describe('TeamSetupService userbuilder, case admin (People card S3)', () => {
     it('fails with a 500 and no database text when the read fails', async () => {
       rowQuery.mockResolvedValueOnce({ success: false, error: 'relation "UserMaster" is locked' });
       const err = await service.casePeople({ nCaseid: CASE, nMasterid: CALLER }).then(() => null, (e) => e);
+      expect(err?.getStatus?.()).toBe(500);
+      expect(JSON.stringify(err.getResponse())).not.toContain('UserMaster');
+    });
+  });
+
+  describe('findCaseCandidate (GET members/find): Add existing user by the exact email, what Import already tells', () => {
+    const found = (more: object = {}) => ({ nUserid: OUTSIDER, cFname: 'Olga', cLname: 'Out', cEmail: 'Olga.Out@Example.test', cStatus: 'A', bMember: false, ...more });
+
+    it('answers an active person who is not in the case with their id, name and email only', async () => {
+      rowQuery.mockImplementationOnce(async (sql: string, params: any[]) => {
+        expect(sql).toBe(CASE_FIND_SQL);
+        expect(params).toEqual(['olga.out@example.test', CASE]);
+        return { success: true, data: [found()] };
+      });
+      const out = await service.findCaseCandidate({ nCaseid: CASE, cEmail: '  Olga.Out@Example.TEST ', nMasterid: CALLER });
+      expect(out).toEqual({ msg: 1, cResult: 'found', row: { nUserid: OUTSIDER, cFname: 'Olga', cLname: 'Out', cEmail: 'Olga.Out@Example.test' } });
+    });
+
+    it.each([
+      ['not_found', []],
+      ['ambiguous', [found(), found({ nUserid: SHARED })]],
+      ['inactive', [found({ cStatus: 'D' })]],
+      ['member', [found({ bMember: true })]],
+    ])('answers %s with no person', async (cResult, data) => {
+      rowQuery.mockResolvedValueOnce({ success: true, data });
+      const out = await service.findCaseCandidate({ nCaseid: CASE, cEmail: 'olga.out@example.test', nMasterid: CALLER });
+      expect(out).toEqual({ msg: 1, cResult });
+    });
+
+    it.each(['', 'olga', 'olga@', '@example.test', 'two words@example.test', `${'a'.repeat(250)}@example.test`])(
+      'refuses %j with a 400 before any read', async (cEmail) => {
+        const err = await service.findCaseCandidate({ nCaseid: CASE, cEmail, nMasterid: CALLER }).then(() => null, (e) => e);
+        expect(err?.getStatus?.()).toBe(400);
+        expect(rowQuery).not.toHaveBeenCalled();
+      });
+
+    it('fails with a 500 and no database text when the read fails', async () => {
+      rowQuery.mockResolvedValueOnce({ success: false, error: 'relation "UserMaster" is locked' });
+      const err = await service.findCaseCandidate({ nCaseid: CASE, cEmail: 'olga.out@example.test', nMasterid: CALLER }).then(() => null, (e) => e);
       expect(err?.getStatus?.()).toBe(500);
       expect(JSON.stringify(err.getResponse())).not.toContain('UserMaster');
     });

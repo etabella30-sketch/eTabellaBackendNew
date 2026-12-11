@@ -113,6 +113,21 @@ export class PeopleReadMiddleware implements NestMiddleware {
   }
 }
 
+/**
+ * `GET team-setup/members/find` (Add existing user by the exact email, 2026-12-11): View case and Add existing user to
+ * case. The lookup answers what Import already tells a case admin who holds the same key, nothing more.
+ */
+@Injectable()
+export class PeopleFindMiddleware implements NestMiddleware {
+  constructor(private readonly db: DbService) {}
+
+  async use(req: Request, res: Response, next: NextFunction) {
+    if (req['isAdmin'] === true) return next();
+    const query = queryOf(req);
+    return checkKeys(this.db, query['nCaseid'], query['nMasterid'], [PEOPLE.ADD_EXISTING], res, next);
+  }
+}
+
 /** `POST team-setup/accesslimit`: Set access end date. */
 @Injectable()
 export class PeopleAccessLimitMiddleware implements NestMiddleware {
@@ -249,6 +264,16 @@ export async function readAccountScope(db: DbService, nUserid: unknown, nCaseid:
  * person is in (Export already gives a case admin the members' names and emails).
  */
 export const CASE_PEOPLE_SQL = `SELECT tr."nUserid", u."cFname", u."cLname", u."cEmail", tr."nTeamid", tr."nRoleid", r."cRole", coalesce(u."isAdmin", false) AS "isAdmin", (SELECT count(*) FROM "TeamRelation" o WHERE o."nUserid" = tr."nUserid" AND o."nCaseid" <> $1)::int AS "nOther", (tr."nRoleid" = $2) AS "bCaseAdmin" FROM "TeamRelation" tr JOIN "UserMaster" u ON u."nUserid" = tr."nUserid" LEFT JOIN "RoleMaster" r ON r."nRoleid" = tr."nRoleid" WHERE tr."nCaseid" = $1 ORDER BY lower(u."cFname"), lower(u."cLname")`;
+
+/**
+ * Add existing user (2026-12-11): the accounts with the exact email $1 (already trimmed and lower case), at most two
+ * (two = ambiguous, as Import says), each with its status and whether it is in case $2. The user search
+ * (team-data/userlist) gives a case admin only the case's own members, so a case admin finds a person by email only.
+ */
+export const CASE_FIND_SQL = `SELECT u."nUserid", u."cFname", u."cLname", u."cEmail", u."cStatus", EXISTS (SELECT 1 FROM "TeamRelation" tr WHERE tr."nCaseid" = $2 AND tr."nUserid" = u."nUserid") AS "bMember" FROM "UserMaster" u WHERE lower(btrim(u."cEmail")) = $1 LIMIT 2`;
+
+/** What the email lookup found: only 'found' carries the person (id, name, email). */
+export type CaseFindResult = 'found' | 'not_found' | 'ambiguous' | 'inactive' | 'member';
 
 /** One person of the People page list. */
 export interface CasePerson {

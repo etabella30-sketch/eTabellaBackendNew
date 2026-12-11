@@ -511,6 +511,22 @@ export class CaseMembersExportReq {
   nMasterid?: string;
 }
 
+/** GET team-setup/members/find (Add existing user by the exact email, 2026-12-11). */
+export class CaseMemberFindReq {
+  @ApiProperty({ description: 'Case id', required: true })
+  @IsUUID()
+  nCaseid: string;
+
+  @ApiProperty({ example: 'person@example.com', description: 'The exact email address of the person', required: true })
+  @IsString()
+  @MaxLength(320)
+  cEmail: string;
+
+  /** Injected from the JWT by the middleware. */
+  @IsItUUID()
+  nMasterid?: string;
+}
+
 export interface CaseMemberExportRow {
   cFname: string | null;
   cLname: string | null;
