@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, HttpException, Param, Post, Put, Query, Req, UsePipes, ValidationPipe } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpException, HttpStatus, Param, Post, Put, Query, Req, UsePipes, ValidationPipe } from '@nestjs/common';
 import { CheckNavigatedata, DeleteIssueCategoryParam, DeleteIssueDetailParam, GetAllFactList, GetIssueDetailsGroupedParam, GetIssueDetailsParam, GetQfactList, GetQmarkList, HighlightListParam, InsertHighlightsRequestBody, InsertIssueDetailRequestBody, IssueCategoryRequestBody, IssueListParam, IssueRequestBody, UpdateIssueDetailRequestBody, annotationsReq, catListParam, defaultSetupReq, deleteHighlightsParam, deleteHighlightsRequestBody, deleteIssueRequestBody, getAnnotHighlightEEP, getIssueAnnotationListBody, getLastIssueMDL, isseDetailByIdBody, issuedetaillist_by_issueidBody, removeMultipleHighlightsReq, updateDetailIssueNote, updateHighlightIssueIdsReq, issueSequenceParam, IssueByidParam, claimSequenceParam, qfactSequenceParam, qfactClaimSequenceParam, UpdateClaimRequestBody, deleteClaimRequestBody } from '../../interfaces/issue.interface';
 import { IssueService } from '../../services/issue/issue.service';
 import { ApiTags } from '@nestjs/swagger';
@@ -12,6 +12,8 @@ import { CaseAccessAssignmentRoute, CaseAccessSessionRoute } from '@app/permissi
 function callerOf(req: RealtimeRequest): string | undefined {
   return req?.user?.userId || undefined;
 }
+/** Finding S2 (owner 2026-12-11): issue/setdefault is retired; it answers 410 with this sentence. */
+export const SETDEFAULT_RETIRED = 'This call is no longer used.';
 
 @ApiTags('Issue')
 @Controller('issue')
@@ -162,13 +164,11 @@ export class IssueController {
 
   @Post('setdefault')
   @CaseAccessSessionRoute('session', 'live session: a person with no active team row is served only on a session they are assigned to (Task 31, B1 + SESSION_ACCESS_SQL)')
-  async serverBuilder(@Body() body: defaultSetupReq): Promise<any> {
-    try {
-      return await this.issu.updateIssueDetail(body);;
-    } catch (error) {
-      return { msg: -1, error: error.message };
-    }
-
+  async serverBuilder(@Body() _body: defaultSetupReq): Promise<never> {
+    // Finding S2 (owner 2026-12-11: retire it): this ran et_realtime_handle_issue_detail 'U' (the Mark update) with a
+    // body that can never name a Mark, so it saved nothing, answered "Updated" and read the colour of any issue by
+    // nLID. No client calls it. The DTO stays so a body naming a Mark is still a 400; nothing reaches the database.
+    throw new HttpException({ msg: -1, value: SETDEFAULT_RETIRED, message: SETDEFAULT_RETIRED }, HttpStatus.GONE);
   }
 
   @Post('update/issuedetail/note')

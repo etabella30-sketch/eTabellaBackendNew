@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Param, Post, Put, Query, Req, UsePipes, ValidationPipe } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpException, HttpStatus, Param, Post, Put, Query, Req, UsePipes, ValidationPipe } from '@nestjs/common';
 import {
   DeleteIssueCategoryParam, DeleteIssueDetailParam, HighlightListParam, InsertHighlightsRequestBody,
   InsertIssueDetailRequestBody, IssueCategoryRequestBody, IssueListParam, IssueRequestBody, UpdateIssueDetailRequestBody, annotationsReq, catListParam, defaultSetupReq, deleteHighlightsParam,
@@ -11,6 +11,8 @@ import { ExportService } from '../../services/export/export.service';
 import { TranscriptpublishService } from '../../services/transcript/transcript_publish.service';
 import { Request } from 'express';
 
+/** Finding S2 (owner 2026-12-11): issue/setdefault is retired; it answers 410 with this sentence. */
+export const SETDEFAULT_RETIRED = 'This call is no longer used.';
 
 @ApiTags('Issue')
 @Controller('issue')
@@ -204,16 +206,10 @@ export class IssueController {
 
 
   @Post('setdefault')
-  async serverBuilder(@Body() body: defaultSetupReq): Promise<any> {
-    try {
-
-      return await this.issu.updateIssueDetail(body);;
-      // const res = await this.issu.updateSessionDetail(body.nSesid, body.nUserid, body.cFlag, JSON.parse(body.jDefault), body.nLID);
-      // return res;
-    } catch (error) {
-      return { msg: -1, error: error.message };
-    }
-
+  async serverBuilder(@Body() _body: defaultSetupReq): Promise<never> {
+    // Finding S2 (owner 2026-12-11: retire it): this ran et_realtime_handle_issue_detail 'U' (the Mark update) with a
+    // body that names no Mark; it saved nothing and answered "Updated". No client calls it.
+    throw new HttpException({ msg: -1, value: SETDEFAULT_RETIRED, message: SETDEFAULT_RETIRED }, HttpStatus.GONE);
   }
 
 
