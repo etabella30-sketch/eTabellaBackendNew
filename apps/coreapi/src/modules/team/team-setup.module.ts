@@ -6,10 +6,12 @@ import { JwtMiddleware } from '@app/global/middleware/jwt.middleware';
 import { TeamDataController } from '../../controllers/team/team-data.controller';
 import { TeamDataService } from '../../services/team/team-data/team-data.service';
 import { PasswordHashService } from '@app/global/utility/cryptography/password-hash.service';
+import { CaseAccessModule } from '@app/global/case-access';
 import { CaseAdminMiddleware } from '@app/global/middleware/case.admin.middleware';
+import { AccessLimitAuditMiddleware } from '../../services/team/team-setup/access-limit-audit';
 
 @Module({
-    imports: [SharedModule],
+    imports: [SharedModule, CaseAccessModule],
     controllers: [TeamDataController, TeamSetupController],
     providers: [TeamSetupService, TeamDataService, PasswordHashService],
 })
@@ -18,6 +20,11 @@ export class TeamSetupModule implements NestModule {
         consumer
             .apply(JwtMiddleware)
             .forRoutes(TeamSetupController, TeamDataController),
+            // Task 27 R3: audits a refusal that ends the request before the service runs (CaseAdminMiddleware, the
+            // validation pipe, the case access interceptor). Registered after JwtMiddleware, which stamps the actor.
+            consumer
+                .apply(AccessLimitAuditMiddleware)
+                .forRoutes({ path: 'team-setup/accesslimit', method: RequestMethod.POST }),
             consumer
                 .apply(CaseAdminMiddleware)
                 .forRoutes(
@@ -26,6 +33,11 @@ export class TeamSetupModule implements NestModule {
                     // userbuilder / userdelete authorise in TeamSetupService: a user's own
                     // profile save carries no nCaseid, so a route-level case gate would block it.
                     { path: 'team-setup/assignteam', method: RequestMethod.ALL },
+                    { path: 'team-setup/accesslimits', method: RequestMethod.ALL },
+                    { path: 'team-setup/accesslimit', method: RequestMethod.ALL },
+                    // Case Users Import / Export (owner 2026-12-10): super admin or Case Admin of nCaseid only.
+                    { path: 'team-setup/members/bulk-add', method: RequestMethod.ALL },
+                    { path: 'team-setup/members/export', method: RequestMethod.ALL },
                     { path: 'team-data/teamlist', method: RequestMethod.ALL },
                 );
     }

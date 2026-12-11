@@ -3,8 +3,10 @@ import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { ExportFileService } from '../../services/export-file/export-file.service';
 import { DownloadpathReq, ExportDataReq, ExportFilewithAnnot, ExportProcess, ExportResponse, FileDataReq, FileListResponce, RetryExport } from '../../inerfaces/export.interface';
 import { DbService } from '@app/global/db/pg/db.service';
-import { assertCaseAccess } from 'apps/download/src/auth/download-access';
-import { assertCanRerunExport, assertExportFilesInCase } from '../../auth/export-access';
+import { assertCaseAccess, assertCaseWithinLimit } from 'apps/download/src/auth/download-access';
+import { CallerIsAdmin, CaseAccessGateService } from '@app/global/case-access';
+import { assertExportAllowed } from '@app/global/utility/module-permission/module-permission';
+import { assertCanRerunExport, assertExportFilesInCase, assertExportRerunWithinLimit } from '../../auth/export-access';
 
 // Every route here runs behind JwtMiddleware (export.module.ts), which puts the caller's id in
 // nMasterid. The export's case (ExportMaster.nCaseid) is what GET /download checks later, so an
@@ -15,13 +17,17 @@ import { assertCanRerunExport, assertExportFilesInCase } from '../../auth/export
 @Controller('export-file')
 export class ExportFileController {
 
-    constructor(private readonly exportFileService: ExportFileService, private readonly db: DbService) { }
+    constructor(private readonly exportFileService: ExportFileService, private readonly db: DbService,
+        private readonly gate: CaseAccessGateService) { }
 
 
     @Get('startexportfile')
     @UsePipes(new ValidationPipe({ transform: true }))
-    async startExportfile(@Query() query: ExportProcess): Promise<any> {
-        await assertCanRerunExport(this.db, query.nMasterid, query.nExportid);
+    async startExportfile(@Query() query: ExportProcess, @CallerIsAdmin() isAdmin?: boolean): Promise<any> {
+        const edScope = await assertCanRerunExport(this.db, query.nMasterid, query.nExportid);
+        await assertExportRerunWithinLimit(this.gate, this.db, query.nMasterid, query.nExportid, isAdmin);
+        // Export / Download (ED) last: after membership and the access limit.
+        await assertExportAllowed(this.db, query.nMasterid, edScope);
         return await this.exportFileService.startExportProcess(query);
     }
 
@@ -31,11 +37,14 @@ export class ExportFileController {
 
     @Post('exportwithannot')
     @UsePipes(new ValidationPipe({ transform: true }))
-    async exportWithannot(@Body() body: ExportFilewithAnnot): Promise<ExportResponse> {
+    async exportWithannot(@Body() body: ExportFilewithAnnot, @CallerIsAdmin() isAdmin?: boolean): Promise<ExportResponse> {
         // et_export_insert_data_1 stores the client's nCaseid as the export's case and takes jFiles by
         // id from any case: without these a member of one case could export (then download) another's.
-        await assertCaseAccess(this.db, body.nMasterid, body.nCaseid);
+        const edScope = await assertCaseAccess(this.db, body.nMasterid, body.nCaseid);
         await assertExportFilesInCase(this.db, body.nCaseid, body.jFiles);
+        await assertCaseWithinLimit(this.gate, this.db, body.nMasterid, body.nCaseid, isAdmin);
+        // Export / Download (ED) last: after membership and the access limit.
+        await assertExportAllowed(this.db, body.nMasterid, edScope);
         let res: ExportResponse = await this.exportFileService.exportWithannot(body);
         try {
             this.exportFileService.startExportProcess({ nExportid: res.nExportid, nMasterid: body.nMasterid });
@@ -48,8 +57,11 @@ export class ExportFileController {
 
     @Post('retryexport')
     @UsePipes(new ValidationPipe({ transform: true }))
-    async retryExport(@Body() body: RetryExport): Promise<ExportResponse> {
-        await assertCanRerunExport(this.db, body.nMasterid, body.nExportid);
+    async retryExport(@Body() body: RetryExport, @CallerIsAdmin() isAdmin?: boolean): Promise<ExportResponse> {
+        const edScope = await assertCanRerunExport(this.db, body.nMasterid, body.nExportid);
+        await assertExportRerunWithinLimit(this.gate, this.db, body.nMasterid, body.nExportid, isAdmin);
+        // Export / Download (ED) last: after membership and the access limit.
+        await assertExportAllowed(this.db, body.nMasterid, edScope);
         try {
             this.exportFileService.startExportProcess({ bIsRetry: true, nExportid: body.nExportid, nMasterid: body.nMasterid });
         } catch (e) {

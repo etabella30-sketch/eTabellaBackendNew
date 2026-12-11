@@ -1,19 +1,35 @@
-import { Body, Controller, Get, Post, Query, UsePipes, ValidationPipe } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, Post, Query, UsePipes, ValidationPipe } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { IndividualService } from '../../services/individual/individual.service';
 import { DocinfoReq, DocinfoRes, fetchTabDataReq, getTabReq, hyperlinkFileReq, linkexplorerReq, locationShareToUsers, toolbarDataReq, updateBundleDetailRotation, updateShareLink } from '../../interfaces/individual.interface';
+import { DbService } from '@app/global/db/pg/db.service';
+import { assertCanReadCaseObjects, CaseAccessGateService } from '@app/global/case-access';
+import { jsonIdList } from '@app/permissions';
 
 @ApiBearerAuth('JWT')
 @ApiTags('individual')
 @Controller('individual')
 export class IndividualController {
-    constructor(private readonly individualService: IndividualService) {
+    // db / gate: Nest injects both (DbService from SharedModule, CaseAccessGateService from CaseAccessModule); the `?`
+    // only lets the specs that build the controller by hand leave them out. Without them the tabinfo gate fails closed.
+    constructor(private readonly individualService: IndividualService,
+        private readonly db?: DbService,
+        private readonly gate?: CaseAccessGateService) {
     }
 
 
     @Get('tabinfo')
     @UsePipes(new ValidationPipe({ transform: true }))
     async getCaseDetail(@Query() query: fetchTabDataReq): Promise<any> {
+        // Task 20: public.et_individual_tabs answers each document's name and storage path by id alone, in any case. jFiles
+        // (a JSON array of document ids, or one JSON string, as the SP's jsonb `@>` reads it) may name only documents of
+        // cases the token user (nMasterid, stamped by JwtMiddleware) may read: a platform admin, or an active member whose
+        // access has not ended. An empty list names nothing and is answered by the SP as before.
+        const ids = jsonIdList(query?.jFiles, true);
+        if (!ids) throw new BadRequestException({ msg: -1, value: 'Document ids are required' });
+        if (ids.length) {
+            await assertCanReadCaseObjects(this.gate, this.db, query?.nMasterid, [{ kind: 'document', ids }], 'You are not permitted to read these documents');
+        }
         return await this.individualService.getTabData(query);
     }
 

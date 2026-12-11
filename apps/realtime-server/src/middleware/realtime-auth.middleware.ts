@@ -141,7 +141,7 @@ export abstract class RealtimeAuthBase implements NestMiddleware {
     const remark = err?.name === 'TokenExpiredError' ? `${err?.message} at ${err?.expiredAt}` : (err?.message || 'Invalid token');
     await this.insertLog(signed.userId, 4, remark);
     try {
-      await this.endBoundSession(signed);
+      await this.endBoundSession(signed, token);
     } catch (error) {
       this.logger.warn(`session cleanup failed: ${error?.message ?? error}`);
     }
@@ -153,18 +153,10 @@ export abstract class RealtimeAuthBase implements NestMiddleware {
    * replaced (signed in elsewhere) must not log out the live session. Same rule as libs/global
    * JwtMiddleware.endBoundSession and the browser-id check in authenticate().
    */
-  private async endBoundSession(signed: any): Promise<void> {
+  private async endBoundSession(signed: any, token: string): Promise<void> {
     if (!signed?.userId || signed.broweserId == null) return;
-    const key = `user/${signed.userId}`;
-    let bound = false;
-    try {
-      const session = JSON.parse(await this.rds.getValue(key));
-      bound = !!session && session.id != null && session.id == signed.broweserId;
-    } catch {
-      bound = false;
-    }
-    // Awaited so a Redis failure lands in the caller's catch, not as an unhandled rejection.
-    if (bound) await this.rds.deleteValue(key);
+    const hash = createHash('sha256').update(token).digest('hex');
+    await this.rds.deleteExpiredBoundSession(signed.userId, String(signed.broweserId), hash);
   }
 
   private async insertLog(nMasterid: string, nLCatid: number, cRemark: string): Promise<void> {
@@ -358,7 +350,8 @@ export class RealtimeTargetUserMiddleware extends RealtimeAuthBase {
 
   private async isCaseAdmin(nCaseid: string, nUserid: string): Promise<boolean> {
     const res: any = await this.db.rowQuery(
-      `SELECT 1 FROM "TeamRelation" WHERE "nCaseid" = $1 AND "nUserid" = $2 AND "nRoleid" = $3`,
+      // Task 30 R1: an inactive row grants nothing, the Case Admin role included (CASE_ADMIN_SQL's text).
+      `SELECT 1 FROM "TeamRelation" WHERE "nCaseid" = $1 AND "nUserid" = $2 AND "nRoleid" = $3 AND "cStatus" = 'A'`,
       [nCaseid, nUserid, CASE_ADMIN_ROLE_ID],
     );
     return !!(res?.success && res.data?.length);

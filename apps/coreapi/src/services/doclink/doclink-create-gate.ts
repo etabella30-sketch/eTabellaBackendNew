@@ -27,9 +27,10 @@ export { DOCLINK_TARGETS_IN_CASE_SQL, docLinkTargetIds }; // one copy, @app/perm
  * bSessionInCase test of realtime-server's FACT_CREATE_TARGET_SQL), required of global admins too.
  * bSessionVisible: $3 the caller is a global admin (UserMaster.isAdmin, the bypass FACT_CREATE_ACCESS_SQL
  * uses; realtime-server reads it from the token session instead), or may see the session under
- * realtime-server's session rule: assigned to it (RSessionDetail) or on its case's team (TeamRelation,
- * any status). The membership clause is SESSION_ACCESS_SQL's, word for word, with the caller as $3
- * (a spec compares them).
+ * realtime-server's session rule: assigned to it (RSessionDetail) or an ACTIVE member of its case's team
+ * (TeamRelation cStatus 'A'; any status until Task 20 fix round 2, F1). The membership clause is
+ * SESSION_ACCESS_SQL's, word for word, with the caller as $3 (a spec compares them). No behaviour change here from
+ * F1: this look-up runs only after the active-member create rule, and InsertDoc has no nSesid today (below).
  */
 export const DOCLINK_SESSION_ACCESS_SQL = `SELECT
   EXISTS (SELECT 1 FROM "RSessionMaster" r
@@ -37,8 +38,10 @@ export const DOCLINK_SESSION_ACCESS_SQL = `SELECT
   (EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $3::uuid AND u."isAdmin" = true)
     OR EXISTS (SELECT 1 FROM "RSessionMaster" r
      WHERE r."nSesid" = $1::uuid AND r."dDelDt" IS NULL
-   AND (EXISTS (SELECT 1 FROM "RSessionDetail" d WHERE d."nSesid" = r."nSesid" AND d."nUserid" = $3)
-     OR EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = r."nCaseid" AND t."nUserid" = $3)))) AS "bSessionVisible"`;
+   AND (EXISTS (SELECT 1 FROM "RSessionDetail" d WHERE d."nSesid" = r."nSesid" AND d."nUserid" = $3 AND d."dDelDt" IS NULL AND d."bAssigned" IS TRUE
+                  AND NOT public.et_case_access_ended($3, r."nCaseid"))
+     OR EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = r."nCaseid" AND t."nUserid" = $3 AND t."cStatus" = 'A'
+                  AND NOT public.et_case_access_ended($3, r."nCaseid"))))) AS "bSessionVisible"`;
 
 /** The fields of an InsertDoc body the gate reads (nMasterid is the token user: JwtMiddleware writes it). */
 export interface DocLinkCreateTarget {

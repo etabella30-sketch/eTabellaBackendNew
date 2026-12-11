@@ -12,6 +12,8 @@ import { KafkaModule } from '@app/global/modules/kafka.module';
 import { SharedModule } from '../shared/shared.module';
 import { CaseAdminMiddleware } from '@app/global/middleware/case.admin.middleware';
 import { DeleteProcessor } from '../../processor/filedelete.process';
+import { EventLogService } from '@app/global/utility/event-log/event-log.service';
+import { PaginationCaseAdminMiddleware } from '../../auth/pagination-access';
 
 @Module({
     imports: [SharedModule, KafkaModule.register('etabella-pagination', 'pagination-group'),
@@ -41,7 +43,8 @@ import { DeleteProcessor } from '../../processor/filedelete.process';
 
     ],
     controllers: [PaginationdataController],
-    providers: [PaginationdataService, UtilityService, LogService, paginationProcessor, PaginateService, DeleteProcessor]
+    // EventLogService: the shared log_insert helper; the stop route records who stopped which job (Task 21).
+    providers: [PaginationdataService, UtilityService, LogService, paginationProcessor, PaginateService, DeleteProcessor, EventLogService]
 })
 export class PaginationdataModule implements NestModule {
     configure(consumer: MiddlewareConsumer) {
@@ -52,7 +55,18 @@ export class PaginationdataModule implements NestModule {
                 .apply(CaseAdminMiddleware)
                 .forRoutes(
                     { path: 'paginationdata/getpagination', method: RequestMethod.ALL },
-                );;
+                );
+        // P-2: the write routes stamp PDFs; Case Admin (or global admin) of the one case every id is in.
+        // stoppagination is not listed: the route itself runs the Task 21 rule (Case Admin of the job's case or a
+        // platform admin, the access limit, the audit entry), pinned by paginationdata.stop.access.spec.ts.
+        // Registered after JwtMiddleware, which sets body.nMasterid from the token.
+        consumer
+            .apply(PaginationCaseAdminMiddleware)
+            .forRoutes(
+                { path: 'paginationdata/pagination', method: RequestMethod.POST },
+                { path: 'paginationdata/paginationNonPaginated', method: RequestMethod.POST },
+                { path: 'paginationdata/paginationSection', method: RequestMethod.POST },
+            );
     }
 
 }

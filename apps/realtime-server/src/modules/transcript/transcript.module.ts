@@ -29,9 +29,11 @@ import { AnnotTransferService } from '../../services/annot-transfer/annot-transf
 import { FactController } from '../../controllers/fact/fact.controller';
 import { FactService } from '../../services/fact/fact.service';
 import { DoclinkService } from '../../services/doclink/doclink.service';
-import { DocLinkController, DocLinkHttpModule, DocLinkLiveController, DocLinkService } from '@app/rt-features/doclink';
+import { DocLinkController, DocLinkHttpModule, DocLinkLiveController } from '@app/rt-features/doclink';
+import { CaseTeamDocLinkService } from '../../services/doclink/case-team-doclink.service';
 import { RealtimeTeamUsersController, TeamUsersRealtimeHttpModule, TeamUsersService } from '@app/rt-features/team-users';
-import { FactsheetController, FactsheetLiveController, FactsheetRealtimeHttpModule, FactsheetService } from '@app/rt-features/factsheet';
+import { FactsheetController, FactsheetLiveController, FactsheetRealtimeHttpModule } from '@app/rt-features/factsheet';
+import { CaseTeamFactsheetService } from '../../services/factsheet/case-team-factsheet.service';
 import { OpenFgaService } from '../../services/open-fga/open-fga.service';
 // import { FactFgaService } from '../../services/fact-fga/fact-fga.service';
 // import { DocFgaService } from '../../services/doc-fga/doc-fga.service';
@@ -46,11 +48,17 @@ import { OpenFgaService } from '../../services/open-fga/open-fga.service';
     // The Full Fact editor, factsheet/* (shared-libraries plan Phase 7a): the shared FactsheetController (the eight
     // routes the venue box relays too) and FactsheetLiveController (permissions, unshare, factannotation: cloud only)
     // over FactsheetService; its @MarkWrite handlers run through MarkEventsModule's MARK_WRITE_HOOK.
-    FactsheetRealtimeHttpModule.register({ operations: FactsheetService, mount: 'live' }),
+    // Task 26 (C1 reads): the reads go through CaseTeamFactsheetService, the shared FactsheetService with the case team
+    // in front (platform admin, active member, or the session-assigned owner; the box's edge-token relays included).
+    // rt-edge binds its own relay, never this class.
+    FactsheetRealtimeHttpModule.register({ operations: CaseTeamFactsheetService, mount: 'live' }),
     // DocLinks, doclink/* (shared-libraries plan Phase 8): the shared DocLinkController (the three routes the venue box
     // relays too) and DocLinkLiveController (docshared: cloud only) over DocLinkService for the reads and this app's
     // DoclinkService for the two writes (its create gate and et_doc_delete variant); @MarkWrite through MarkEventsModule.
-    DocLinkHttpModule.register({ operations: DocLinkService, writes: DoclinkService, mount: 'live' }),
+    // Task 20 fix round 3 (B2): the reads go through CaseTeamDocLinkService, the shared DocLinkService with the case team
+    // in front of docdetail and docshared (platform admin, active member, or the session-assigned owner; the box's
+    // edge-token docdetail keeps the shared rule). rt-edge binds its own relay, never this class.
+    DocLinkHttpModule.register({ operations: CaseTeamDocLinkService, writes: DoclinkService, mount: 'live' }),
     KafkaSharedModule, WebSocketModule,
     RedisModule.forRootAsync({
       inject: [ConfigService],

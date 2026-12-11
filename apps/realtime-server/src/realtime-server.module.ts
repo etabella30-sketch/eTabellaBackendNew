@@ -1,6 +1,7 @@
 import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
 import { APP_INTERCEPTOR } from '@nestjs/core';
 import { CaseSaveTransactionInterceptor } from '@app/global/interceptor/case-save-transaction.interceptor';
+import { CaseAccessInterceptor, CaseAccessModule } from '@app/global/case-access';
 
 import { RealtimeServerController } from './realtime-server.controller';
 import { CaseModeController } from './controllers/case-mode/case-mode.controller';
@@ -10,6 +11,7 @@ import { ConfigService } from '@nestjs/config';
 import { QueryBuilderService } from '@app/global/db/pg/query-builder.service';
 import { DbService } from '@app/global/db/pg/db.service';
 import { SessionController } from './controllers/session/session.controller';
+import { AuthEventsController } from './controllers/auth-events/auth-events.controller';
 import { RealtimeEntryController } from './controllers/session/realtime-entry.controller';
 import { RealtimeEntryService } from './services/session/realtime-entry.service';
 import { SessionService } from './services/session/session.service';
@@ -36,8 +38,6 @@ import { SyncService } from './services/sync/sync.service';
 import { KafkaModule } from '@app/global/modules/kafka.module';
 import { KafkaSharedModule } from '@app/global/modules/kafka-shared.module';
 import { UploadController } from './controllers/upload/upload.controller';
-import { ServeStaticModule } from '@nestjs/serve-static';
-import { join } from 'path';
 import { FeedDataService } from './services/feed-data/feed-data.service';
 import { RedisModule } from '@nestjs-modules/ioredis';
 import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
@@ -54,9 +54,11 @@ import { DOCLINK_LEGACY_SHAPES } from '@app/rt-features/doclink';
 import { LogService } from '@app/global/utility/log/log.service';
 import { WinstonConfigModule } from '@app/global/modules/winston.module';
 import { TranscriptModule } from './modules/transcript/transcript.module';
+import { TranscriptExportFileController } from './controllers/transcript/transcript-exportfile.controller';
 import { FeedController } from './controllers/feed/feed.controller';
 import { FeedService } from './feed/feed.service';
 import { MarknavController } from './controllers/marknav/marknav.controller';
+import { MarkNavNeedsReviewController } from './controllers/marknav/needs-review.controller';
 import { MarknavService } from './services/marknav/marknav.service';
 import { MarksService } from './services/marks/marks.service';
 // The Full Fact editor (factsheet/*) is the shared @app/rt-features/factsheet feature, mounted by TranscriptModule
@@ -66,6 +68,7 @@ import { MarksService } from './services/marks/marks.service';
 import { OpenFgaService } from './services/open-fga/open-fga.service';
 import { FactController } from './controllers/fact/fact.controller';
 import { FactService } from './services/fact/fact.service';
+import { LiveQfactCompletionService } from './services/fact/live-qfact-completion';
 import { CaseTupleController } from './controllers/case-tuple/case-tuple.controller';
 import { CaseTupleService } from './services/case-tuple/case-tuple.service';
 // import { DocFgaService } from './services/doc-fga/doc-fga.service';
@@ -92,6 +95,8 @@ import {
 @Module({
   imports: [
     GlobalModule,
+    // Per-case access limit: the cached gate CaseAccessInterceptor asks (inert unless CASE_ACCESS_ENFORCE is 'true').
+    CaseAccessModule,
     // The kernel ports of the shared features (@app/rt-features) over this app's DbService; failures of a moved
     // route keep its old body through the legacy shapes (shared-libraries plan Phase 5, D7).
     CloudPlatformModule.forRoot({ envelope: new LegacyEnvelope({ legacyShape: { ...TEAM_USERS_LEGACY_SHAPES, ...FACTSHEET_LEGACY_SHAPES, ...DOCLINK_LEGACY_SHAPES, ...CODE_TABLE_LEGACY_SHAPES, ...COMMENTS_LEGACY_SHAPES, ...DOCUMENTS_LEGACY_SHAPES } }) }),
@@ -116,10 +121,10 @@ import {
     KafkaSharedModule,
     // KafkaModule.register('etabella-realtimeserver', 'realtimeserver-group'),
     WebSocketModule,
-    ServeStaticModule.forRoot({
-      rootPath: join(process.cwd(), 'assets'),
-      serveStaticOptions: { index: false },
-    }),
+    // No ServeStaticModule (R4-005, RT QA 2026-10-28): its loader registered app.get('*', sendFile(index.html))
+    // behind every route, so an unknown path under a route root (/doclink/shared) ended in ENOENT and a 500 that
+    // named the server's file system path. No static folder is public (Task 23 closed realtime-transcripts/exports):
+    // main.ts installs the guards (middleware/realtime-http-surface.ts) and every static path answers 404.
     RedisModule.forRootAsync({
       inject: [ConfigService],
       useFactory: async (config: ConfigService) => ({
@@ -136,14 +141,19 @@ import {
     // RT_MARK_EVENTS=0 turns it off.
     MarkEventsModule,
   ],
-  controllers: [RealtimeEntryController, CaseModeController, CaseParticipantsController, FeedController,RealtimeServerController, SessionController, IssueController, SyncController, UploadController, MarknavController, FactController, CaseTupleController],
-  providers: [{ provide: APP_INTERCEPTOR, useClass: CaseSaveTransactionInterceptor }, RealtimeServerService, DbService, QueryBuilderService, ConfigService, EventsGateway,
+  // TranscriptExportFileController (GET transcript/exportfile, Task 23) sits here rather than in TranscriptModule: it
+  // needs CaseAccessModule's gate, which this module imports.
+  controllers: [RealtimeEntryController, CaseModeController, CaseParticipantsController, FeedController,RealtimeServerController, SessionController, IssueController, SyncController, UploadController, MarknavController, MarkNavNeedsReviewController, FactController, CaseTupleController, AuthEventsController, TranscriptExportFileController],
+  providers: [
+    // The access check goes first: a refused request must not open a transaction or do any work.
+    { provide: APP_INTERCEPTOR, useClass: CaseAccessInterceptor },
+    { provide: APP_INTERCEPTOR, useClass: CaseSaveTransactionInterceptor }, RealtimeServerService, DbService, QueryBuilderService, ConfigService, EventsGateway,
     // Venue-box state for cloud viewers (edge-status, snapshot rev, D14 alerts); see events/edge-viewer.provider.ts.
     EDGE_VIEWER_PROVIDER,
     RealtimeEntryService, SessionService, EclipseSessionService, EclipseTcpIngestService, DateTimeService, SchedulerService, SocketService, StreamDataService, SavedataService, FirebaseService,
     IssueService, 
     // IssueFgaService, 
-    FactService, 
+    FactService, LiveQfactCompletionService, 
     // FactFgaService, 
     // OpenFgaService,
      UsersService, AnnotTransferService, ExportService, UtilityService, ConversionJsService, FileproviderService, SyncService, FeedDataService,
@@ -154,14 +164,14 @@ import {
 })
 export class RealtimeServerModule implements NestModule {
   // Transcript/Fact/Doclink/Factsheet are wired in TranscriptModule. forRoutes() names controllers
-  // and explicit routes only, so it never touches ServeStatic; main.ts installs the pre-routing
-  // guards that cover the static files (HEAD refused; only the static allowlist in
-  // middleware/realtime-http-surface.ts is served, every other static path answers 404).
+  // and explicit routes only; main.ts installs the pre-routing guards that cover the static paths (HEAD
+  // refused; the static allowlist in middleware/realtime-http-surface.ts is empty since Task 23, so every
+  // static path answers 404).
   configure(consumer: MiddlewareConsumer) {
     consumer
       .apply(RealtimeAuthMiddleware)
       .exclude(...VENUE_SESSION_ROUTES, ...SERVICE_OR_ADMIN_ROUTES, ...TARGET_USER_ROUTES)
-      .forRoutes(RealtimeEntryController, CaseModeController, CaseParticipantsController, IssueController, IssuesController, RealtimeCodeTableController, CommentsController, DocumentsController, MarknavController, MarkNavigatorController, FeedController, UploadController, CaseTupleController, SessionController);
+      .forRoutes(RealtimeEntryController, CaseModeController, CaseParticipantsController, IssueController, IssuesController, RealtimeCodeTableController, CommentsController, DocumentsController, MarknavController, MarkNavNeedsReviewController, MarkNavigatorController, FeedController, UploadController, CaseTupleController, SessionController, TranscriptExportFileController);
     // Registered after the auth middleware above, which sets req.user for these routes.
     consumer.apply(RealtimeAdminMiddleware).forRoutes(...SESSION_ADMIN_ROUTES, ...UPLOAD_ADMIN_ROUTES);
     consumer.apply(RealtimeVenueAuthMiddleware).forRoutes(SyncController, ...VENUE_SESSION_ROUTES);

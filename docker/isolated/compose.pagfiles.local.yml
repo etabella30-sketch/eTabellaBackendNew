@@ -1,0 +1,7 @@
+# Pagination strip lists (2026-12-07): the isolated coreapi with GET bundles-creations/paginationfiles.
+# Image = etabella-coreapi-docs-s3:20261207 with main.js from `nest build coreapi` of the working tree.
+#   docker compose --env-file compose.env.local -f docker-compose.yml -f compose.tabs.local.yml -f compose.pagfiles.local.yml up -d --no-deps coreapi
+# Back: the same without -f compose.pagfiles.local.yml.
+services:
+  coreapi:
+    image: etabella-coreapi-pagfiles:20261207

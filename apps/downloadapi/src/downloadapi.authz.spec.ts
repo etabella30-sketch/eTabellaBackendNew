@@ -5,12 +5,14 @@ import * as cookieParser from 'cookie-parser';
 import * as jwt from 'jsonwebtoken';
 import * as request from 'supertest';
 import { DbService } from '@app/global/db/pg/db.service';
+import { CaseAccessGateService } from '@app/global/case-access';
 import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
 import { CASE_ACCESS_SQL } from 'apps/download/src/auth/download-access';
-import { JOB_ACCESS_SQL } from './auth/job-access';
+import { JOB_ACCESS_SQL, JOB_CASE_SQL } from './auth/job-access';
 import { DownloadapiModule } from './downloadapi.module';
 import { DownloadapiService } from './downloadapi.service';
 import { S3FileService } from './services/s3-file.service';
+import { withActiveAccountCache } from '@app/global/middleware/account-status.testing';
 
 // A real Nest HTTP app built from DownloadapiModule's own controller list and configure() (the
 // JwtMiddleware wiring), with main.ts's global ValidationPipe. The database, Redis, config and the
@@ -35,7 +37,15 @@ const sections: Record<string, string> = { [SEC_A]: CASE_A, [SEC_B]: CASE_B };
 const jobs: Record<string, string> = { [JOB_A]: CASE_A, [JOB_B]: CASE_B };
 const isAdmin = (u: string) => u === ADMIN;
 const member = (u: string, c: string) => u === MEMBER && c === CASE_A;
-const row = (bAllowed: boolean) => ({ success: true, data: [{ bAllowed }] });
+const row = (bAllowed: boolean, extra: Record<string, unknown> = {}) => ({ success: true, data: [{ bAllowed, ...extra }] });
+
+// Export / Download (ED) per user and case, as et_pm_get_user_permission answers it (null jPermission = global admin).
+const edDenied = new Set<string>(); // `${user}|${case}`
+const edSwitch = { on: false };
+const executeRef = jest.fn(async (fn: string, p: any) => (fn === 'pm_get_user_permission'
+    ? { success: true, data: [[{ msg: 1, jPermission: isAdmin(p.nMasterid) ? null : (edDenied.has(`${p.nMasterid}|${p.nCaseid}`) ? ['ED'] : null),
+        jEnforced: edSwitch.on ? ['ED'] : [] }]] }
+    : { success: true, data: [] }));
 
 const rowQuery = jest.fn(async (sql: string, p: any[]) => {
     if (sql === CASE_ACCESS_SQL) {
@@ -44,13 +54,16 @@ const rowQuery = jest.fn(async (sql: string, p: any[]) => {
     }
     if (sql === JOB_ACCESS_SQL) {
         const [u, j] = p;
-        return row(isAdmin(u) || (j in jobs && member(u, jobs[j])));
+        return row(isAdmin(u) || (j in jobs && member(u, jobs[j])), { bAdmin: isAdmin(u), nCaseid: jobs[j] ?? null });
     }
+    // the access limit's look-up of a job's case (only asked while CASE_ACCESS_ENFORCE is on)
+    if (sql === JOB_CASE_SQL) return { success: true, data: p[0] in jobs ? [{ nCaseid: jobs[p[0]] }] : [] };
     return { success: false, error: 'unexpected SQL' };
 });
-const db = { rowQuery, executeRef: jest.fn(async () => ({ success: true, data: [] })) };
+const db = { rowQuery, executeRef };
+const gate = { check: jest.fn(async (..._args: unknown[]): Promise<any> => ({ kind: 'pass' })) };
 const rds = {
-    getValue: jest.fn(async (key: string) => JSON.stringify(BROWSERS[key.replace('user/', '')] ?? null)),
+    getValue: jest.fn(withActiveAccountCache(async (key: string) => JSON.stringify(BROWSERS[key.replace('user/', '')] ?? null))),
     deleteValue: jest.fn(),
 };
 const jobsService = {
@@ -80,6 +93,7 @@ const s3Files = {
         { provide: DownloadapiService, useValue: jobsService },
         { provide: S3FileService, useValue: s3Files },
         { provide: DbService, useValue: db },
+        { provide: CaseAccessGateService, useValue: gate },
         { provide: RedisDbService, useValue: rds },
         { provide: ConfigService, useValue: { get: (k: string) => (k === 'JWT_SECRET' ? SECRET : undefined) } },
     ],
@@ -190,6 +204,112 @@ describe('downloadapi: packages and their URLs need a member of the case', () =>
             expect((await http().post(route).set(bearer(MEMBER)).send({ [field]: JOB_A })).status).toBe(500);
         }
         expect(jobCalls()).toBe(0);
+    });
+
+    describe('Export / Download (ED): denied and switched on, packages and their URLs are refused', () => {
+        const ED_TEXT = 'You do not have permission to export or download from this case.';
+        /** The export routes: start a package (body case), or act on one by id (its case). */
+        const ED_CALLS: Array<[string, () => request.Test]> = [
+            ['POST /startdownload', () => http().post('/startdownload').set(bearer(MEMBER)).send(pick(CASE_A, SEC_A))],
+            ['POST /startdownloadhyperlink', () => http().post('/startdownloadhyperlink').set(bearer(MEMBER)).send(pick(CASE_A, SEC_A))],
+            ['GET /get/url', () => http().get('/get/url').query({ nDPid: JOB_A }).set(bearer(MEMBER))],
+            ['POST /startjob', () => http().post('/startjob').set(bearer(MEMBER)).send({ jobId: JOB_A })],
+            ['POST /retryjob', () => http().post('/retryjob').set(bearer(MEMBER)).send({ nDPid: JOB_A })],
+        ];
+        const work = () => started() + jobsService.getDownloadUrl.mock.calls.length
+            + jobsService.startDownloadJob.mock.calls.length + jobsService.retryFailedJob.mock.calls.length;
+
+        afterEach(() => {
+            edDenied.clear();
+            edSwitch.on = false;
+        });
+
+        it('refuses MEMBER with 403 and the owner sentence on every export route, and starts no work', async () => {
+            edDenied.add(`${MEMBER}|${CASE_A}`);
+            edSwitch.on = true;
+            for (const [name, call] of ED_CALLS) {
+                const res = await call();
+                expect({ name, status: res.status }).toEqual({ name, status: 403 });
+                expect(JSON.stringify(res.body)).toContain(ED_TEXT);
+            }
+            expect(work()).toBe(0);
+            expect(executeRef).toHaveBeenCalledWith('pm_get_user_permission', { nCaseid: CASE_A, nMasterid: MEMBER });
+        });
+
+        it('still lets MEMBER stop and delete their package (not an export)', async () => {
+            edDenied.add(`${MEMBER}|${CASE_A}`);
+            edSwitch.on = true;
+            expect((await http().post('/deletejob').set(bearer(MEMBER)).send({ nDPid: JOB_A })).status).toBe(201);
+            expect((await http().post('/delete').set(bearer(MEMBER)).send({ nDPid: JOB_A })).status).toBe(201);
+            expect(executeRef).not.toHaveBeenCalled();
+        });
+
+        it('works exactly as today with the switch off, or with ED not denied', async () => {
+            edDenied.add(`${MEMBER}|${CASE_A}`);
+            for (const [name, call] of ED_CALLS) expect({ name, ok: (await call()).status < 300 }).toEqual({ name, ok: true });
+            edDenied.clear();
+            edSwitch.on = true;
+            for (const [name, call] of ED_CALLS) expect({ name, ok: (await call()).status < 300 }).toEqual({ name, ok: true });
+            expect(work()).toBe(2 * ED_CALLS.length);
+        });
+
+        it('never refuses a global admin', async () => {
+            edSwitch.on = true;
+            expect((await http().post('/startdownload').set(bearer(ADMIN)).send(pick(CASE_B, SEC_B))).status).toBe(201);
+            expect((await http().get('/get/url').query({ nDPid: JOB_B }).set(bearer(ADMIN))).status).toBe(200);
+        });
+
+        it("gives a non-member today's answer, without reading the permission", async () => {
+            edDenied.add(`${MEMBER}|${CASE_B}`);
+            edSwitch.on = true;
+            const res = await http().get('/get/url').query({ nDPid: JOB_B }).set(bearer(MEMBER));
+            expect(res.status).toBe(403);
+            expect(JSON.stringify(res.body)).toContain('You are not permitted to download this package');
+            expect((await http().post('/startdownload').set(bearer(MEMBER)).send(pick(CASE_B, SEC_B))).status).toBe(403);
+            expect(executeRef).not.toHaveBeenCalled();
+            expect(work()).toBe(0);
+        });
+
+        it('order: an ended member who is also ED-denied gets the "access ended" answer on the job routes, not the ED 403', async () => {
+            const saved = process.env.CASE_ACCESS_ENFORCE;
+            process.env.CASE_ACCESS_ENFORCE = 'true';
+            gate.check.mockImplementation(async () => ({ kind: 'ended', nCaseid: CASE_A }));
+            edDenied.add(`${MEMBER}|${CASE_A}`);
+            edSwitch.on = true;
+            try {
+                for (const [name, call] of ED_CALLS.filter(([n]) => !n.includes('startdownload'))) {
+                    const res = await call();
+                    expect({ name, status: res.status }).toEqual({ name, status: 403 });
+                    expect({ name, body: res.body }).toMatchObject({ name, body: { cCode: 'case_access_ended', nCaseid: CASE_A } });
+                }
+                expect(executeRef).not.toHaveBeenCalled();
+                expect(work()).toBe(0);
+            } finally {
+                gate.check.mockImplementation(async () => ({ kind: 'pass' }));
+                if (saved === undefined) delete process.env.CASE_ACCESS_ENFORCE; else process.env.CASE_ACCESS_ENFORCE = saved;
+            }
+        });
+
+        it('fails closed (503) when the job gate answers a member with no case and no admin flag', async () => {
+            edSwitch.on = true;
+            rowQuery.mockResolvedValueOnce({ success: true, data: [{ bAllowed: true, bAdmin: false, nCaseid: null }] } as any);
+            expect((await http().get('/get/url').query({ nDPid: JOB_A }).set(bearer(MEMBER))).status).toBe(503);
+            expect(jobsService.getDownloadUrl).not.toHaveBeenCalled();
+        });
+
+        it('reads nothing for a global admin flagged by the job gate', async () => {
+            edSwitch.on = true;
+            expect((await http().get('/get/url').query({ nDPid: 'deadbeef-dead-4bee-8eef-deadbeefdead' }).set(bearer(ADMIN))).status).toBe(200);
+            expect(executeRef).not.toHaveBeenCalled();
+        });
+        it('refuses with 503 and starts no work when the permission read fails', async () => {
+            for (const [name, call] of ED_CALLS) {
+                executeRef.mockResolvedValueOnce({ success: false, error: 'db down' } as any);
+                const res = await call();
+                expect({ name, status: res.status }).toEqual({ name, status: 503 });
+            }
+            expect(work()).toBe(0);
+        });
     });
 });
 

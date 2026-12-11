@@ -19,7 +19,7 @@
  * Not bound on the box (no database there): the box binds a relay adapter to the same operations port.
  */
 import { Inject, Injectable, Optional } from '@nestjs/common';
-import { Caller, DomainError, SP_EXECUTOR, SpExecutor, SpOutcome } from '@app/api-kernel';
+import { Caller, DomainError, SP_EXECUTOR, SpExecutor, SpOutcome, unsafeDocumentListQuery } from '@app/api-kernel';
 
 import type { BundleDetailFields, BundleIndexFields, BundlesFields, FileDataFields, FolderSearchFields, SectionsFields } from './dto/documents.dto';
 import type { DocumentsOperations } from './documents.operations';
@@ -44,6 +44,7 @@ export const DOCUMENTS_SP = Object.freeze({
 });
 
 export const DOCUMENTS_FAILED = 'Failed to fetch';
+export const DOCUMENTS_BAD_REQUEST = 'This request is not valid.';
 export const FILE_NOT_ACCESSIBLE = 'You do not have access to this document.';
 
 /** The Evidence page's section order (BundleCreationService.SECTION_TYPE_ORDER): unknown types last. */
@@ -117,12 +118,23 @@ export class DocumentsService implements DocumentsOperations {
     return this.firstCursor(DOCUMENTS_SP.bundles, withActor(caller, body), body.jElasticBundles ? 'elastic' : undefined);
   }
 
-  bundleDetail(caller: Caller, query: BundleDetailFields): Promise<unknown> {
+  async bundleDetail(caller: Caller, query: BundleDetailFields): Promise<unknown> {
+    this.assertSafeListQuery(query);
     return this.firstCursor(DOCUMENTS_SP.bundleDetail, withActor(caller, query));
   }
 
-  bundleDetailSearch(caller: Caller, query: BundleDetailFields): Promise<unknown> {
+  async bundleDetailSearch(caller: Caller, query: BundleDetailFields): Promise<unknown> {
+    this.assertSafeListQuery(query);
     return this.firstCursor(DOCUMENTS_SP.bundleDetailSearch, withActor(caller, withSearchBundleScope(query)));
+  }
+
+  /**
+   * et_bundledetail and et_bundledetail_search glue the sort, type and filter fields into their SQL (security finding
+   * V3): a value that could leave its place is refused here, before either procedure is called, on both hosts.
+   */
+  private assertSafeListQuery(query: BundleDetailFields): void {
+    const reason = unsafeDocumentListQuery((query ?? {}) as unknown as Record<string, unknown>);
+    if (reason) throw new DomainError('invalid', DOCUMENTS_BAD_REQUEST, { reason });
   }
 
   folderSearch(caller: Caller, query: FolderSearchFields): Promise<unknown> {

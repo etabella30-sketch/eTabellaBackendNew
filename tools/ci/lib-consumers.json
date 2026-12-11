@@ -9,8 +9,10 @@
     ],
     "api-kernel": [
       "coreapi",
+      "presentation",
       "realtime-server",
-      "rt-edge"
+      "rt-edge",
+      "socket-app"
     ],
     "edge-sync": [
       "realtime-server",
@@ -46,7 +48,10 @@
     ],
     "mipl-queue": [],
     "permissions": [
+      "batchfile",
       "coreapi",
+      "export",
+      "pagination",
       "realtime-server",
       "socket-app",
       "upload"

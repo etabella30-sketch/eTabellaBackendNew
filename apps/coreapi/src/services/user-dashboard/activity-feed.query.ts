@@ -31,7 +31,7 @@ WITH RECURSIVE my_cases AS (
   SELECT DISTINCT c."nCaseid", c."cCasename"
   FROM "TeamRelation" t
   JOIN "CaseMaster" c ON c."nCaseid" = t."nCaseid"
-  WHERE t."nUserid" = $1::uuid AND t."cStatus" = 'A' AND NOT coalesce(c."isArchived", false)
+  WHERE t."nUserid" = $1::uuid AND t."cStatus" = 'A' AND NOT coalesce(c."isArchived", false) AND NOT public.et_case_access_ended(t."nUserid", t."nCaseid")
 ), since AS (
   SELECT (now() - make_interval(days => $5::int)) AT TIME ZONE current_setting('TimeZone') AS ts
 ), denied_folders AS (

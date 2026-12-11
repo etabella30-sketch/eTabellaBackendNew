@@ -2,6 +2,7 @@ import {
   ExecutionContext, ForbiddenException, InternalServerErrorException, Logger, UnauthorizedException, createParamDecorator,
 } from '@nestjs/common';
 import type { DbService } from '@app/global/db/pg/db.service';
+import { assertCaseAccessLimit, CaseAccessGateService } from '@app/global/case-access';
 
 /**
  * Case rules for the upload app. A caller may upload to, convert, OCR, export or presign inside a case
@@ -86,6 +87,24 @@ export const UPLOAD_DOCUMENT_ACCESS_SQL = `SELECT (
               WHERE bd."nBundledetailid" = $2::uuid)
 ) AS "bAllowed"`;
 
+/**
+ * set-upload-status and upload-job name upload jobs only ($1 caller, $2 the nUPid list): "bFound" every id is an
+ * UploadMaster row; "bAllowed" the caller is an active global admin, or holds an active TeamRelation row, on an
+ * active account, of the case of every one of them (the rule of KEY_CASE_ACCESS_SQL, G2); "bAdmin" the caller is an
+ * active global admin; "aCases" the cases of the jobs found.
+ */
+export const UPLOAD_JOBS_ACCESS_SQL = `SELECT
+  NOT EXISTS (SELECT 1 FROM unnest($2::uuid[]) AS m("id")
+               WHERE NOT EXISTS (SELECT 1 FROM "UploadMaster" um WHERE um."nUPid" = m."id")) AS "bFound",
+  (EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true AND u."cStatus" = 'A')
+    OR NOT EXISTS (SELECT 1 FROM unnest($2::uuid[]) AS m("id")
+                    WHERE NOT EXISTS (SELECT 1 FROM "UploadMaster" um
+                                        JOIN "TeamRelation" tr ON tr."nCaseid" = um."nCaseid" AND tr."nUserid" = $1::uuid AND tr."cStatus" = 'A'
+                                        JOIN "UserMaster" ut ON ut."nUserid" = tr."nUserid" AND ut."cStatus" = 'A'
+                                       WHERE um."nUPid" = m."id"))) AS "bAllowed",
+  EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true AND u."cStatus" = 'A') AS "bAdmin",
+  ARRAY(SELECT DISTINCT um."nCaseid"::text FROM "UploadMaster" um WHERE um."nUPid" = ANY($2::uuid[])) AS "aCases"`;
+
 /** The case and the ids a request adds to it; see UPLOAD_CASE_ACCESS_SQL. */
 export interface UploadCaseTargets {
   nCaseid: unknown;
@@ -127,7 +146,7 @@ function idList(values: unknown[] | undefined): string[] | typeof INVALID {
 const caseRefused = () => new ForbiddenException('You are not permitted to use this case');
 const lookupFailed = () => new InternalServerErrorException('Could not check access to this case');
 
-async function firstRow(db: RowDb, sql: string, params: unknown[], what: string): Promise<any> {
+async function allRows(db: RowDb, sql: string, params: unknown[], what: string): Promise<any[]> {
   let res: any;
   try {
     res = await db.rowQuery(sql, params);
@@ -138,7 +157,11 @@ async function firstRow(db: RowDb, sql: string, params: unknown[], what: string)
     logger.error(`${what} access lookup failed: ${res?.error?.message ?? res?.error}`);
     throw lookupFailed();
   }
-  return res.data[0];
+  return res.data;
+}
+
+async function firstRow(db: RowDb, sql: string, params: unknown[], what: string): Promise<any> {
+  return (await allRows(db, sql, params, what))[0];
 }
 
 /**
@@ -163,6 +186,89 @@ export async function assertUploadCaseAccess(db: RowDb, userId: unknown, targets
     || row.bDocumentsInCase !== true || row.bUploadsInCase !== true || row.bUploadRowsInCase !== true) {
     throw caseRefused();
   }
+}
+
+/**
+ * Task 20: the case of each upload job named ($1 = uuid[] of UploadMaster.nUPid, its primary key): one row per id
+ * asked; "nCaseid" is NULL for an unknown job or one with no case.
+ */
+export const UPLOAD_JOB_CASES_SQL = `SELECT i.id::text AS "nUPid", t."nCaseid"::text AS "nCaseid"
+  FROM unnest($1::uuid[]) AS i(id)
+  LEFT JOIN LATERAL (SELECT um."nCaseid" FROM "UploadMaster" um WHERE um."nUPid" = i.id LIMIT 1) t ON true`;
+
+/** Longest upload-job list one upload-job request may name. */
+export const UPLOAD_JOBS_MAX = 500;
+
+/**
+ * The upload-job ids a request names, lower-cased and de-duplicated; null when one is not a uuid other than the nil
+ * one (the request is malformed: 400, nothing looked up).
+ */
+export function uploadJobIds(values: readonly unknown[]): string[] | null {
+  const ids: string[] = [];
+  for (const value of values) {
+    if (!isUuid(value) || value.toLowerCase() === NIL_UUID) return null;
+    if (!ids.includes(value.toLowerCase())) ids.push(value.toLowerCase());
+  }
+  return ids;
+}
+
+/**
+ * Task 20, upload/set-upload-status and upload/upload-job: they name upload jobs only, and write or clear those jobs'
+ * Redis status whatever case they are in. Before any Redis call: each job's case is resolved on the server
+ * (UPLOAD_JOB_CASES_SQL), then the rule GET upload/status applies (ChunksUploadService.checkExistingChunks): for every
+ * case named, assertUploadCaseAccess (a global admin or an active member of the case; every job of it in it), then
+ * assertUploadWithinLimit (the per-case access limit). An unknown job or one with no case is refused (403, admins
+ * included, as assertUploadCaseAccess refuses a request without a case); one refused job refuses the whole request; a
+ * failed look-up is a 500 with fixed text. `nUPids` are uploadJobIds' answer; an empty list is refused.
+ */
+export async function assertCanUseUploadJobs(
+  db: RowDb,
+  gate: Pick<CaseAccessGateService, 'check'>,
+  userId: unknown,
+  nUPids: readonly string[],
+): Promise<void> {
+  if (!isUuid(userId) || !nUPids.length) throw caseRefused();
+  const rows = await allRows(db, UPLOAD_JOB_CASES_SQL, [nUPids], 'upload job');
+  const caseOfJob = new Map<string, string>();
+  for (const row of rows) {
+    if (isUuid(row?.nUPid) && isUuid(row?.nCaseid)) caseOfJob.set(row.nUPid.toLowerCase(), row.nCaseid.toLowerCase());
+  }
+  const jobsOfCase = new Map<string, string[]>();
+  for (const id of nUPids) {
+    const nCaseid = caseOfJob.get(id.toLowerCase());
+    if (!nCaseid) throw caseRefused();
+    jobsOfCase.set(nCaseid, [...(jobsOfCase.get(nCaseid) ?? []), id]);
+  }
+  for (const [nCaseid, jobs] of jobsOfCase) await assertUploadCaseAccess(db, userId, { nCaseid, nUPids: jobs });
+  for (const nCaseid of jobsOfCase.keys()) await assertUploadWithinLimit(gate, db, userId, { nCaseid });
+}
+
+/**
+ * set-upload-status / upload-job (SEC-U1): every upload job the request names (each truthy nUPid; the service acts on
+ * those only) must be a uuid of an UploadMaster row of a case the caller may use (active member or active global
+ * admin): else 403; 500 when the look-up fails. Then the per-case access limit for those cases. Run before Redis.
+ * The service runs it together with assertCanUseUploadJobs (Task 20): both rules apply, this one adds the
+ * active-account test (UserMaster.cStatus 'A') for members and admins.
+ */
+export async function assertUploadJobsAccess(
+  db: RowDb,
+  gate: Pick<CaseAccessGateService, 'check'>,
+  userId: unknown,
+  nUPids: readonly unknown[],
+): Promise<void> {
+  if (!isUuid(userId)) throw caseRefused();
+  const ids: string[] = [];
+  for (const value of nUPids) {
+    if (!value) continue;
+    if (!isUuid(value)) throw caseRefused();
+    const id = value.toLowerCase();
+    if (!ids.includes(id)) ids.push(id);
+  }
+  if (!ids.length) return;
+  const row = await firstRow(db, UPLOAD_JOBS_ACCESS_SQL, [userId, ids], 'upload job');
+  if (row?.bFound !== true || row.bAllowed !== true) throw caseRefused();
+  const cases: unknown[] = Array.isArray(row.aCases) ? row.aCases : [];
+  await assertCaseAccessLimit(gate, db, userId, cases.map((nCaseid) => ({ nCaseid })), undefined, row.bAdmin === true);
 }
 
 /** ocr/ocrfile: 403 unless the caller may use the case `nBundledetailid` is in; 500 when the lookup fails. */
@@ -214,4 +320,19 @@ export function uploadRowIdsOf(jFiles: unknown): unknown[] | null {
   if (typeof value === 'string') return [value];
   if (!Array.isArray(value)) return null;
   return value.filter((v) => typeof v === 'string');
+}
+
+/**
+ * Per-case access limit for an upload route, after the membership rule above: an ended caller is refused (403, same
+ * body as the interceptor; 503 when the check fails). Name the case (`nCaseid`), or a document alone
+ * (`nBundledetailid`, the gate finds its case). Inert unless CASE_ACCESS_ENFORCE.
+ */
+export async function assertUploadWithinLimit(
+  gate: Pick<CaseAccessGateService, 'check'>,
+  db: RowDb,
+  userId: unknown,
+  target: { nCaseid: unknown } | { nBundledetailid: unknown },
+  isAdmin?: boolean,
+): Promise<void> {
+  await assertCaseAccessLimit(gate, db, userId, [target], undefined, isAdmin);
 }

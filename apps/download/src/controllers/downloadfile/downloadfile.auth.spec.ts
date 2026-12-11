@@ -1,10 +1,12 @@
 import { INestApplication, MiddlewareConsumer, Module, NestModule, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { APP_INTERCEPTOR } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
 import * as cookieParser from 'cookie-parser';
 import * as jwt from 'jsonwebtoken';
 import * as request from 'supertest';
 import { DbService } from '@app/global/db/pg/db.service';
+import { CaseAccessGateService, CaseAccessInterceptor } from '@app/global/case-access';
 import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
 import { HttpErrorFilter } from '@app/global/middleware/exception';
 import { EventLogService } from '@app/global/utility/event-log/event-log.service';
@@ -14,6 +16,7 @@ import { DownloadModule } from '../../download.module';
 import { DownloadService } from '../../download.service';
 import { DownloadfileService } from '../../services/downloadfile/downloadfile.service';
 import { PresentReportService } from '../../services/present-report/present-report.service';
+import { withActiveAccountCache } from '@app/global/middleware/account-status.testing';
 
 // A real Nest HTTP app built from the download app's own controller list and its own
 // DownloadModule.configure() (the middleware wiring), with the global pipe and filter main.ts
@@ -49,16 +52,30 @@ const DOC_A = 'd0c0a0a0-a0a0-4a0a-8a0a-a0a0a0a0a0a0'; // in SEC_A (CASE_A)
 const DOC_B = 'd0c0b0b0-b0b0-4b0b-8b0b-b0b0b0b0b0b0'; // in SEC_B (CASE_B)
 const docCase: Record<string, string> = { [DOC_A]: CASE_A, [DOC_B]: CASE_B };
 const member = (u: string, c: string) => team.some((t) => t.u === u && t.c === c);
-const row = (bAllowed: boolean) => ({ success: true, data: [{ bAllowed }] });
+const row = (bAllowed: boolean, extra: Record<string, unknown> = {}) => ({ success: true, data: [{ bAllowed, ...extra }] });
+
+// Export / Download (ED) per user and case, as et_pm_get_user_permission answers it: jPermission = the modules the
+// user is denied in the case (null for a global admin), jEnforced = the modules whose release switch is on.
+const edDenied = new Set<string>(); // `${user}|${case}`
+const edSwitch = { on: false };
+const permissionRow = (u: string, c: string) => ({
+    msg: 1, jPermission: admins.has(u) ? null : (edDenied.has(`${u}|${c}`) ? ['ED'] : null), jEnforced: edSwitch.on ? ['ED'] : [],
+});
+const executeRef = jest.fn(async (fn: string, p: any) => (fn === 'pm_get_user_permission'
+    ? { success: true, data: [[permissionRow(p.nMasterid, p.nCaseid)]] }
+    : { success: true, data: [] }));
 
 const rowQuery = jest.fn(async (sql: string, p: any[]) => {
     if (sql === KEY_CASE_ACCESS_SQL) {
         const [u, c, zn] = p;
-        return row(admins.has(u) || cases.some((k) => (k.id === c || k.zn === zn) && member(u, k.id)));
+        const aCases = cases.filter((k) => (k.id === c || k.zn === zn) && member(u, k.id)).map((k) => k.id);
+        return row(admins.has(u) || aCases.length > 0, { bAdmin: admins.has(u), aCases });
     }
     if (sql === KEY_DOCUMENT_ACCESS_SQL) {
         const [u, key] = p;
-        return row(documents.some((d) => d.cPath === key && member(u, sections.find((s) => s.id === d.section)?.c)));
+        const aCases = [...new Set(documents.filter((d) => d.cPath === key).map((d) => sections.find((s) => s.id === d.section)?.c)
+            .filter((c): c is string => !!c && member(u, c)))];
+        return row(aCases.length > 0, { aCases });
     }
     if (sql === CASE_ACCESS_SQL) {
         const [u, c, s] = p;
@@ -70,11 +87,14 @@ const rowQuery = jest.fn(async (sql: string, p: any[]) => {
         const [c, ids] = p;
         return row(!ids.some((id: string) => id in docCase && docCase[id] !== c));
     }
+    // the access limit's look-up of the key's own case (only asked while CASE_ACCESS_ENFORCE is on)
+    if (/bMember/.test(sql)) return { success: true, data: [{ nCaseid: CASE_A, bMember: true }] };
     return { success: false, error: 'unexpected SQL' };
 });
-const db = { rowQuery, executeRef: jest.fn(async () => ({ success: true, data: [] })) };
+const gate = { check: jest.fn(async (..._args: unknown[]): Promise<any> => ({ kind: 'pass' })) };
+const db = { rowQuery, executeRef };
 const rds = {
-    getValue: jest.fn(async (key: string) => JSON.stringify(BROWSERS[key.replace('user/', '')] ?? null)),
+    getValue: jest.fn(withActiveAccountCache(async (key: string) => JSON.stringify(BROWSERS[key.replace('user/', '')] ?? null))),
     deleteValue: jest.fn(),
 };
 const files = {
@@ -94,6 +114,7 @@ const eventLog = { insertLog: jest.fn(async () => undefined) };
         { provide: PresentReportService, useValue: reports },
         { provide: EventLogService, useValue: eventLog },
         { provide: DbService, useValue: db },
+        { provide: CaseAccessGateService, useValue: gate },
         { provide: RedisDbService, useValue: rds },
         { provide: ConfigService, useValue: { get: (k: string) => (k === 'JWT_SECRET' ? SECRET : undefined) } },
     ],
@@ -405,5 +426,232 @@ describe('download app: sign-in, tickets and read gates', () => {
             }
             expect(files.downloadfilesWithHyperLink).toHaveBeenCalledTimes(4);
         });
+    });
+
+    describe('Export / Download (ED): denied and switched on, every file route refuses', () => {
+        const ED_TEXT = 'You do not have permission to export or download from this case.';
+        const LEGACY_DOC = docUrl('doc/case1131/dc_3.pdf');
+        const OTHER_FOLDER_DOC = docUrl('doc/case1154/dc_77.pdf'); // a CASE_A document filed under another folder
+
+        afterEach(() => {
+            edDenied.clear();
+            edSwitch.on = false;
+        });
+
+        it('refuses MEMBER with 403 and the owner sentence on every route, and serves nothing', async () => {
+            edDenied.add(`${MEMBER}|${CASE_A}`);
+            edSwitch.on = true;
+            for (const url of [...FILE_ROUTES, LEGACY_DOC, OTHER_FOLDER_DOC]) {
+                const res = await http().get(url).set(bearer(MEMBER));
+                expect({ url, status: res.status }).toEqual({ url, status: 403 });
+                expect(JSON.stringify(res.body)).toContain(ED_TEXT);
+            }
+            expect(served()).toBe(0);
+        });
+
+        it('reads the permission of the token user in the case asked about, never a query nMasterid', async () => {
+            edSwitch.on = true;
+            await http().get(`/download/downloadfile?${selection(CASE_A, SEC_A)}&nMasterid=${STRANGER}`).set(bearer(MEMBER));
+            await http().get(LEGACY_DOC).set(bearer(MEMBER));
+            expect(executeRef.mock.calls).toEqual([
+                ['pm_get_user_permission', { nCaseid: CASE_A, nMasterid: MEMBER }],
+                ['pm_get_user_permission', { nCaseid: CASE_A, nMasterid: MEMBER }],
+            ]);
+        });
+
+        it('serves exactly as today with the switch off, or with ED not denied', async () => {
+            edDenied.add(`${MEMBER}|${CASE_A}`); // denied, switch off
+            for (const url of [...FILE_ROUTES, LEGACY_DOC, OTHER_FOLDER_DOC]) {
+                expect({ url, status: (await http().get(url).set(bearer(MEMBER))).status }).toEqual({ url, status: 200 });
+            }
+            edDenied.clear();
+            edSwitch.on = true; // switch on, not denied
+            for (const url of [...FILE_ROUTES, LEGACY_DOC, OTHER_FOLDER_DOC]) {
+                expect({ url, status: (await http().get(url).set(bearer(MEMBER))).status }).toEqual({ url, status: 200 });
+            }
+            expect(served()).toBe(2 * (FILE_ROUTES.length + 2));
+        });
+
+        it('never refuses a global admin', async () => {
+            edDenied.add(`${ADMIN}|${CASE_B}`);
+            edSwitch.on = true;
+            for (const url of [docUrl(`doc/case${CASE_B}/dc_1.pdf`), `/download/downloadfile?${selection(CASE_B, SEC_B)}`,
+                `/download/downloadPresentReport?params=${presentParams({ nCaseid: CASE_B })}`]) {
+                expect({ url, status: (await http().get(url).set(bearer(ADMIN))).status }).toEqual({ url, status: 200 });
+            }
+        });
+
+        it("gives a non-member today's answer, without reading the permission", async () => {
+            edDenied.add(`${STRANGER}|${CASE_A}`);
+            edSwitch.on = true;
+            for (const url of FILE_ROUTES) {
+                const res = await http().get(url).set(bearer(STRANGER));
+                expect({ url, status: res.status }).toEqual({ url, status: 403 });
+                expect(JSON.stringify(res.body)).not.toContain(ED_TEXT);
+                expect(JSON.stringify(res.body)).toMatch(/You are not permitted to download (this file|from this case)/);
+            }
+            expect(executeRef).not.toHaveBeenCalled();
+            expect(served()).toBe(0);
+        });
+
+        it('refuses with 503 "Try again" and serves nothing when the permission read fails', async () => {
+            for (const url of FILE_ROUTES) {
+                executeRef.mockResolvedValueOnce({ success: false, error: 'db down' } as any);
+                const res = await http().get(url).set(bearer(MEMBER));
+                expect({ url, status: res.status }).toEqual({ url, status: 503 });
+                expect(JSON.stringify(res.body)).toContain('Try again');
+            }
+            expect(served()).toBe(0);
+        });
+    });
+    describe('order: membership, then the access limit, then Export / Download (ED)', () => {
+        const saved = process.env.CASE_ACCESS_ENFORCE;
+        beforeEach(() => {
+            process.env.CASE_ACCESS_ENFORCE = 'true';
+            gate.check.mockImplementation(async () => ({ kind: 'ended', nCaseid: CASE_A }));
+            edDenied.add(`${MEMBER}|${CASE_A}`);
+            edSwitch.on = true;
+        });
+        afterEach(() => {
+            gate.check.mockImplementation(async () => ({ kind: 'pass' }));
+            if (saved === undefined) delete process.env.CASE_ACCESS_ENFORCE; else process.env.CASE_ACCESS_ENFORCE = saved;
+            edDenied.clear();
+            edSwitch.on = false;
+        });
+
+        it.each([
+            ['GET /download?cPath (no case in the request)', () => docUrl(`doc/case${CASE_A}/dc_1.pdf`)],
+            ['GET /download/downloadfile', () => `/download/downloadfile?${selection(CASE_A, SEC_A)}`],
+            ['GET /download/downloadPresentReport', () => `/download/downloadPresentReport?params=${presentParams({ nCaseid: CASE_A })}`],
+        ])('%s: an ended member who is also ED-denied gets the "access ended" answer, not the ED 403', async (_name, url) => {
+            const res = await http().get(url()).set(bearer(MEMBER));
+            expect(res.status).toBe(403);
+            expect(JSON.parse(res.body.detailedError)).toMatchObject({ cCode: 'case_access_ended', nCaseid: CASE_A });
+            expect(JSON.stringify(res.body)).not.toContain('You do not have permission to export or download');
+            expect(executeRef).not.toHaveBeenCalled();
+            expect(served()).toBe(0);
+        });
+    });
+    describe('per-case access limit (switch on, the gate says the caller access has ended)', () => {
+        const saved = process.env.CASE_ACCESS_ENFORCE;
+        beforeEach(() => { process.env.CASE_ACCESS_ENFORCE = 'true'; gate.check.mockImplementation(async () => ({ kind: 'ended', nCaseid: CASE_A })); });
+        afterEach(() => {
+            gate.check.mockImplementation(async () => ({ kind: 'pass' }));
+            if (saved === undefined) delete process.env.CASE_ACCESS_ENFORCE; else process.env.CASE_ACCESS_ENFORCE = saved;
+        });
+
+        it.each([
+            ['GET /download', docUrl(`doc/case${CASE_A}/dc_1.pdf`)],
+            ['GET /download/downloadfile', `/download/downloadfile?${selection(CASE_A, SEC_A)}`],
+        ])('%s: an ended member gets the 403 body and nothing is streamed', async (_name, url) => {
+            const res = await http().get(url).set(bearer(MEMBER));
+            expect(res.status).toBe(403);
+            // The app's HttpErrorFilter wraps the exception body: it travels as JSON text in detailedError.
+            expect(res.body).toMatchObject({ statusCode: 403, message: 'Your access to this case has ended.' });
+            expect(JSON.parse(res.body.detailedError)).toEqual({ message: 'Your access to this case has ended.', cCode: 'case_access_ended', nCaseid: CASE_A });
+            expect(served()).toBe(0);
+        });
+
+        it('an admin is not asked (no gate call) and the file is served', async () => {
+            const res = await http().get(docUrl(`doc/case${CASE_A}/dc_1.pdf`)).set(bearer(ADMIN));
+            expect(res.status).toBe(200);
+            expect(gate.check).not.toHaveBeenCalled();
+        });
+
+        it('with the switch off the same ended member is served', async () => {
+            delete process.env.CASE_ACCESS_ENFORCE;
+            const res = await http().get(docUrl(`doc/case${CASE_A}/dc_1.pdf`)).set(bearer(MEMBER));
+            expect(res.status).toBe(200);
+            expect(gate.check).not.toHaveBeenCalled();
+        });
+    });
+});
+
+@Module({
+    controllers: Reflect.getMetadata('controllers', DownloadModule),
+    providers: [...Reflect.getMetadata('providers', HarnessModule), { provide: APP_INTERCEPTOR, useClass: CaseAccessInterceptor }],
+})
+class InterceptedHarnessModule implements NestModule {
+    configure(consumer: MiddlewareConsumer) {
+        (DownloadModule.prototype as any).configure?.call(this, consumer);
+    }
+}
+
+describe('download app: a person whose access has not ended (switch on, the gate answers pass)', () => {
+    let app: INestApplication;
+    const saved = process.env.CASE_ACCESS_ENFORCE;
+    beforeAll(async () => {
+        jest.spyOn(console, 'log').mockImplementation(() => undefined);
+        jest.spyOn(console, 'error').mockImplementation(() => undefined);
+        const moduleRef = await Test.createTestingModule({ imports: [HarnessModule] }).compile();
+        app = moduleRef.createNestApplication({ logger: false });
+        app.use(cookieParser());
+        app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
+        app.useGlobalFilters(new HttpErrorFilter());
+        await app.init();
+    });
+    afterAll(async () => { await app?.close(); jest.restoreAllMocks(); });
+    beforeEach(() => { jest.clearAllMocks(); process.env.CASE_ACCESS_ENFORCE = 'true'; gate.check.mockImplementation(async () => ({ kind: 'pass' })); });
+    afterEach(() => { if (saved === undefined) delete process.env.CASE_ACCESS_ENFORCE; else process.env.CASE_ACCESS_ENFORCE = saved; });
+
+    it('a non-admin member is served, and the gate was asked', async () => {
+        const res = await request(app.getHttpServer()).get(docUrl(`doc/case${CASE_A}/dc_1.pdf`)).set(bearer(MEMBER));
+        expect(res.status).toBe(200);
+        expect(gate.check).toHaveBeenCalled();
+        expect(served()).toBeGreaterThan(0);
+    });
+});
+
+describe('download app: CaseAccessInterceptor registered as in the app module (switch on)', () => {
+    let app: INestApplication;
+    const saved = process.env.CASE_ACCESS_ENFORCE;
+    beforeAll(async () => {
+        jest.spyOn(console, 'log').mockImplementation(() => undefined);
+        jest.spyOn(console, 'error').mockImplementation(() => undefined);
+        jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const moduleRef = await Test.createTestingModule({ imports: [InterceptedHarnessModule] }).compile();
+        app = moduleRef.createNestApplication({ logger: false });
+        app.use(cookieParser());
+        app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
+        app.useGlobalFilters(new HttpErrorFilter());
+        await app.init();
+    });
+    afterAll(async () => { await app?.close(); jest.restoreAllMocks(); });
+    beforeEach(() => { jest.clearAllMocks(); process.env.CASE_ACCESS_ENFORCE = 'true'; });
+    afterEach(() => {
+        gate.check.mockImplementation(async () => ({ kind: 'pass' }));
+        if (saved === undefined) delete process.env.CASE_ACCESS_ENFORCE; else process.env.CASE_ACCESS_ENFORCE = saved;
+    });
+
+    it('ended: the interceptor answers the 403 wire body before the handler or any helper query runs', async () => {
+        gate.check.mockImplementation(async () => ({ kind: 'ended', nCaseid: CASE_A }));
+        const res = await request(app.getHttpServer()).get(`/download/downloadfile?${selection(CASE_A, SEC_A)}`).set(bearer(MEMBER));
+        expect(res.status).toBe(403);
+        expect(res.body).toMatchObject({ statusCode: 403, message: 'Your access to this case has ended.' });
+        expect(JSON.parse(res.body.detailedError)).toEqual({ message: 'Your access to this case has ended.', cCode: 'case_access_ended', nCaseid: CASE_A });
+        expect(served()).toBe(0);
+        expect(rowQuery).not.toHaveBeenCalled();
+    });
+
+    it('ended and ED-denied: the interceptor answers "access ended" first on a route that names the case', async () => {
+        gate.check.mockImplementation(async () => ({ kind: 'ended', nCaseid: CASE_A }));
+        edDenied.add(`${MEMBER}|${CASE_A}`);
+        edSwitch.on = true;
+        try {
+            const res = await request(app.getHttpServer()).get(`/download/downloadfile?${selection(CASE_A, SEC_A)}`).set(bearer(MEMBER));
+            expect(res.status).toBe(403);
+            expect(JSON.parse(res.body.detailedError)).toMatchObject({ cCode: 'case_access_ended' });
+            expect(executeRef).not.toHaveBeenCalled();
+        } finally {
+            edDenied.clear();
+            edSwitch.on = false;
+        }
+    });
+    it('pass: the handler runs', async () => {
+        gate.check.mockImplementation(async () => ({ kind: 'pass' }));
+        const res = await request(app.getHttpServer()).get(`/download/downloadfile?${selection(CASE_A, SEC_A)}`).set(bearer(MEMBER));
+        expect(res.status).toBe(200);
+        expect(gate.check).toHaveBeenCalled();
+        expect(served()).toBeGreaterThan(0);
     });
 });

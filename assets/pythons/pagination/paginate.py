@@ -28,7 +28,7 @@ def get_date():
 
 lgfile = get_date()
 
-log_dir = f'{os.getenv('ROOT_PATH')}logs/{get_date()}/'
+log_dir = f"{os.getenv('ROOT_PATH')}logs/{get_date()}/"
 lgfile = get_date()
 
 log_file = os.path.join(log_dir, f'{lgfile}.log')
@@ -41,6 +41,33 @@ def hex_to_rgba(hex_color):
     g = int(hex_color[2:4], 16) / 255.0
     b = int(hex_color[4:6], 16) / 255.0
     return (r, g, b)
+
+# Stamp style (Admin > Case > Documents, 2026-12-07): the fonts PyMuPDF has built in, and the 2.0 names mapped to the
+# nearest one. Anything else gets the default, Helvetica.
+FONTS = {
+    'helv': 'helv', 'helvetica': 'helv', 'arial': 'helv', 'verdana': 'helv', 'hebo': 'hebo',
+    'tiro': 'tiro', 'times': 'tiro', 'georgia': 'tiro', 'tibo': 'tibo',
+    'cour': 'cour', 'courier': 'cour', 'cobo': 'cobo',
+}
+
+
+def font_for(ft):
+    return FONTS.get(str(ft or '').strip().lower(), 'helv')
+
+
+def colour_or_none(value, default):
+    """A colour for the stamp: None when transparent ('transparent' or '#rrggbb00'), the colour of '#rrggbb' or
+    '#rrggbbaa', and `default` for anything else (as before: short forms such as '#fff' keep the default)."""
+    v = str(value or '').strip().lower()
+    if v == 'transparent' or (len(v) == 9 and v.startswith('#') and v[7:9] == '00'):
+        return None
+    if len(v) > 6:
+        try:
+            return hex_to_rgba(v)
+        except ValueError:
+            return default
+    return default
+
 
 def rotate_rect(rect, angle, center):
     # Calculate the coordinates of the four corners of the rectangle
@@ -151,7 +178,7 @@ def add_footer_polygon(doc, start_page, end_page, footer_text,old_prefix,old_pre
     # Open the PDF
 
     # Define the font
-        font_name = "helv"
+        font_name = font_name_cfg
         font = fitz.Font(font_name)  # Create a font object
 
         batch_start_time = time.time()  # Start time for the batch        
@@ -285,7 +312,8 @@ def add_footer_polygon(doc, start_page, end_page, footer_text,old_prefix,old_pre
                 fitz.Point(poly_rotated_rect[2],poly_rotated_rect[3]), 
                 fitz.Point(poly_rotated_rect[0], poly_rotated_rect[3])
             ]
-            annot = page.draw_rect(poly_rotated_rect, color=border_color, fill=background_color, overlay=True)  # 'Square'
+            if border_color is not None or background_color is not None:  # a transparent box draws nothing
+                annot = page.draw_rect(poly_rotated_rect, color=border_color, fill=background_color, overlay=True)  # 'Square'
 
             insert_txt = page.insert_textbox(rotated_rect, text, fontname=font_name, fontsize=font_size, align=fitz.TEXT_ALIGN_CENTER,rotate=rotation,color=text_color)
 
@@ -294,6 +322,35 @@ def add_footer_polygon(doc, start_page, end_page, footer_text,old_prefix,old_pre
         return batch_end_time - batch_start_time  # Return the time taken for this batch
 
     
+def unshare_page_contents(doc):
+    """Give each page its own /Contents before it is stamped (2026-12-07).
+
+    Some PDFs (PDFsam: production tab A8, 404 blank even pages) point many pages at ONE indirect /Contents object, an
+    array of streams. PyMuPDF adds the stamp's stream to that array, so every one of those pages showed every page's
+    number. Each such page gets a direct array (or, for a shared stream, a one-element array) of the same streams:
+    what the page shows is unchanged, but what is added to it now stays on that page. Returns how many pages changed.
+    """
+    users = {}
+    for pno in range(doc.page_count):
+        kind, value = doc.xref_get_key(doc.page_xref(pno), 'Contents')
+        if kind == 'xref':
+            users.setdefault(int(value.split()[0]), []).append(pno)
+    changed = 0
+    for xref, pages in users.items():
+        if len(pages) < 2:
+            continue
+        if doc.xref_is_stream(xref):
+            own = f'[{xref} 0 R]'
+        else:
+            own = doc.xref_object(xref, compressed=True).strip()
+            if not own.startswith('['):
+                continue  # not an array nor a stream: leave the page as it is
+        for pno in pages:
+            doc.xref_set_key(doc.page_xref(pno), 'Contents', own)
+            changed += 1
+    return changed
+
+
 def insert_footer_parallel(pdf_path, footer_text,old_prefix,old_prefix_start, font_size=10, batch_size=10):
     try:
         
@@ -303,6 +360,9 @@ def insert_footer_parallel(pdf_path, footer_text,old_prefix,old_prefix_start, fo
         total_start_time = time.time()  
         doc = fitz.open(pdf_path)
         total_pages = len(doc)
+        unshared = unshare_page_contents(doc)  # before the pages are stamped in parallel
+        if unshared:
+            logging.info(f"Gave {unshared} pages their own content (they shared it with other pages).")
 
 
         max_workers = os.cpu_count()/2
@@ -330,7 +390,8 @@ def insert_footer_parallel(pdf_path, footer_text,old_prefix,old_prefix_start, fo
             logging.info(f"PDF Save without clear gurbage.")
             doc.save(output_path, deflate=True)
             doc.close()
-        
+        return True
+
     except FileNotFoundError:
         error = json.dumps({"code":-1,"err":f"The file '{pdf_path}' does not exist."})
         logging.error(f"The file '{pdf_path}' does not exist.")
@@ -339,6 +400,8 @@ def insert_footer_parallel(pdf_path, footer_text,old_prefix,old_prefix_start, fo
         logging.error(f"{e}")
         error = json.dumps({"code":-2,"err":f"{e}"})
         sys.stderr.write(f"{error}")
+    # P-3: the caller (Node) reads the exit code; a caught error must not look like success.
+    return False
         
 footer_text = ""  # Your footer text
 old_prefix = ""
@@ -350,6 +413,7 @@ margin_h = 0
 text_color=(1.0, 0.49411764705882355, 0.38823529411764707,1.0)
 background_color = hex_to_rgba('#ffffff')   
 border_color = hex_to_rgba('#ffffff')
+font_name_cfg = 'helv'
 
 jsonData_str = sys.argv[1]
 data = json.loads(jsonData_str)
@@ -381,12 +445,11 @@ if "cRefpage" in data and "cTab" in data and data["cRefpage"] and len(data["cRef
     pg_position =jPagination["position"]
     margin_v = 0
     margin_h = 25
-    if "fc" in jPagination and jPagination["fc"]!='' and len(jPagination["fc"]) > 6:        
-        text_color= hex_to_rgba(jPagination["fc"])    
-    if "bc" in jPagination  and jPagination["bc"]!='' and len(jPagination["bc"]) > 6:
-         background_color = hex_to_rgba(jPagination["bc"])        
-    if "cb" in jPagination and jPagination["cb"]!='' and len(jPagination["cb"]) > 6:
-        border_color = hex_to_rgba(jPagination["cb"])        
+    # the number itself is never transparent; the box and its border may be (2026-12-07)
+    text_color = colour_or_none(jPagination.get("fc"), text_color) or text_color
+    background_color = colour_or_none(jPagination.get("bc"), background_color)
+    border_color = colour_or_none(jPagination.get("cb"), border_color)
+    font_name_cfg = font_for(jPagination.get("ft"))
     if data.get('bislater', False) and data['bislater'] and data['bislater'] == True:  
         bIslater =data['bislater']      
         startPg = data['suffix']
@@ -394,10 +457,15 @@ if "cRefpage" in data and "cTab" in data and data["cRefpage"] and len(data["cRef
     else:
         startPg = int(data["cRefpage"].split('-')[0])    
     logging.info(f'Pagination start {data["cPath"]}')
-    insert_footer_parallel(download_path, footer_text,old_prefix,old_prefix_start, font_size)    
+    stamped = insert_footer_parallel(download_path, footer_text,old_prefix,old_prefix_start, font_size)
     logging.info(f'Pagination end {data["cPath"]}')
     output_file_key = data["cPath"]
-else:    
+    # P-3: exit 1 unless a non-empty stamped PDF was written, so Node records the file as failed.
+    if not stamped or not os.path.isfile(output_path) or os.path.getsize(output_path) == 0:
+        logging.error(f'Pagination failed {data["cPath"]}')
+        sys.exit(1)
+else:
     logging.warning(f"Pagination not done parameters not proper")
     error = json.dumps({"code":-1,"err":'Pagination not done parameters not proper'})
     sys.stdout.write(error)
+    sys.exit(2)

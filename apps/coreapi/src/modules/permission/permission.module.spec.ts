@@ -4,6 +4,7 @@ import { PermissionModule } from './permission.module';
 import { PermissionController } from '../../controllers/permission/permission.controller';
 import { JwtMiddleware } from '@app/global/middleware/jwt.middleware';
 import { CaseAdminMiddleware } from '@app/global/middleware/case.admin.middleware';
+import { AdminMiddleware } from '@app/global/middleware/admin.middleware';
 
 /** Records what configure() applies, excludes and binds. */
 function recordConsumer() {
@@ -33,10 +34,51 @@ function controllerRoutes() {
         }));
 }
 
+const SWITCH_ROUTES = [
+    { path: 'permission/enforcement', method: RequestMethod.GET },
+    { path: 'permission/enforcement', method: RequestMethod.POST },
+];
+
+/** The global Roles & permissions page (owner decision D5, 2026-12-04): super admin only. */
+const GLOBAL_ROLE_ROUTES = [
+    { path: 'permission/globalroles', method: RequestMethod.GET },
+    { path: 'permission/globalrole', method: RequestMethod.POST },
+    { path: 'permission/globalrole/template', method: RequestMethod.POST },
+    { path: 'permission/globalrole/apply-preview', method: RequestMethod.GET },
+    { path: 'permission/globalrole/apply', method: RequestMethod.POST },
+    { path: 'permission/userroles', method: RequestMethod.GET },
+    { path: 'permission/userrole', method: RequestMethod.POST },
+    // The role catalogue and the role save (2026-12-09, role creation flow).
+    { path: 'permission/catalogue', method: RequestMethod.GET },
+    { path: 'permission/globalrole/detail', method: RequestMethod.GET },
+    { path: 'permission/globalroles/coverage', method: RequestMethod.GET },
+    { path: 'permission/globalrole/save', method: RequestMethod.POST },
+];
+
+const SUPER_ADMIN_ROUTES = [...SWITCH_ROUTES, ...GLOBAL_ROLE_ROUTES];
+
+/** The routes CaseAdminMiddleware covered before the case roles work (2026-12-04): they must stay covered. */
+const CASE_ADMIN_ROUTES_BEFORE = [
+    { path: 'permission/rolepermission', method: RequestMethod.GET },
+    { path: 'permission/rolemodules', method: RequestMethod.GET },
+    { path: 'permission/usermodules', method: RequestMethod.GET },
+    { path: 'permission/userpermission', method: RequestMethod.GET },
+    { path: 'permission/rolestatus', method: RequestMethod.POST },
+    { path: 'permission/updatemodule', method: RequestMethod.POST },
+    { path: 'permission/usermanage', method: RequestMethod.POST },
+    { path: 'permission/updatequota', method: RequestMethod.POST },
+    { path: 'permission/resetpermission', method: RequestMethod.POST },
+];
+
 describe('PermissionModule middleware wiring', () => {
     const { consumer, chains } = recordConsumer();
     new PermissionModule().configure(consumer);
-    const [jwtChain, caseAdminChain] = chains;
+    const [jwtChain, caseAdminChain, adminChain] = chains;
+    const sameRoute = (a: { path: string; method: RequestMethod }) => (b: { path: string; method: RequestMethod }) =>
+        a.path === b.path && a.method === b.method;
+    /** Under CaseAdminMiddleware: bound to the whole controller and not excluded. */
+    const caseAdminCovers = (r: { path: string; method: RequestMethod }) =>
+        caseAdminChain.routes.includes(PermissionController) && !caseAdminChain.exclude.some(sameRoute(r));
 
     it('authenticates every permission route first', () => {
         expect(jwtChain.middleware).toEqual([JwtMiddleware]);
@@ -44,16 +86,24 @@ describe('PermissionModule middleware wiring', () => {
         expect(jwtChain.exclude).toEqual([]);
     });
 
-    it('then requires case-admin rights on the controller', () => {
-        expect(chains).toHaveLength(2);
+    it('then requires case-admin rights on the controller, then super admin on the switch and the global role routes', () => {
+        expect(chains).toHaveLength(3);
         expect(caseAdminChain.middleware).toEqual([CaseAdminMiddleware]);
         expect(caseAdminChain.routes).toEqual([PermissionController]);
+        expect(adminChain.middleware).toEqual([AdminMiddleware]);
+        expect(adminChain.routes).toEqual(SUPER_ADMIN_ROUTES);
+        expect(adminChain.exclude).toEqual([]);
     });
 
-    it("exempts only the two GET reads of the caller's own permissions", () => {
+    it("exempts from case admin only the four GET reads of the caller's own permissions and the super-admin routes", () => {
         expect(caseAdminChain.exclude).toEqual([
             { path: 'permission/casepermission', method: RequestMethod.GET },
             { path: 'permission/permissionlist', method: RequestMethod.GET },
+            // The caller's own admin scope (2026-12-11a): every signed-in user asks; the SQL keys on the token's nMasterid.
+            { path: 'permission/myadmin', method: RequestMethod.GET },
+            { path: 'permission/mycatalogue', method: RequestMethod.GET },
+            ...SWITCH_ROUTES,
+            ...GLOBAL_ROLE_ROUTES,
         ]);
         const routes = controllerRoutes();
         for (const ex of caseAdminChain.exclude) {
@@ -61,14 +111,110 @@ describe('PermissionModule middleware wiring', () => {
         }
     });
 
-    it('gates every write route', () => {
+    it('keeps every route case admin covered before under case admin', () => {
+        const routes = controllerRoutes();
+        for (const r of CASE_ADMIN_ROUTES_BEFORE) {
+            expect(routes).toContainEqual(r);
+            expect(caseAdminCovers(r)).toBe(true);
+        }
+    });
+
+    it('puts rolebuilder under case admin and the switch under super admin only', () => {
+        const routes = controllerRoutes();
+        const rolebuilder = { path: 'permission/rolebuilder', method: RequestMethod.POST };
+        expect(routes).toContainEqual(rolebuilder);
+        expect(caseAdminCovers(rolebuilder)).toBe(true);
+        expect(adminChain.routes.some(sameRoute(rolebuilder))).toBe(false);
+        for (const s of SWITCH_ROUTES) {
+            expect(routes).toContainEqual(s);
+            expect(caseAdminCovers(s)).toBe(false);
+            expect(adminChain.routes.some(sameRoute(s))).toBe(true);
+        }
+    });
+
+    it('puts every global role route under super admin only, never under case admin', () => {
+        const routes = controllerRoutes();
+        for (const g of GLOBAL_ROLE_ROUTES) {
+            expect(routes).toContainEqual(g);
+            expect(caseAdminCovers(g)).toBe(false);
+            expect(adminChain.routes.some(sameRoute(g))).toBe(true);
+        }
+        // Exactly these eleven: a twelfth global role handler would have to be added to the list on purpose.
+        expect(GLOBAL_ROLE_ROUTES).toHaveLength(11);
+        expect(routes.filter((r) => /^permission\/(globalrole|userrole|catalogue)/.test(r.path))).toHaveLength(GLOBAL_ROLE_ROUTES.length);
+    });
+
+    it('puts the four case role routes (case role flow, 2026-12-10 and its reset, 2026-12-10b) under case admin of nCaseid, never in the super-admin chain', () => {
+        const routes = controllerRoutes();
+        const caseRoleRoutes = [
+            { path: 'permission/caserole/detail', method: RequestMethod.GET },
+            { path: 'permission/caseroles/coverage', method: RequestMethod.GET },
+            { path: 'permission/caserole/save', method: RequestMethod.POST },
+            { path: 'permission/caserole/reset', method: RequestMethod.POST },
+        ];
+        for (const r of caseRoleRoutes) {
+            expect(routes).toContainEqual(r);
+            expect(caseAdminCovers(r)).toBe(true);
+            expect(caseAdminChain.exclude.some(sameRoute(r))).toBe(false);
+            expect(adminChain.routes.some(sameRoute(r))).toBe(false);
+            expect(GLOBAL_ROLE_ROUTES.some(sameRoute(r))).toBe(false);
+        }
+        expect(routes.filter((r) => /^permission\/caseroles?\//.test(r.path))).toHaveLength(caseRoleRoutes.length);
+    });
+
+    it('puts the role change of one person in one case (POST permission/userrole) under super admin, not case admin', () => {
+        // It carries an nCaseid, but the case admin of that case must not reach it: the global page is super admin only.
+        const userrole = { path: 'permission/userrole', method: RequestMethod.POST };
+        expect(controllerRoutes()).toContainEqual(userrole);
+        expect(caseAdminCovers(userrole)).toBe(false);
+        expect(adminChain.routes.some(sameRoute(userrole))).toBe(true);
+    });
+
+    it('leaves no route of the controller with JWT only, except the four reads of the caller\'s own permissions', () => {
+        const jwtOnly = controllerRoutes().filter((r) => !caseAdminCovers(r) && !adminChain.routes.some(sameRoute(r)));
+        expect(jwtOnly).toEqual(expect.arrayContaining([
+            { path: 'permission/casepermission', method: RequestMethod.GET },
+            { path: 'permission/permissionlist', method: RequestMethod.GET },
+            { path: 'permission/myadmin', method: RequestMethod.GET },
+            { path: 'permission/mycatalogue', method: RequestMethod.GET },
+        ]));
+        expect(jwtOnly).toHaveLength(4);
+    });
+
+    it('puts the four person / team routes of the new permissions (2026-12-10f) under case admin of nCaseid, never in the super-admin chain', () => {
+        const routes = [
+            { path: 'permission/usercatalogue', method: RequestMethod.GET },
+            { path: 'permission/usercatalogueoverride', method: RequestMethod.POST },
+            { path: 'permission/teamcatalogue', method: RequestMethod.GET },
+            { path: 'permission/teamcatalogueoverride', method: RequestMethod.POST },
+        ];
+        for (const r of routes) {
+            expect(controllerRoutes().some(sameRoute(r))).toBe(true);
+            expect(jwtChain.routes).toEqual([PermissionController]);
+            expect(caseAdminCovers(r)).toBe(true);
+            expect(adminChain.routes.some(sameRoute(r))).toBe(false);
+        }
+    });
+
+    it('gates every write route: super admin for the switch and the global roles, case admin for all the others', () => {
         const writes = controllerRoutes().filter((r) => r.method !== RequestMethod.GET);
         expect(writes.map((r) => r.path).sort()).toEqual([
-            'permission/resetpermission', 'permission/rolestatus', 'permission/updatemodule',
-            'permission/updatequota', 'permission/usermanage',
+            'permission/caserole/reset', 'permission/caserole/save', 'permission/enforcement', 'permission/globalrole','permission/globalrole/apply', 'permission/globalrole/save', 'permission/globalrole/template',
+            'permission/resetpermission', 'permission/rolebuilder', 'permission/rolestatus',
+            'permission/teamcatalogueoverride', 'permission/teamoverride', 'permission/updatemodule', 'permission/updatequota', 'permission/usercatalogueoverride', 'permission/usermanage',
+            'permission/useroverride', 'permission/userrole',
         ]);
         for (const w of writes) {
-            expect(caseAdminChain.exclude.some((ex) => ex.path === w.path)).toBe(false);
+            expect(w.method).toBe(RequestMethod.POST);
+            const superAdminOnly = SUPER_ADMIN_ROUTES.some(sameRoute(w));
+            expect(caseAdminCovers(w)).toBe(!superAdminOnly);
+            expect(adminChain.routes.some(sameRoute(w))).toBe(superAdminOnly);
+        }
+    });
+
+    it('uses only methods for which JwtMiddleware sets nMasterid from the token (GET, POST, PUT, DELETE)', () => {
+        for (const r of controllerRoutes()) {
+            expect([RequestMethod.GET, RequestMethod.POST, RequestMethod.PUT, RequestMethod.DELETE]).toContain(r.method);
         }
     });
 });

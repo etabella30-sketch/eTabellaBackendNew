@@ -8,9 +8,12 @@ import { BatchService } from '../../services/batch/batch.service';
 import { BatchController } from '../../controllers/batch/batch.controller';
 import { LogService } from '@app/global/utility/log/log.service';
 import { KafkaModule } from '@app/global/modules/kafka.module';
+import { CaseAccessModule } from '@app/global/case-access';
 
 @Module({
-    imports: [SharedModule,
+    // CaseAccessModule (global in batchfile.module.ts and indexapi.module.ts; imported here as coreapi's team-setup.module.ts
+    // does, so the module stands alone): the Task 20 read gate of batch/getbatchlogdetail.
+    imports: [SharedModule, CaseAccessModule,
         //  KafkaSharedModule,
      KafkaModule.register('etabella-batch', 'batch-group'),
          BullModule.forRootAsync({

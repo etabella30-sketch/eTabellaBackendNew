@@ -12,6 +12,8 @@ import { ModuleRef } from '@nestjs/core';
 import {
   CALLER_RESOLVER,
   CASE_ACCESS,
+  CASE_ACCESS_SWITCH,
+  CaseAccessSwitch,
   ERROR_ENVELOPE,
   ErrorEnvelope,
   EVENT_DELIVERY,
@@ -19,6 +21,7 @@ import {
   RowQuery,
   SP_EXECUTOR,
 } from '@app/api-kernel';
+import { isCaseAccessEnforced } from '@app/global/case-access';
 import { KafkaNotificationEventDelivery } from './event-delivery';
 import { hostDbOf, hostKafkaOf } from './host-services';
 import { LegacyEnvelope } from './legacy-envelope';
@@ -40,6 +43,7 @@ export const CLOUD_PLATFORM_TOKENS: readonly string[] = Object.freeze([
   CASE_ACCESS,
   EVENT_DELIVERY,
   ERROR_ENVELOPE,
+  CASE_ACCESS_SWITCH,
 ]);
 
 @Global()
@@ -60,6 +64,8 @@ export class CloudPlatformModule {
           inject: [ModuleRef],
         },
         { provide: ERROR_ENVELOPE, useValue: envelope },
+        // Task 24 fix round 1 (C1): the access limit's release switch for shared code (read per call, @app/global).
+        { provide: CASE_ACCESS_SWITCH, useValue: { enforced: () => isCaseAccessEnforced() } satisfies CaseAccessSwitch },
       ],
       exports: [...CLOUD_PLATFORM_TOKENS],
     };

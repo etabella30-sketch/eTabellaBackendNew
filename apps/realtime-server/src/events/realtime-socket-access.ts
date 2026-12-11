@@ -31,6 +31,17 @@ export function parseRealtimeRoom(room: unknown): RealtimeRoom | null {
   return null;
 }
 
+/**
+ * The one name a room is joined and left under. A session room is `S` + its lower-case id whatever spelling the
+ * client sent (several spellings of one session would be several socket.io rooms, and the access sweep must find
+ * them all); any other value is returned as given. Server emits use the database id, which PostgreSQL prints in
+ * lower case.
+ */
+export function canonicalRoomName<T>(name: T): T | string {
+  const room = parseRealtimeRoom(name);
+  return room?.kind === 'session' ? `S${room.nSesid.toLowerCase()}` : name;
+}
+
 /** Room name a join-room / leave-room payload names: the object's `room`, or the payload itself when it is a string. */
 export function roomNameOf(payload: unknown): string | null {
   const raw = typeof payload === 'string' ? payload : (payload as any)?.room;
@@ -48,38 +59,58 @@ export const sameId = (a: unknown, b: unknown): boolean =>
  *   frontend lists every session of an open case via et_realtime_combo_sessionlist), or
  * - a global admin (checked before the query).
  * Soft-deleted sessions (dDelDt) are excluded, as every session list excludes them.
+ * Per-case access limit: both the assignment and the membership branch also require that the person's
+ * access to the session's case has not ended (public.et_case_access_ended), so an assigned person is
+ * limited the same way a team member is.
+ * Task 20 fix round 2, F1 (owner 2026-12-05 "Yes, refuse those too"): the membership branch needs an ACTIVE
+ * TeamRelation row (cStatus 'A', the active-member test of the session lists and of public.rt_entry_eligible), so
+ * an inactive team row alone no longer opens, reads or joins a session. The assignment branch, the global admin
+ * and the ended test are unchanged.
  */
 export const SESSION_ACCESS_SQL = `SELECT 1 FROM "RSessionMaster" r
  WHERE r."nSesid" = $1 AND r."dDelDt" IS NULL
-   AND (EXISTS (SELECT 1 FROM "RSessionDetail" d WHERE d."nSesid" = r."nSesid" AND d."nUserid" = $2)
-     OR EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = r."nCaseid" AND t."nUserid" = $2))
+   AND (EXISTS (SELECT 1 FROM "RSessionDetail" d WHERE d."nSesid" = r."nSesid" AND d."nUserid" = $2 AND d."dDelDt" IS NULL AND d."bAssigned" IS TRUE
+                  AND NOT public.et_case_access_ended($2, r."nCaseid"))
+     OR EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = r."nCaseid" AND t."nUserid" = $2 AND t."cStatus" = 'A'
+                  AND NOT public.et_case_access_ended($2, r."nCaseid")))
  LIMIT 1`;
 
 export interface RowQueryDb {
   rowQuery(text: string, params?: any[]): Promise<any>;
 }
 
-/** Per-socket cache of sessions this socket has already been allowed into (positive results only). */
-const CACHE_KEY = 'rtSessions';
+/** How long a positive answer is trusted on one connection before it is asked again (the access limit can end meanwhile). */
+export const REALTIME_ACCESS_RECHECK_MS = 60_000;
+
+/** Per-socket cache of sessions this socket has been allowed into (positive results only): session id to the time it was checked. */
+export const RT_SESSIONS_CACHE_KEY = 'rtSessions';
+const CACHE_KEY = RT_SESSIONS_CACHE_KEY;
 /** In-flight lookups on this socket, so concurrent checks for one session share a query. */
 const PENDING_KEY = 'rtSessionsPending';
 
 export class RealtimeSessionAccess {
-  constructor(private readonly db: RowQueryDb) { }
+  constructor(private readonly db: RowQueryDb, private readonly now: () => number = Date.now) { }
 
   /**
    * True when the verified user on `client` may see session `nSesid`. Fails closed: a non-UUID id,
    * a socket without a verified user, or a lookup error all return false. Positive answers are cached
-   * on `client.data` for the life of the socket, so a session costs one query per connection.
+   * on `client.data` and trusted for REALTIME_ACCESS_RECHECK_MS; after that the next use asks again, and a
+   * no removes the entry. Negative answers are never cached. A clock that moved back counts as expired.
+   * There are no timers: the check happens on use. Global admins are never queried.
    */
+  // A room already joined is re-checked every REALTIME_ACCESS_RECHECK_MS by RealtimeAccessSweep (realtime-access-sweep.ts).
   async canSeeSession(client: { data?: any }, nSesid: unknown): Promise<boolean> {
     const data = client?.data;
     if (!data || data.kind !== 'user' || !isUuid(data.userId) || !isUuid(nSesid)) return false;
     const key = nSesid.toLowerCase();
-    const cache: Set<string> = data[CACHE_KEY] instanceof Set ? data[CACHE_KEY] : (data[CACHE_KEY] = new Set<string>());
-    if (cache.has(key)) return true;
+    const cache: Map<string, number> = data[CACHE_KEY] instanceof Map ? data[CACHE_KEY] : (data[CACHE_KEY] = new Map<string, number>());
+    const checked = cache.get(key);
+    if (checked !== undefined) {
+      const age = this.now() - checked;
+      if (age >= 0 && age < REALTIME_ACCESS_RECHECK_MS) return true;
+    }
     if (data.isAdmin === true) {
-      cache.add(key);
+      cache.set(key, this.now());
       return true;
     }
     // Clients send join-room and fetch-data back to back; share one lookup between them.
@@ -90,7 +121,8 @@ export class RealtimeSessionAccess {
       pending.set(key, lookup);
     }
     const allowed = await lookup;
-    if (allowed) cache.add(key);
+    if (allowed) cache.set(key, this.now());
+    else cache.delete(key);
     return allowed;
   }
 

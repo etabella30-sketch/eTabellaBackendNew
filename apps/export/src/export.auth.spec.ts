@@ -1,19 +1,24 @@
 import { INestApplication, MiddlewareConsumer, Module, NestModule, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { APP_INTERCEPTOR } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
 import * as cookieParser from 'cookie-parser';
 import * as jwt from 'jsonwebtoken';
 import * as request from 'supertest';
 import { DbService } from '@app/global/db/pg/db.service';
+import { CaseAccessGateService, CaseAccessInterceptor } from '@app/global/case-access';
 import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
 import { HttpErrorFilter } from '@app/global/middleware/exception';
 import { CASE_ACCESS_SQL, FILES_IN_CASE_SQL } from 'apps/download/src/auth/download-access';
 import { issueDownloadTicket } from 'apps/download/src/auth/download-ticket';
-import { EXPORT_KEY_ACCESS_SQL, EXPORT_RERUN_ACCESS_SQL } from './auth/export-access';
+import {
+    DATA_EXPORT_CASE_SQL, DATA_EXPORT_READ_ACCESS_SQL, DATA_EXPORT_RERUN_ACCESS_SQL, EXPORT_KEY_ACCESS_SQL, EXPORT_KEY_CASES_SQL, EXPORT_RERUN_ACCESS_SQL,
+} from './auth/export-access';
 import { ExportModule } from './export.module';
 import { ExportService } from './export.service';
 import { ExportFileService } from './services/export-file/export-file.service';
 import { DataExportService } from './services/data-export/data-export.service';
+import { withActiveAccountCache } from '@app/global/middleware/account-status.testing';
 
 // A real Nest HTTP app built from the export app's own controller list and its own
 // ExportModule.configure() (the middleware wiring), with the global pipe, filter and cookie parser
@@ -49,10 +54,17 @@ const A_MERGED = `export/ex${EXP_A2}/final.pdf`;
 const A_LEGACY_ED = 'export/ed987/modified.pdf';
 const A_LEGACY_EX = 'export/ex1234/final_1.pdf';
 const B_SINGLE = 'export/ed7c0de7c0-de7c-4de7-8de7-c0de7c0de7c0/modified.pdf';
+const CASE_C = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+const EXP_A3 = 'e3e3e3e3-e3e3-4e3e-8e3e-e3e3e3e3e3e3';
+const EXP_C1 = 'ec1ec1ec-ec1e-4c1e-8c1e-c1ec1ec1ec1e';
+const SHARED = `export/ex${EXP_A3}/shared.pdf`;
 const exportsTable = [
     { id: EXP_A1, c: CASE_A, creator: MEMBER, paths: [A_SINGLE, A_PAGED, A_LEGACY_ED, A_LEGACY_EX] },
     { id: EXP_A2, c: CASE_A, creator: COLLEAGUE, paths: [A_MERGED] },
     { id: EXP_B1, c: CASE_B, creator: STRANGER, paths: [B_SINGLE] },
+    // One file recorded by exports of two cases MEMBER is on (CASE_A and CASE_C): granted through either case.
+    { id: EXP_A3, c: CASE_A, creator: MEMBER, paths: [SHARED] },
+    { id: EXP_C1, c: CASE_C, creator: MEMBER, paths: [SHARED] },
 ];
 // Case-data exports (OutputDataExport). DX_LEFT: MEMBER made it on CASE_B, a case MEMBER has since
 // been taken off (MEMBER is not on CASE_B's team).
@@ -64,20 +76,31 @@ const dataExportsTable = [
     { id: DX_LEFT, c: CASE_B, creator: MEMBER },
     { id: DX_ADMIN, c: CASE_B, creator: ADMIN },
 ];
-const team = [{ u: MEMBER, c: CASE_A }, { u: COLLEAGUE, c: CASE_A }, { u: STRANGER, c: CASE_B }];
+const team = [{ u: MEMBER, c: CASE_A }, { u: COLLEAGUE, c: CASE_A }, { u: STRANGER, c: CASE_B }, { u: MEMBER, c: CASE_C }];
 const admins = new Set([ADMIN]);
 const docCase: Record<string, string> = { [DOC_A]: CASE_A, [DOC_B]: CASE_B };
 const member = (u: string, c: string) => team.some((t) => t.u === u && t.c === c);
-const row = (bAllowed: boolean) => ({ success: true, data: [{ bAllowed }] });
+const row = (bAllowed: boolean, extra: Record<string, unknown> = {}) => ({ success: true, data: [{ bAllowed, ...extra }] });
+
+// Export / Download (ED) per user and case, as et_pm_get_user_permission answers it (null jPermission = global admin).
+const edDenied = new Set<string>(); // `${user}|${case}`
+const edSwitch = { on: false };
+const executeRef = jest.fn(async (fn: string, p: any) => (fn === 'pm_get_user_permission'
+    ? { success: true, data: [[{ msg: 1, jPermission: admins.has(p.nMasterid) ? null : (edDenied.has(`${p.nMasterid}|${p.nCaseid}`) ? ['ED'] : null),
+        jEnforced: edSwitch.on ? ['ED'] : [] }]] }
+    : { success: true, data: [] }));
 
 const lookups = async (sql: string, p: any[]) => {
     if (sql === EXPORT_KEY_ACCESS_SQL) {
         const [u, key] = p;
-        return row(exportsTable.some((e) => e.paths.includes(key) && (admins.has(u) || member(u, e.c))));
+        const recorded = exportsTable.filter((e) => e.paths.includes(key));
+        const aCases = [...new Set(recorded.filter((e) => member(u, e.c)).map((e) => e.c))];
+        return row(recorded.some((e) => admins.has(u) || member(u, e.c)), { bAdmin: admins.has(u), aCases });
     }
     if (sql === EXPORT_RERUN_ACCESS_SQL) {
         const [u, id] = p;
-        return row(exportsTable.some((e) => e.id === id && e.creator === u && (admins.has(u) || member(u, e.c))));
+        return row(exportsTable.some((e) => e.id === id && e.creator === u && (admins.has(u) || member(u, e.c))),
+            { bAdmin: admins.has(u), nCaseid: exportsTable.find((e) => e.id === id)?.c ?? null });
     }
     if (sql === CASE_ACCESS_SQL) {
         const [u, c, s] = p;
@@ -87,15 +110,28 @@ const lookups = async (sql: string, p: any[]) => {
         const [c, ids] = p;
         return row(!ids.some((id: string) => id in docCase && docCase[id] !== c));
     }
-    if (sql.includes('"OutputDataExport"')) {
+    // the access limit's look-up of the case an export file belongs to (only asked while CASE_ACCESS_ENFORCE is on)
+    if (sql === EXPORT_KEY_CASES_SQL) return { success: true, data: exportsTable.filter((e) => e.paths.includes(p[0])).map((e) => ({ nCaseid: e.c })) };
+    if (sql === DATA_EXPORT_RERUN_ACCESS_SQL) {
         const [u, id] = p;
-        return row(dataExportsTable.some((e) => e.id === id && e.creator === u && (admins.has(u) || member(u, e.c))));
+        return row(dataExportsTable.some((e) => e.id === id && e.creator === u && (admins.has(u) || member(u, e.c))),
+            { bAdmin: admins.has(u), nCaseid: dataExportsTable.find((e) => e.id === id)?.c ?? null });
+    }
+    if (sql === DATA_EXPORT_READ_ACCESS_SQL) {
+        const [u, id] = p;
+        return row(dataExportsTable.some((e) => e.id === id && (admins.has(u) || member(u, e.c))),
+            { bAdmin: admins.has(u), nCaseid: dataExportsTable.find((e) => e.id === id)?.c ?? null });
+    }
+    // the access limit's look-up of a case-data export's case (only asked while CASE_ACCESS_ENFORCE is on)
+    if (sql === DATA_EXPORT_CASE_SQL) {
+        return { success: true, data: dataExportsTable.filter((e) => e.id === p[0]).map((e) => ({ nCaseid: e.c })) };
     }
     return { success: false, error: 'unexpected SQL' };
 };
+const gate = { check: jest.fn(async (..._args: unknown[]): Promise<any> => ({ kind: 'pass' })) };
 const rowQuery = jest.fn(lookups);
-const db = { rowQuery, executeRef: jest.fn(async () => ({ success: true, data: [] })) };
-const boundBrowser = async (key: string) => JSON.stringify(BROWSERS[key.replace('user/', '')] ?? null);
+const db = { rowQuery, executeRef };
+const boundBrowser = withActiveAccountCache(async (key: string) => JSON.stringify(BROWSERS[key.replace('user/', '')] ?? null));
 const rds = {
     getValue: jest.fn(boundBrowser),
     deleteValue: jest.fn(),
@@ -110,6 +146,7 @@ const exportFileService = {
 const dataExportService = {
     createExport: jest.fn(async (body: any) => ({ msg: 1, nExportid: 'data-export', nMasterid: body.nMasterid })),
     regenerate: jest.fn(async (body: any) => ({ msg: 1, nExportid: body.nExportid })),
+    getUrl: jest.fn(async () => ({ cUrl: 'https://spaces.example/data.xlsx?sig=x' })),
 };
 
 @Module({
@@ -119,6 +156,7 @@ const dataExportService = {
         { provide: ExportFileService, useValue: exportFileService },
         { provide: DataExportService, useValue: dataExportService },
         { provide: DbService, useValue: db },
+        { provide: CaseAccessGateService, useValue: gate },
         { provide: RedisDbService, useValue: rds },
         { provide: ConfigService, useValue: { get: (k: string) => (k === 'JWT_SECRET' ? SECRET : undefined) } },
     ],
@@ -378,5 +416,232 @@ describe('export app: sign-in and gates', () => {
             }
             expect(dataExportService.regenerate).not.toHaveBeenCalled();
         });
+
+        it('data/url: hands a member of the export\'s case (or an admin) a URL; refuses anyone else and mints none', async () => {
+            expect((await http().get('/data/url').query({ nExportid: DX_A }).set(bearer(MEMBER))).status).toBe(200);
+            expect((await http().get('/data/url').query({ nExportid: DX_ADMIN }).set(bearer(ADMIN))).status).toBe(200);
+            expect(dataExportService.getUrl).toHaveBeenCalledWith(expect.objectContaining({ nExportid: DX_A, nMasterid: MEMBER }));
+            dataExportService.getUrl.mockClear();
+            for (const [user, nExportid] of [[MEMBER, DX_LEFT], [STRANGER, DX_A], [MEMBER, 'dddddddd-dddd-4ddd-8ddd-dddddddddddd']]) {
+                const res = await http().get('/data/url').query({ nExportid }).set(bearer(user));
+                expect({ user, nExportid, status: res.status }).toEqual({ user, nExportid, status: 403 });
+            }
+            expect(dataExportService.getUrl).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('Export / Download (ED): denied and switched on, every export route refuses', () => {
+        const ED_TEXT = 'You do not have permission to export or download from this case.';
+        /** The export routes MEMBER may use in CASE_A today. */
+        const ED_CALLS: Array<[string, () => request.Test]> = [
+            ['GET /download', () => http().get(fileUrl(A_MERGED)).set(bearer(MEMBER))],
+            ['POST /export-file/exportwithannot', () => http().post('/export-file/exportwithannot').set(bearer(MEMBER)).send(annotBody(CASE_A, [DOC_A]))],
+            ['POST /export-file/retryexport', () => http().post('/export-file/retryexport').set(bearer(MEMBER)).send({ nExportid: EXP_A1 })],
+            ['POST /data/export', () => http().post('/data/export').set(bearer(MEMBER)).send({ nCaseid: CASE_A, cType: 'doclinks', cFormat: 'xlsx' })],
+            ['POST /data/regenerate', () => http().post('/data/regenerate').set(bearer(MEMBER)).send({ nExportid: DX_A })],
+            ['GET /data/url', () => http().get('/data/url').query({ nExportid: DX_A }).set(bearer(MEMBER))],
+        ];
+        const work = () => exportService.downloadFile.mock.calls.length + exportFileService.exportWithannot.mock.calls.length
+            + exportFileService.startExportProcess.mock.calls.length + dataExportService.createExport.mock.calls.length
+            + dataExportService.regenerate.mock.calls.length + dataExportService.getUrl.mock.calls.length;
+
+        afterEach(() => {
+            edDenied.clear();
+            edSwitch.on = false;
+        });
+
+        it('refuses MEMBER with 403 and the owner sentence on every route, and starts no work', async () => {
+            edDenied.add(`${MEMBER}|${CASE_A}`);
+            edSwitch.on = true;
+            for (const [name, call] of ED_CALLS) {
+                const res = await call();
+                expect({ name, status: res.status }).toEqual({ name, status: 403 });
+                expect(JSON.stringify(res.body)).toContain(ED_TEXT);
+            }
+            expect(work()).toBe(0);
+            for (const args of executeRef.mock.calls) expect(args).toEqual(['pm_get_user_permission', { nCaseid: CASE_A, nMasterid: MEMBER }]);
+            expect(executeRef).toHaveBeenCalledTimes(ED_CALLS.length);
+        });
+
+        it('works exactly as today with the switch off, or with ED not denied', async () => {
+            edDenied.add(`${MEMBER}|${CASE_A}`);
+            for (const [name, call] of ED_CALLS) expect({ name, ok: (await call()).status < 300 }).toEqual({ name, ok: true });
+            edDenied.clear();
+            edSwitch.on = true;
+            for (const [name, call] of ED_CALLS) expect({ name, ok: (await call()).status < 300 }).toEqual({ name, ok: true });
+            // exportwithannot also starts its export process: 7 pieces of work per round.
+            expect(work()).toBe(2 * (ED_CALLS.length + 1));
+        });
+
+        it('never refuses a global admin', async () => {
+            edSwitch.on = true;
+            expect((await http().get(fileUrl(B_SINGLE)).set(bearer(ADMIN))).status).toBe(200);
+            expect((await http().post('/data/export').set(bearer(ADMIN)).send({ nCaseid: CASE_B, cType: 'doclinks', cFormat: 'xlsx' })).status).toBe(201);
+            expect((await http().get('/data/url').query({ nExportid: DX_ADMIN }).set(bearer(ADMIN))).status).toBe(200);
+        });
+
+        it("gives a non-member today's answer, without reading the permission", async () => {
+            edDenied.add(`${STRANGER}|${CASE_A}`);
+            edSwitch.on = true;
+            for (const res of [await http().get(fileUrl(A_SINGLE)).set(bearer(STRANGER)),
+                await http().post('/data/export').set(bearer(STRANGER)).send({ nCaseid: CASE_A, cType: 'doclinks', cFormat: 'xlsx' }),
+                await http().post('/export-file/retryexport').set(bearer(STRANGER)).send({ nExportid: EXP_A1 })]) {
+                expect(res.status).toBe(403);
+                expect(JSON.stringify(res.body)).not.toContain(ED_TEXT);
+            }
+            expect(executeRef).not.toHaveBeenCalled();
+            expect(work()).toBe(0);
+        });
+
+        it('a file recorded by exports of two of the caller\'s cases: served if one case allows ED, refused if none does', async () => {
+            edSwitch.on = true;
+            edDenied.add(`${MEMBER}|${CASE_A}`);
+            expect((await http().get(fileUrl(SHARED)).set(bearer(MEMBER))).status).toBe(200);
+            edDenied.clear();
+            edDenied.add(`${MEMBER}|${CASE_C}`);
+            expect((await http().get(fileUrl(SHARED)).set(bearer(MEMBER))).status).toBe(200);
+            edDenied.add(`${MEMBER}|${CASE_A}`);
+            const res = await http().get(fileUrl(SHARED)).set(bearer(MEMBER));
+            expect(res.status).toBe(403);
+            expect(JSON.stringify(res.body)).toContain(ED_TEXT);
+            expect(exportService.downloadFile).toHaveBeenCalledTimes(2);
+        });
+
+        it('fails closed (503) when the export-file gate answers a member with no case and no admin flag', async () => {
+            edSwitch.on = true;
+            rowQuery.mockResolvedValueOnce({ success: true, data: [{ bAllowed: true, bAdmin: false, aCases: [] }] } as any);
+            expect((await http().get(fileUrl(A_SINGLE)).set(bearer(MEMBER))).status).toBe(503);
+            expect(exportService.downloadFile).not.toHaveBeenCalled();
+        });
+
+        it('order: an ended member who is also ED-denied gets the "access ended" answer, not the ED 403', async () => {
+            const saved = process.env.CASE_ACCESS_ENFORCE;
+            process.env.CASE_ACCESS_ENFORCE = 'true';
+            gate.check.mockImplementation(async () => ({ kind: 'ended', nCaseid: CASE_A }));
+            edDenied.add(`${MEMBER}|${CASE_A}`);
+            edSwitch.on = true;
+            try {
+                for (const [name, call] of ED_CALLS) {
+                    const res = await call();
+                    expect({ name, status: res.status }).toEqual({ name, status: 403 });
+                    expect({ name, cCode: JSON.parse(res.body.detailedError ?? '{}').cCode }).toEqual({ name, cCode: 'case_access_ended' });
+                }
+                expect(executeRef).not.toHaveBeenCalled();
+                expect(work()).toBe(0);
+            } finally {
+                gate.check.mockImplementation(async () => ({ kind: 'pass' }));
+                if (saved === undefined) delete process.env.CASE_ACCESS_ENFORCE; else process.env.CASE_ACCESS_ENFORCE = saved;
+            }
+        });
+        it('refuses with 503 and starts no work when the permission read fails', async () => {
+            for (const [name, call] of ED_CALLS) {
+                executeRef.mockResolvedValueOnce({ success: false, error: 'db down' } as any);
+                const res = await call();
+                expect({ name, status: res.status }).toEqual({ name, status: 503 });
+            }
+            expect(work()).toBe(0);
+        });
+    });
+    describe('per-case access limit (switch on, the gate says the caller access has ended)', () => {
+        const saved = process.env.CASE_ACCESS_ENFORCE;
+        beforeEach(() => { process.env.CASE_ACCESS_ENFORCE = 'true'; gate.check.mockImplementation(async () => ({ kind: 'ended', nCaseid: CASE_A })); });
+        afterEach(() => {
+            gate.check.mockImplementation(async () => ({ kind: 'pass' }));
+            if (saved === undefined) delete process.env.CASE_ACCESS_ENFORCE; else process.env.CASE_ACCESS_ENFORCE = saved;
+        });
+
+        it('GET /download: an ended member gets the 403 body and the file is never opened', async () => {
+            const res = await http().get(fileUrl(A_SINGLE)).set(bearer(MEMBER));
+            expect(res.status).toBe(403);
+            // The app's HttpErrorFilter wraps the exception body: it travels as JSON text in detailedError.
+            expect(res.body).toMatchObject({ statusCode: 403, message: 'Your access to this case has ended.' });
+            expect(JSON.parse(res.body.detailedError)).toEqual({ message: 'Your access to this case has ended.', cCode: 'case_access_ended', nCaseid: CASE_A });
+            expect(exportService.downloadFile).not.toHaveBeenCalled();
+        });
+
+        it('an admin is not asked and is served; with the switch off an ended member is served', async () => {
+            const res = await http().get(fileUrl(A_SINGLE)).set(bearer(ADMIN));
+            expect(res.status).toBe(200);
+            expect(gate.check).not.toHaveBeenCalled();
+            delete process.env.CASE_ACCESS_ENFORCE;
+            expect((await http().get(fileUrl(A_SINGLE)).set(bearer(MEMBER))).status).toBe(200);
+            expect(gate.check).not.toHaveBeenCalled();
+        });
+    });
+});
+
+@Module({
+    controllers: Reflect.getMetadata('controllers', ExportModule),
+    providers: [...Reflect.getMetadata('providers', HarnessModule), { provide: APP_INTERCEPTOR, useClass: CaseAccessInterceptor }],
+})
+class InterceptedHarnessModule implements NestModule {
+    configure(consumer: MiddlewareConsumer) {
+        (ExportModule.prototype as any).configure?.call(this, consumer);
+    }
+}
+
+describe('export app: a person whose access has not ended (switch on, the gate answers pass)', () => {
+    let app: INestApplication;
+    const saved = process.env.CASE_ACCESS_ENFORCE;
+    beforeAll(async () => {
+        jest.spyOn(console, 'log').mockImplementation(() => undefined);
+        jest.spyOn(console, 'error').mockImplementation(() => undefined);
+        const moduleRef = await Test.createTestingModule({ imports: [HarnessModule] }).compile();
+        app = moduleRef.createNestApplication({ logger: false });
+        app.use(cookieParser());
+        app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
+        app.useGlobalFilters(new HttpErrorFilter());
+        await app.init();
+    });
+    afterAll(async () => { await app?.close(); jest.restoreAllMocks(); });
+    beforeEach(() => { jest.clearAllMocks(); process.env.CASE_ACCESS_ENFORCE = 'true'; gate.check.mockImplementation(async () => ({ kind: 'pass' })); });
+    afterEach(() => { if (saved === undefined) delete process.env.CASE_ACCESS_ENFORCE; else process.env.CASE_ACCESS_ENFORCE = saved; });
+
+    it('GET /download: a non-admin member is served, and the gate was asked', async () => {
+        const res = await request(app.getHttpServer()).get(fileUrl(A_SINGLE)).set(bearer(MEMBER));
+        expect(res.status).toBe(200);
+        expect(gate.check).toHaveBeenCalled();
+        expect(exportService.downloadFile).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('export app: CaseAccessInterceptor registered as in the app module (switch on)', () => {
+    let app: INestApplication;
+    const saved = process.env.CASE_ACCESS_ENFORCE;
+    beforeAll(async () => {
+        jest.spyOn(console, 'log').mockImplementation(() => undefined);
+        jest.spyOn(console, 'error').mockImplementation(() => undefined);
+        jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const moduleRef = await Test.createTestingModule({ imports: [InterceptedHarnessModule] }).compile();
+        app = moduleRef.createNestApplication({ logger: false });
+        app.use(cookieParser());
+        app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
+        app.useGlobalFilters(new HttpErrorFilter());
+        await app.init();
+    });
+    afterAll(async () => { await app?.close(); jest.restoreAllMocks(); });
+    beforeEach(() => { jest.clearAllMocks(); process.env.CASE_ACCESS_ENFORCE = 'true'; });
+    afterEach(() => {
+        gate.check.mockImplementation(async () => ({ kind: 'pass' }));
+        if (saved === undefined) delete process.env.CASE_ACCESS_ENFORCE; else process.env.CASE_ACCESS_ENFORCE = saved;
+    });
+    const send = () => request(app.getHttpServer()).post('/export-file/exportwithannot').set(bearer(MEMBER)).send(annotBody(CASE_A, [DOC_A]));
+
+    it('ended: the interceptor answers the 403 wire body before the handler or any helper query runs', async () => {
+        gate.check.mockImplementation(async () => ({ kind: 'ended', nCaseid: CASE_A }));
+        const res = await send();
+        expect(res.status).toBe(403);
+        expect(res.body).toMatchObject({ statusCode: 403, message: 'Your access to this case has ended.' });
+        expect(JSON.parse(res.body.detailedError)).toEqual({ message: 'Your access to this case has ended.', cCode: 'case_access_ended', nCaseid: CASE_A });
+        expect(exportFileService.exportWithannot).not.toHaveBeenCalled();
+        expect(rowQuery).not.toHaveBeenCalled();
+    });
+
+    it('pass: the handler runs', async () => {
+        gate.check.mockImplementation(async () => ({ kind: 'pass' }));
+        const res = await send();
+        expect(res.status).toBe(201);
+        expect(gate.check).toHaveBeenCalled();
+        expect(exportFileService.exportWithannot).toHaveBeenCalledTimes(1);
     });
 });

@@ -8,6 +8,7 @@ import {
   QUICK_MARK_OWNER_SQL,
   QUICK_MARK_SESSION_CHECK_FAILED,
   QUICK_MARK_SESSION_SQL,
+  QUICK_MARKS_EXISTING_SQL,
 } from './quick-mark';
 
 const CASE = '11111111-1111-4111-8111-111111111111';
@@ -44,6 +45,12 @@ describe('quick-mark SQL', () => {
   it('reads the owner of one quick mark by nHid', () => {
     expect(QUICK_MARK_OWNER_SQL).toContain('FROM "RHighlights" WHERE "nHid" = $1::uuid');
     expect(QUICK_MARK_OWNER_SQL).toContain('AS "nUserid"');
+  });
+
+  it('Task 26 fix round 1: lists which of several quick marks still exist, by nHid ($1 uuid[]), whatever their case', () => {
+    expect(QUICK_MARKS_EXISTING_SQL).toContain('FROM "RHighlights" h WHERE h."nHid" = ANY($1::uuid[])');
+    expect(QUICK_MARKS_EXISTING_SQL).toContain('AS "nHid"');
+    expect(QUICK_MARKS_EXISTING_SQL).not.toContain('nCaseid');
   });
 });
 

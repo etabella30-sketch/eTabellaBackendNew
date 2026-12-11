@@ -1,4 +1,6 @@
 import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
+import { APP_INTERCEPTOR } from '@nestjs/core';
+import { CaseAccessInterceptor, CaseAccessModule } from '@app/global/case-access';
 import { ExportController } from './export.controller';
 import { ExportService } from './export.service';
 import { ExportFileController } from './controllers/export-file/export-file.controller';
@@ -30,6 +32,8 @@ import { DownloadTicketController } from 'apps/download/src/controllers/download
 
 @Module({
   imports: [
+    // Per-case access limit: the cached gate the case-limit helpers (auth/*-access.ts) ask (inert unless CASE_ACCESS_ENFORCE is 'true').
+    CaseAccessModule,
     // KafkaSharedModule,
     KafkaModule.register('etabella-export', 'export-group'),
     // CommonModule mounts the shared team-users route; its kernel ports come from here (shared-libraries plan Phase 5).
@@ -67,7 +71,7 @@ import { DownloadTicketController } from 'apps/download/src/controllers/download
 
   ],
   controllers: [ExportController, ExportFileController, DataExportController, DownloadTicketController],
-  providers: [ExportService, ExportFileService, KafkaGlobalService, UtilityService, ScaleannotsService, ScalecontentService,
+  providers: [ExportService, { provide: APP_INTERCEPTOR, useClass: CaseAccessInterceptor }, ExportFileService, KafkaGlobalService, UtilityService, ScaleannotsService, ScalecontentService,
     LogService,exportProcessor,
     DataExportService, DataExportProcessor, DataExportRenderer
   ],

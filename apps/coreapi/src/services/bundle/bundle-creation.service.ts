@@ -1,7 +1,7 @@
 import { DbService } from '@app/global/db/pg/db.service';
-import { Injectable, InternalServerErrorException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, InternalServerErrorException, Optional } from '@nestjs/common';
 import { BundleDetailReq, BundleDetailRes, BundleLinksReq, BundleLinksRes, BundleReq, BundleRes, BundleSearchReq, BundleSearchRes, BundleIndexReq, BundleUploadReq, BundlesPermissionReq, BundlesPermissionRes, BundletabReq, BundletabRes, BundletagReq, BundletagRes, FileLinkReq, SectionReq, SectionRes, TeamUsersReq, TeamUsersRes, bundleTypesReq, bundleTypesRes, checkIssuetagReq, deleteRecentReq, deleteRecentRes, displayReq, filedataReq, filedataRes, pagginationReq, pagginationRes, recentFileReq, recentFileRes, shareSectionbundleReq, getbundleSharedReq, shareUserbundleReq, displayFilesReq, getFileids, getFiletypes, insertRecentReq, insertRecentRes, } from '../../interfaces/bundle.interface';
-import { BundleBuildReq, BundleBuildRes, DeleteBundlesReq, DeleteBundlesRes, downloadChangeSerialReq, downloadSFileReq, downloadSFileRes, FileRenameReq, FileRenameRes, PasteBundlesReq, PasteBundlesRes, PermissionReq, PermissionRes, SectionBuildReq, SectionBuildRes, UndoBundlesReq, UndoBundlesRes, updateBundleDetailReq, updateBundleDetailRes, updateBundleReq, updateBundleRes, updateTabReq, UserSectionBuildReq, } from '../../interfaces/bundle.management';
+import { BundleBuildReq, BundleBuildRes, DeleteBundlesReq, DeleteBundlesRes, downloadChangeSerialReq, downloadSFileReq, downloadSFileRes, FileRenameReq, FileRenameRes, PasteBundlesReq, PasteBundlesRes, PermissionReq, PermissionRes, SectionBuildReq, SectionBuildRes, UndoBundlesReq, UndoBundlesRes, updateBundleDetailReq, updateBundleDetailRes, updateBundleReq, updateBundleRes, updateTabReq, updateTabsReq, paginationOverviewReq, paginationFilesReq, PAGINATION_FILES_MAX, moveCopyFilesReq, MOVE_COPY_MAX, updateDetailsReq, updateDetailsFile, UPDATE_DETAILS_MAX, UserSectionBuildReq, } from '../../interfaces/bundle.management';
 import { Queue } from 'bull';
 import { InjectQueue } from '@nestjs/bull';
 import { LogService } from '@app/global/utility/log/log.service';
@@ -10,7 +10,15 @@ import { linkexplorerReq } from '../../interfaces/individual.interface';
 import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
 import { SavedSearchDeleteReq, SavedSearchListReq, SavedSearchSaveReq, SavedSearchRes } from '../../interfaces/savedsearch.interface';
 import { assertCanCreateUserSection } from './section-create-gate';
+import { assertCanInsertRecent, filterRecentFiles } from './recent-files-gate';
 import { addedShareRecipients } from '@app/permissions/share-notifications';
+import { unsafeDocumentSearchQuery } from '@app/api-kernel';
+import { SAVED_SEARCH_OWNER_SESSION_ASSIGNED_SQL } from '@app/permissions';
+import { assertCanChangeCaseObjectsAsTeam, CaseAccessGateService } from '@app/global/case-access';
+
+/** The refusal of DELETE bundles/saved-search for a caller the case-team rule refuses (Task 26). */
+const SAVED_SEARCH_DELETE_REFUSED = 'You are not permitted to delete this saved search';
+import { isCaseAdmin } from '@app/global/middleware/case.admin.middleware';
 
 @Injectable()
 export class BundleCreationService {
@@ -29,6 +37,10 @@ export class BundleCreationService {
         @InjectQueue('delete-files') private deleteFileQueue: Queue,
         @InjectQueue('copy-files') private copyFileQueue: Queue, private readonly logService: LogService,
         private utility: UtilityService,
+        // gate: Nest injects it (CaseAccessGateService, the global CaseAccessModule of CoreapiModule). @Optional() lets a
+        // spec that builds the service by hand leave it out: the access limit then cannot pass while CASE_ACCESS_ENFORCE
+        // is on (fails closed, 503), as coreapi FactService.
+        @Optional() private readonly gate?: CaseAccessGateService,
     ) {
 
     }
@@ -50,6 +62,11 @@ export class BundleCreationService {
 
     /** Soft-delete a saved search the user owns. */
     async deleteSavedSearch(body: SavedSearchDeleteReq): Promise<SavedSearchRes> {
+        // Task 26 (C1 writes, audit §3.2): et_savedsearch_delete soft-deletes for the search's owner in any case. Before
+        // it, the token user (nMasterid, stamped by JwtMiddleware) must be a platform admin, an ACTIVE member of the
+        // search's case, or its owner assigned to a session of that case; then the access limit of that case (403 / 503;
+        // a failed look-up 500). The SP's owner rule still runs after.
+        await assertCanChangeCaseObjectsAsTeam(this.gate, this.db, 'savedSearch', body?.nMasterid, [body?.nSearchid], SAVED_SEARCH_OWNER_SESSION_ASSIGNED_SQL, SAVED_SEARCH_DELETE_REFUSED);
         const res = await this.db.executeRef('savedsearch_delete', body);
         if (res.success) return res.data[0]?.[0] ?? { msg: 1 };
         return { msg: -1, value: 'Failed to delete', error: res.error };
@@ -66,6 +83,8 @@ export class BundleCreationService {
     }
 
     async getSearchedBundles(body: bundleTypesReq): Promise<any> {
+        // et_admin_searched_bundles glues contentType and parts of the filter into its SQL (security finding V3).
+        if (unsafeDocumentSearchQuery(body as unknown as Record<string, unknown>)) throw new BadRequestException({ msg: -1, value: 'This request is not valid.' });
         let res = await this.db.executeRef('admin_searched_bundles', body);
         if (res.success) {
             return res.data[0];
@@ -95,6 +114,8 @@ export class BundleCreationService {
 
 
     async getBundleTypes(body: bundleTypesReq): Promise<bundleTypesRes> {
+        // et_admin_bundles_filetypes glues contentType and parts of the filter into its SQL (security finding V3).
+        if (unsafeDocumentSearchQuery(body as unknown as Record<string, unknown>)) throw new BadRequestException({ msg: -1, value: 'This request is not valid.' });
         let res = await this.db.executeRef('admin_bundles_filetypes', body);
         if (res.success) {
             return res.data[0];
@@ -153,66 +174,32 @@ export class BundleCreationService {
     }
 
 
-    async deleteBundles(body: DeleteBundlesReq): Promise<DeleteBundlesRes> {
-        debugger;
-        let res = await this.db.executeRef('delete_bundles', body);
-        if (res.success) {
-            const files = res.data[0][0]["jDelfiles"] || [];
-            this.sendNotification(body.nMasterid, body.nCaseid, true, 0)
-            if (files.length) {
-                await this.deleteFileQueue.add({ jFiles: files }, { removeOnComplete: true, removeOnFail: true, timeout: 1000 * 60 * 60 * 1, attempts: 3, backoff: 1000 * 60 * 5 }); //
-            }
-
-            return res.data[0][0];
-        } else {
-            return { msg: -1, value: 'Failed to update', error: res.error }
-        }
+    /**
+     * The four legacy routes deletebundles, copybundles, cutbundles and undobundles are switched off (security
+     * findings V1 / V2, owner's decision 2026-12-08). Their procedures (et_delete_bundles, et_copy_bundles,
+     * et_cut_bundles, et_undo_bundles) act on file and folder ids alone, with no case, owner or role check, so any
+     * signed-in account could delete, copy or move the documents of any case. No 3.0 screen calls them: Admin > Case >
+     * Documents uses moveFiles / copyFiles below, which check the caller and every id. Nobody is let through here,
+     * super admin included; a route that is needed again must come back with its own checks.
+     */
+    private refuseLegacyBundleRoute(): never {
+        throw new ForbiddenException({ msg: -1, value: 'This action is no longer available.' });
     }
 
-
-    async copyBundles(body: PasteBundlesReq): Promise<PasteBundlesRes> {
-        let res = await this.db.executeRef('copy_bundles', body)
-        if (res.success) {
-            console.log('Background task completed successfully');
-            try {
-                const files = res.data[0][0]["jCopyFiles"] || [];
-                if (files.length) {
-                    this.copyFileQueue.add({ jFiles: files }, { removeOnComplete: true, removeOnFail: false, timeout: 1000 * 60 * 60 * 1, attempts: 3, backoff: 1000 * 60 * 5 }).then(e => {
-                        console.log('copy added successfully');
-                    }).catch((e) => {
-                        console.error('error copy file', e);
-                    }); //
-                } else {
-                    console.log('No files to copy');
-                }
-            } catch (error) {
-                console.error('error copy file 2 ', error);
-            }
-
-            return { msg: 1, value: 'File paste is processing', data: res.data[0][0] };
-        } else {
-            console.error('Background task failed', res.error);
-            return { msg: -1, value: 'File paste is failed' };
-        };
+    async deleteBundles(_body: DeleteBundlesReq): Promise<DeleteBundlesRes> {
+        return this.refuseLegacyBundleRoute();
     }
 
-    async cutBundles(body: PasteBundlesReq): Promise<PasteBundlesRes> {
-        let res = await this.db.executeRef('cut_bundles', body);
-        if (res.success) {
-            return res.data[0][0];
-        } else {
-            return { msg: -1, value: 'Failed to paste', error: res.error }
-        }
+    async copyBundles(_body: PasteBundlesReq): Promise<PasteBundlesRes> {
+        return this.refuseLegacyBundleRoute();
     }
 
+    async cutBundles(_body: PasteBundlesReq): Promise<PasteBundlesRes> {
+        return this.refuseLegacyBundleRoute();
+    }
 
-    async undoBundles(body: UndoBundlesReq): Promise<UndoBundlesRes> {
-        let res = await this.db.executeRef('undo_bundles', body);
-        if (res.success) {
-            return res.data[0][0];
-        } else {
-            return { msg: -1, value: 'Failed to paste', error: res.error }
-        }
+    async undoBundles(_body: UndoBundlesReq): Promise<UndoBundlesRes> {
+        return this.refuseLegacyBundleRoute();
     }
 
     async updateBundleDetail(body: updateBundleDetailReq): Promise<updateBundleDetailRes> {
@@ -245,10 +232,183 @@ export class BundleCreationService {
     }
 
 
-    async getRecentFile(body: recentFileReq): Promise<recentFileRes> {
+    /**
+     * Admin > Case > Documents: save the tab references of many documents at once (inline "Edit tabs" and the Excel
+     * upload). Only a super admin or an admin of this case may; the procedure checks it again, refuses the whole list
+     * if any document is not in this case folder, and logs the old values (Batchlog / BatchlogDetail).
+     */
+    /**
+     * Admin > Case > Documents: page-numbering figures of one section (PDFs, numbered, not numbered, without a tab).
+     * Read only. Only a super admin or an admin of this case may; et_admin_pagination_overview checks it again and
+     * that the section belongs to the case.
+     */
+    async paginationOverview(query: paginationOverviewReq, isSuperAdmin: boolean): Promise<Record<string, unknown>> {
+        if (!isSuperAdmin && !(query.nMasterid && await isCaseAdmin(this.db, query.nCaseid, query.nMasterid))) {
+            throw new ForbiddenException({ msg: -1, value: 'Case Admin rights required' });
+        }
+        const res = await this.db.executeRef('admin_pagination_overview', {
+            nCaseid: query.nCaseid,
+            nSectionid: query.nSectionid,
+            nMasterid: query.nMasterid,
+        });
+        const row = res.success ? res.data?.[0]?.[0] : null;
+        return row ?? { msg: -1, value: 'Failed to read the page numbering figures' };
+    }
+
+    /**
+     * Admin > Case > Documents: the files behind "not paginated" / "without a tab reference" of the pagination strip,
+     * each with the folders it is in (top folder first). Read only; same rights as paginationOverview, checked again
+     * by et_admin_pagination_files. At most PAGINATION_FILES_MAX files; `total` is how many there are in all.
+     */
+    async paginationFiles(query: paginationFilesReq, isSuperAdmin: boolean): Promise<Record<string, unknown>> {
+        if (!isSuperAdmin && !(query.nMasterid && await isCaseAdmin(this.db, query.nCaseid, query.nMasterid))) {
+            throw new ForbiddenException({ msg: -1, value: 'Case Admin rights required' });
+        }
+        const res = await this.db.executeRef('admin_pagination_files', {
+            nCaseid: query.nCaseid,
+            nSectionid: query.nSectionid,
+            nMasterid: query.nMasterid,
+            cState: query.cState,
+            nLimit: PAGINATION_FILES_MAX,
+        });
+        if (!res.success) return { msg: -1, value: 'Failed to read the files' };
+        const rows: Record<string, unknown>[] = res.data?.[0] ?? [];
+        if (rows[0] && rows[0]['msg'] !== 1) return rows[0];
+        return {
+            msg: 1,
+            total: Number(rows[0]?.['nTotal'] ?? 0),
+            files: rows.map(r => ({
+                nBundledetailid: r['nBundledetailid'], nBundleid: r['nBundleid'] ?? null, cFilename: r['cFilename'],
+                cTab: r['cTab'] ?? null, cPage: r['cPage'] ?? null, jPath: r['jPath'] ?? [],
+            })),
+        };
+    }
+
+    async updateFileTabs(body: updateTabsReq, isSuperAdmin: boolean): Promise<updateBundleRes> {
+        if (!isSuperAdmin && !(body.nMasterid && await isCaseAdmin(this.db, body.nCaseid, body.nMasterid))) {
+            throw new ForbiddenException({ msg: -1, value: 'Case Admin rights required' });
+        }
+        const ids = body.jTabs.map(t => t.nBundledetailid.toLowerCase());
+        if (new Set(ids).size !== ids.length) {
+            throw new BadRequestException({ msg: -1, value: 'The same document is listed more than once.' });
+        }
+        const res = await this.db.executeRef('admin_update_bundle_tabs', {
+            nCaseid: body.nCaseid,
+            nSectionid: body.nSectionid,
+            nMasterid: body.nMasterid,
+            cSource: body.cSource ?? null,
+            jTabs: body.jTabs.map(t => ({ nBundledetailid: t.nBundledetailid, cTab: t.cTab })),
+        });
+        const row = res.success ? res.data?.[0]?.[0] : null;
+        return row ?? { msg: -1, value: 'Failed to update the tab references' };
+    }
+
+
+    /**
+     * Admin > Case > Documents "Edit columns": Bundle (folder reference), Tab, Name, Exhibit no. and Date of many rows of
+     * one section, all or nothing. Only a super admin or an admin of this case may; et_admin_update_bundle_details checks
+     * it again, keeps everything in the section, refuses clashing names and logs every change in the batch log.
+     */
+    async updateFileDetails(body: updateDetailsReq, isSuperAdmin: boolean): Promise<updateBundleRes> {
+        if (!isSuperAdmin && !(body.nMasterid && await isCaseAdmin(this.db, body.nCaseid, body.nMasterid))) {
+            throw new ForbiddenException({ msg: -1, value: 'Case Admin rights required' });
+        }
+        const count = body.jFiles.length + body.jFolders.length;
+        if (count < 1 || count > UPDATE_DETAILS_MAX) {
+            throw new BadRequestException({ msg: -1, value: `Send between 1 and ${UPDATE_DETAILS_MAX} rows at a time.` });
+        }
+        const files = body.jFiles.map(f => f.nBundledetailid.toLowerCase());
+        const folders = body.jFolders.map(f => f.nBundleid.toLowerCase());
+        if (new Set(files).size !== files.length || new Set(folders).size !== folders.length) {
+            throw new BadRequestException({ msg: -1, value: 'The same file or folder is listed more than once.' });
+        }
+        const pick = (f: updateDetailsFile) => {
+            const out: Record<string, string> = { nBundledetailid: f.nBundledetailid };
+            for (const k of ['cTab', 'cFilename', 'cExhibitno', 'dIntrestDt'] as const) if (typeof f[k] === 'string') out[k] = f[k];
+            return out;
+        };
+        const res = await this.db.executeRef('admin_update_bundle_details', {
+            nCaseid: body.nCaseid,
+            nSectionid: body.nSectionid,
+            nMasterid: body.nMasterid,
+            cSource: body.cSource ?? null,
+            jFiles: body.jFiles.map(pick),
+            jFolders: body.jFolders.map(f => ({ nBundleid: f.nBundleid, cBundletag: f.cBundletag })),
+        });
+        const row = res.success ? res.data?.[0]?.[0] : null;
+        return row ?? { msg: -1, value: 'Failed to save the changes' };
+    }
+
+
+    /**
+     * Admin > Case > Documents "Move to": files and folders to a folder of the same case. Only a super admin or an admin
+     * of this case may; et_admin_move_bundles checks it again, keeps everything in the case, moves whole trees, refuses
+     * same names and never widens access. Unlike the legacy cutbundles it trusts nothing from the caller.
+     */
+    async moveFiles(body: moveCopyFilesReq, isSuperAdmin: boolean): Promise<updateBundleRes> {
+        await this.assertMoveCopy(body, isSuperAdmin);
+        const res = await this.db.executeRef('admin_move_bundles', this.moveCopyParams(body));
+        const row = res.success ? res.data?.[0]?.[0] : null;
+        return row ?? { msg: -1, value: 'Failed to move' };
+    }
+
+    /**
+     * Admin > Case > Documents "Copy to": same checks as moveFiles (et_admin_copy_bundles), then the stored files are
+     * copied by the existing copy-files queue. The copies exist in the list at once; their files follow.
+     */
+    async copyFiles(body: moveCopyFilesReq, isSuperAdmin: boolean): Promise<updateBundleRes> {
+        await this.assertMoveCopy(body, isSuperAdmin);
+        const res = await this.db.executeRef('admin_copy_bundles', this.moveCopyParams(body));
+        const row = res.success ? res.data?.[0]?.[0] : null;
+        if (!row) return { msg: -1, value: 'Failed to copy' };
+        if (row.msg !== 1) return row;
+        const { jCopyFiles, ...answer } = row;
+        const files = Array.isArray(jCopyFiles) ? jCopyFiles : [];
+        if (files.length) {
+            try {
+                await this.copyFileQueue.add({ jFiles: files }, { removeOnComplete: true, removeOnFail: false, timeout: 1000 * 60 * 60, attempts: 3, backoff: 1000 * 60 * 5 });
+            } catch (error) {
+                // The rows are saved; the files can be copied again from CopyFileLog. Say so instead of hiding it.
+                this.logService.error(`copyfiles: queue add failed for ${files.length} file(s): ${(error as Error)?.message}`, 'copyfile');
+                return { ...answer, msg: 1, value: 'Copied, but the files could not be queued for copying. Tell support.' };
+            }
+        }
+        return answer;
+    }
+
+    private async assertMoveCopy(body: moveCopyFilesReq, isSuperAdmin: boolean): Promise<void> {
+        if (!isSuperAdmin && !(body.nMasterid && await isCaseAdmin(this.db, body.nCaseid, body.nMasterid))) {
+            throw new ForbiddenException({ msg: -1, value: 'Case Admin rights required' });
+        }
+        const count = body.jFolders.length + body.jFiles.length;
+        if (count < 1 || count > MOVE_COPY_MAX) {
+            throw new BadRequestException({ msg: -1, value: `Pick between 1 and ${MOVE_COPY_MAX} files or folders at a time.` });
+        }
+        for (const list of [body.jFolders, body.jFiles]) {
+            const ids = list.map(id => id.toLowerCase());
+            if (new Set(ids).size !== ids.length) {
+                throw new BadRequestException({ msg: -1, value: 'The same file or folder is listed more than once.' });
+            }
+        }
+    }
+
+    private moveCopyParams(body: moveCopyFilesReq): Record<string, unknown> {
+        return {
+            nMasterid: body.nMasterid,
+            nCaseid: body.nCaseid,
+            nToSectionid: body.nToSectionid,
+            nToBundleid: body.nToBundleid ?? null,
+            jFolders: body.jFolders,
+            jFiles: body.jFiles,
+        };
+    }
+
+
+    async getRecentFile(body: recentFileReq, isAdmin = false): Promise<recentFileRes> {
         let res = await this.db.executeRef('recent_files', body);
         if (res.success) {
-            return res.data[0];
+            // Task 31 fix round 2 (out of scope 2): only documents of cases the caller is on (recent-files-gate.ts).
+            return await filterRecentFiles(this.db, res.data[0], body?.nMasterid, isAdmin);
         } else {
             return { msg: -1, value: 'Failed to fetch', error: res.error }
         }
@@ -604,8 +764,8 @@ WHERE $7::boolean;
 
     /**
      * Same rule as et_share_sectionbundle (assets/sql-migrations/2026-09-23_sec_share_sectionbundle_owner):
-     * the caller (nMasterid, set from the JWT) must be a global admin or a member of the section's case
-     * (TeamRelation), and the document must belong to that same case (BundleDetail -> SectionMaster."nCaseid").
+     * the caller (nMasterid, set from the JWT) must be a global admin or an ACTIVE member of the section's case
+     * (TeamRelation cStatus 'A': Task 30 R1, an inactive row is no membership), and the document must belong to that same case (BundleDetail -> SectionMaster."nCaseid").
      * Without it a user could list any case's document under a section of his own and copy it to recipients.
      */
     private async canShareSectionDocument(nSectionid: string, nBundledetailid: string, nMasterid: string): Promise<{ success: boolean; allowed: boolean; error?: unknown }> {
@@ -620,7 +780,7 @@ SELECT (
     OR EXISTS (
         SELECT 1
         FROM "SectionMaster" ssm
-        JOIN "TeamRelation" tr ON tr."nCaseid" = ssm."nCaseid"
+        JOIN "TeamRelation" tr ON tr."nCaseid" = ssm."nCaseid" AND tr."cStatus" = 'A'
         WHERE ssm."nSectionid" = $1::uuid
           AND tr."nUserid" = $3::uuid
     )
@@ -1026,7 +1186,9 @@ ORDER BY serial;
     }
 
 
-    async insertRecent(body: insertRecentReq): Promise<insertRecentRes> {
+    async insertRecent(body: insertRecentReq, isAdmin = false): Promise<insertRecentRes> {
+        // Task 31 fix round 2 (out of scope 2): nBDid must be a document of the case the caller may record (recent-files-gate.ts).
+        await assertCanInsertRecent(this.db, body, isAdmin);
         let res = await this.db.executeRef('insert_recent_file', body);
         if (res.success) {
             return res.data[0][0];

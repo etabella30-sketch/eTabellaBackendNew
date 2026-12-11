@@ -7,15 +7,26 @@ import { promises as fs, createReadStream, createWriteStream, existsSync, mkdirS
 const { spawn } = require("child_process");
 const async = require('async');
 const path = require('path');
-import { S3Client, GetObjectCommand, HeadObjectCommand, DeleteObjectCommand } from "@aws-sdk/client-s3";
+import { S3Client, GetObjectCommand, HeadObjectCommand, DeleteObjectCommand, ListObjectVersionsCommand, PutObjectCommand } from "@aws-sdk/client-s3";
 import { Readable } from 'stream';
 import { Agent } from 'https';
 import { NodeHttpHandler } from '@aws-sdk/node-http-handler';
 import { InjectQueue } from '@nestjs/bull';
 import { Queue } from 'bull';
-import { promisify } from 'util';
-import { exec } from 'child_process';
-const execPromise = promisify(exec);
+// P-7: storage goes through the S3 SDK only. The s3cmd upload and the `aws s3api list-object-versions` look-ups used
+// to be shell strings with the unquoted object key (a space broke them, shell characters in a key ran as commands).
+
+/**
+ * P-3: why a file failed, stored by et_pagination_update_progress in Paginationtask.jFailBDid. Plain codes only: the
+ * SP builds that JSON by string concatenation, so a free-text message with a quote would break its jsonb cast.
+ */
+export const PAGINATION_FAIL = {
+  noTab: 'no-tab',
+  download: 'download-failed',
+  noData: 'download-empty',
+  stamp: 'stamp-failed',
+  upload: 'upload-failed',
+} as const;
 
 
 @Injectable()
@@ -194,26 +205,8 @@ export class PaginateService {
         return;
       }
       this.logService.log(`Upload Start: ${nID}`, logApp);
-      const copyCommand = `${this.S3_EXC_PATH} sync ${sessionFolder}/${originalFileName} ${this.S3_BUCKET_PATH}${cPath}`;
-      try {
-        await execPromise(copyCommand);
-        this.logService.log(`Upload success: ${nID}`, logApp);
-      } catch (error) {
-        console.error(error);
-
-        this.logService.error(`Upload error: ${error.message}`, logApp);
-      }
-      const lastVersion = await this.removeOldVersion(cPath)
-
-
-      // try {
-      //   this.purgeCdnCache(`${cPath}`, nID, logApp)
-      // } catch (error) {
-
-      // }
-
-      this.logService.log(`update progress C : ${nID}`, logApp);
-      this.update_progress(nPtaskid, nMasterid, nLogid, job.element, 'C', lastVersion)
+      // P-3: a failed upload is recorded as 'F' (not 'C'), and the S3 versions are left alone.
+      await this.uploadAndRecord(job, nPtaskid, nMasterid, nLogid, logApp);
       await this.deletefileQueue.add('FILEDELETE', { tempFilePath: `${sessionFolder}/${originalFileName}`, nID, logApp });
       const obj = jsonData.find(a => a.nID === nID);
       if (obj) {
@@ -279,7 +272,7 @@ export class PaginateService {
             if (obj) {
               obj['isUpload'] = true;
             }
-            this.update_progress(nPtaskid, nMasterid, nLogid, element, 'F')
+            this.update_progress(nPtaskid, nMasterid, nLogid, element, 'F', undefined, PAGINATION_FAIL.stamp)
             this.deletefileQueue.add('FILEDELETE', { tempFilePath, nID, logApp });
             // await this.deletefileQueue.add('FILEDELETE', { tempFilePath: `${sessionFolder}/${originalFileName}`, nID, logApp });
           }
@@ -355,15 +348,19 @@ export class PaginateService {
             this.logService.log(`ON COMPLETE PUSH TO PAGINATION: ${nID} `, logApp);
             // streamQueue.push(job);
             paginationTask.push(job)
+          } else {
+            // P-3: no readable body used to leave the file (and the task) waiting forever.
+            this.update_progress(nPtaskid, nMasterid, nLogid, element, 'F', undefined, PAGINATION_FAIL.noData)
+            this.logService.error(`Download returned no data ${nID} ${originalFileName}`, logApp)
           }
         } catch (error) {
-          this.update_progress(nPtaskid, nMasterid, nLogid, element, 'F')
+          this.update_progress(nPtaskid, nMasterid, nLogid, element, 'F', undefined, PAGINATION_FAIL.download)
           this.logService.error(`Error downloading file  ${nID}  ${originalFileName}: ${error.message}`, logApp)
           console.error(`Error downloading file ${originalFileName}: ${error.message}`);
           //   throw error;
         }
       } catch (error) {
-        this.update_progress(nPtaskid, nMasterid, nLogid, element, 'F')
+        this.update_progress(nPtaskid, nMasterid, nLogid, element, 'F', undefined, PAGINATION_FAIL.download)
         this.logService.error(`Error downloading file  ${job?.nID}  ${job?.originalFileName}: ${error.message}`, logApp)
         console.log(error)
       }
@@ -404,7 +401,7 @@ export class PaginateService {
       // console.log(`DOWNLOAD START:${nPtaskid} `, nMasterid, nLogid, s3Params, originalFileName, tempFilePath);
       if (!element.cTab || element.cTab === '') {
         element['isUpload'] = true;
-        this.update_progress(nPtaskid, nMasterid, nLogid, element, 'F')
+        this.update_progress(nPtaskid, nMasterid, nLogid, element, 'F', undefined, PAGINATION_FAIL.noTab)
       } else {
         downloadQueue.push({ nPtaskid, nMasterid, nLogid, element, s3Params, originalFileName, tempFilePath, sessionFolder });
       }
@@ -417,38 +414,16 @@ export class PaginateService {
     }
   }
 
+  /** The oldest version id of exactly `fileKey` (the clean original that pagination stamps), or null. */
   async getFirstVersion(fileKey: string) {
-    try {
-      const bucketName = this.DO_SPACES_BUCKET_NAME;
-      const s3Endpoint = this.s3_SPACES_ENDPOINT;
-
-      // Run the AWS CLI command to list all versions of the file
-      const getVersionCommand = `aws s3api list-object-versions --bucket ${bucketName} --prefix ${fileKey} --endpoint-url=${s3Endpoint}`;
-      console.log(`Fetching versions for: ${fileKey} ${getVersionCommand}`);
-
-      const { stdout } = await execPromise(getVersionCommand);
-      const response = JSON.parse(stdout);
-
-      if (response.Versions && response.Versions.length > 0) {
-        // Sort versions by `LastModified` (oldest first)
-        const sortedVersions = response.Versions.sort((a, b) =>
-          new Date(a.LastModified).getTime() - new Date(b.LastModified).getTime()
-        );
-
-        const firstVersion = sortedVersions[0]; // First uploaded version
-        console.log(`🆔 First File Version ID: ${firstVersion.VersionId}`);
-        this.logService.info(`First File Version ID: ${firstVersion.VersionId}`, this.logApp);
-        return firstVersion.VersionId;
-      } else {
-        console.log("❌ No versions found.");
-        this.logService.info(`No versions found for file: ${fileKey}`, this.logApp);
-        return null
-      }
-    } catch (error) {
-      console.error("❌ Error fetching file versions:", error);
-      this.logService.error(`Error fetching file versions: ${JSON.stringify(error)}`, this.logApp);
+    const all = await this.getAllVersion(fileKey);
+    if (!all || !all.length) {
+      this.logService.info(`No versions found for file: ${fileKey}`, this.logApp);
+      return null;
     }
-    return null
+    const oldest = [...all].sort((a, b) => new Date(a.LastModified).getTime() - new Date(b.LastModified).getTime())[0];
+    this.logService.info(`First File Version ID: ${oldest.VersionId}`, this.logApp);
+    return oldest.VersionId;
   }
 
 
@@ -470,29 +445,85 @@ export class PaginateService {
         console.log(data.toString().trim())
         // print_log(`stderr: ${data.toString().trim()}`);
       });
-      pythonProcess.on("close", (code) => {
+      // P-3: a python that cannot start emits 'error'; settle as failed instead of hanging the file.
+      let settled = false;
+      const settle = (ok: boolean) => { if (!settled) { settled = true; resolve(ok); } };
+      pythonProcess.on("error", (err) => {
+        this.logService.error(`Python could not start: ${err?.message}`, logApp)
+        settle(false);
+      });
+      pythonProcess.on("close", async (code) => {
         if (code === 0) {
+          // P-3: exit 0 is not enough (older stamp scripts exited 0 after an error): the stamped PDF must exist.
+          const written = await fs.stat(output).then((s) => s.isFile() && s.size > 0).catch(() => false);
+          if (!written) {
+            this.logService.error(`Python exited 0 but wrote no stamped file ${output}`, logApp)
+            settle(false);
+            return;
+          }
           this.logService.info(`Responce to python file close with code ${code} success`, logApp)
-          console.log('step 3 res', code.toString().trim());
-          // print_log(`end file ${new Date().toISOString(), jsonData.cPath}`)
-          resolve(true);
+          settle(true);
         } else {
           this.logService.info(`Responce to python file close with code ${code} failed`, logApp)
           // console.log('step 3 res', code.toString().trim());
           // print_log(`Python script failed with code ${code}`);
           // reject(new Error(`Python script failed with code ${code}`));
-          resolve(false);
+          settle(false);
         }
       });
     });
   }
 
 
-  async update_progress(nPtaskid, nMasterid, nLogid, mdl, flag, lastVersion?): Promise<any> {
+  /**
+   * P-7: puts the stamped PDF at exactly `cPath` (the key is an SDK parameter, never shell text). Streams the file with
+   * its length, so large bundles are not read into memory. Rejects when the file is missing or storage refuses it.
+   */
+  async uploadStamped(localPath: string, cPath: string): Promise<void> {
+    const { size } = await fs.stat(localPath);
+    const body = createReadStream(localPath);
+    // A read error reaches the SDK (which rejects); without a listener it would also crash the process.
+    body.on('error', () => undefined);
+    try {
+      await this.s3Client.send(new PutObjectCommand({
+        Bucket: this.DO_SPACES_BUCKET_NAME,
+        Key: cPath,
+        Body: body,
+        ContentLength: size,
+        ContentType: 'application/pdf',
+      }));
+    } finally {
+      body.destroy();
+    }
+  }
+
+  /**
+   * P-3: uploads one stamped file and records the outcome. A failed upload is 'F' with reason upload-failed and the
+   * S3 versions are not touched (before, the error was only logged and the file was recorded 'C' with its new page
+   * reference while storage still held the old PDF). Returns whether the upload succeeded.
+   */
+  async uploadAndRecord(job, nPtaskid, nMasterid, nLogid, logApp): Promise<boolean> {
+    const { nID, cPath } = job.element;
+    try {
+      await this.uploadStamped(`${job.sessionFolder}/${job.originalFileName}`, cPath);
+    } catch (error) {
+      this.logService.error(`Upload error: ${nID} ${error?.message}`, logApp);
+      await this.update_progress(nPtaskid, nMasterid, nLogid, job.element, 'F', undefined, PAGINATION_FAIL.upload);
+      return false;
+    }
+    this.logService.log(`Upload success: ${nID}`, logApp);
+    const lastVersion = await this.removeOldVersion(cPath);
+    this.logService.log(`update progress C : ${nID}`, logApp);
+    await this.update_progress(nPtaskid, nMasterid, nLogid, job.element, 'C', lastVersion);
+    return true;
+  }
+
+
+  async update_progress(nPtaskid, nMasterid, nLogid, mdl, flag, lastVersion?, cReason?: string): Promise<any> {
     console.log('UPDATING PROGRESS', flag)
     try {
 
-      let res = await this.db.executeRef('pagination_update_progress', { nMasterid: nMasterid, nPtaskid: nPtaskid, nQPtaskid: (mdl["nNPtaskid"] ? mdl["nNPtaskid"] : null), nID: mdl.nID, cStatus: flag, isComplete: false, cRefpage: mdl["cRefpage"], cLVer: lastVersion });
+      let res = await this.db.executeRef('pagination_update_progress', { nMasterid: nMasterid, nPtaskid: nPtaskid, nQPtaskid: (mdl["nNPtaskid"] ? mdl["nNPtaskid"] : null), nID: mdl.nID, cStatus: flag, isComplete: false, cRefpage: mdl["cRefpage"], cLVer: lastVersion, cReason: cReason });
       if (res.data && res.data.length) {
         let data = res.data[0]
         var obj = {
@@ -506,6 +537,9 @@ export class PaginateService {
           jPagination: mdl["jPagination"], // process
           cStatus: data[0]["cStatus"],
           nCaseid: data[0]["nCaseid"],
+          // P-3 (additive): this file's own outcome, 'C' paginated or 'F' failed, and why it failed.
+          cFileStatus: flag,
+          cReason: cReason,
         };
 
         if (data[0]["comp_progres"] === data[0]["total_prog"]) {
@@ -626,8 +660,12 @@ export class PaginateService {
         this.logService.error(`${s3Path} not found for update version`, this.logApp)
         return;
       }
-      const sortedVersions = await this.getAllVersion(s3Path);
-      const versions = sortedVersions.filter(e => !e.IsLatest).map(e => e.VersionId); // First uploaded version
+      const sortedVersions = (await this.getAllVersion(s3Path)) || [];
+      // Older versions, newest first, so the last one kept below is always the original upload (P-7: no longer
+      // trusts the order the listing happens to come back in).
+      const versions = sortedVersions.filter(e => !e.IsLatest)
+        .sort((a, b) => new Date(b.LastModified).getTime() - new Date(a.LastModified).getTime())
+        .map(e => e.VersionId);
       console.log(`🆔 File Version ID: ${versions}`);
       this.logService.info(`File Version ID: ${versions}`, this.logApp);
       if (!versions || !versions.length) {
@@ -638,7 +676,8 @@ export class PaginateService {
       console.log('versions', versions)
       versions.forEach((element, index) => {
         if (versions.length != (index + 1)) {
-          this.deleteSpecificVersion(element, s3Path)
+          // Not awaited (as before), but a failed delete must not become an unhandled rejection.
+          this.deleteSpecificVersion(element, s3Path).catch(() => undefined)
         }
       });
       return sortedVersions.filter(e => e.IsLatest).map(e => e.VersionId)[0];
@@ -666,24 +705,26 @@ export class PaginateService {
 
   async getAllVersion(fileKey: string): Promise<any[] | null> {
     try {
-      const bucketName = this.DO_SPACES_BUCKET_NAME;
-      const s3Endpoint = this.s3_SPACES_ENDPOINT;
+      // P-7: ListObjectVersions through the SDK, every page, keeping only versions of exactly this key (a prefix
+      // listing of "a.pdf" also returns "a.pdf.bak"). Same order as the listing (newest first per key).
+      const found: any[] = [];
+      let KeyMarker: string | undefined;
+      let VersionIdMarker: string | undefined;
+      for (;;) {
+        const page: any = await this.s3Client.send(new ListObjectVersionsCommand({
+          Bucket: this.DO_SPACES_BUCKET_NAME, Prefix: fileKey, KeyMarker, VersionIdMarker,
+        }));
+        for (const v of page?.Versions ?? []) {
+          if (v.Key === fileKey) found.push(v);
+        }
+        if (!page?.IsTruncated) break;
+        KeyMarker = page.NextKeyMarker;
+        VersionIdMarker = page.NextVersionIdMarker;
+        if (!KeyMarker) break;
+      }
 
-      // Run the AWS CLI command to list all versions of the file
-      const getVersionCommand = `aws s3api list-object-versions --bucket ${bucketName} --prefix ${fileKey} --endpoint-url=${s3Endpoint}`;
-      console.log(`Fetching versions for: ${fileKey}`);
-
-      const { stdout } = await execPromise(getVersionCommand);
-      const response = JSON.parse(stdout);
-
-      if (response.Versions && response.Versions.length > 0) {
-        // Sort versions by `LastModified` (oldest first)
-        const sortedVersions = response.Versions;
-
-        // .sort((a, b) =>
-        //   new Date(a.LastModified).getTime() - new Date(b.LastModified).getTime()
-        // );
-        return sortedVersions;
+      if (found.length > 0) {
+        return found;
       } else {
         console.log("❌ No versions found.");
         this.logService.info(`No versions found for file: ${fileKey}`, this.logApp);

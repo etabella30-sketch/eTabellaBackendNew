@@ -22,8 +22,16 @@ import * as fs from 'fs';
  * are unchanged by this.
  */
 export function collectRouteInventory(rootModule: unknown): string[] {
+  return [...new Set(collectRouteHandlers(rootModule).map(h => h.route))].sort();
+}
+
+/** One handler of one controller the module tree mounts, with the `"METHOD /path"` it serves (prefix applied). */
+export interface RouteHandler { route: string; controller: Function; handler: string }
+
+/** Every handler collectRouteInventory lists, with its controller and method name (for metadata readers such as the case-access coverage guard). */
+export function collectRouteHandlers(rootModule: unknown): RouteHandler[] {
   const prefixes = collectRoutePrefixes(rootModule);
-  const routes = new Set<string>();
+  const found: RouteHandler[] = [];
   const seen = new Set<unknown>();
   const visit = (entry: unknown): void => {
     if (!entry || seen.has(entry)) return;
@@ -37,7 +45,10 @@ export function collectRouteInventory(rootModule: unknown): string[] {
       ...((Reflect.getMetadata('controllers', metatype) as unknown[] | undefined) ?? []),
       ...extraControllers,
     ];
-    for (const controller of controllers) for (const route of routesOf(controller)) routes.add(withPrefix(prefix, route));
+    for (const controller of controllers) {
+      if (typeof controller !== 'function') continue;
+      for (const { route, handler } of handlersOf(controller)) found.push({ route: withPrefix(prefix, route), controller, handler });
+    }
     const imports = [
       ...((Reflect.getMetadata('imports', metatype) as unknown[] | undefined) ?? []),
       ...extraImports,
@@ -45,7 +56,7 @@ export function collectRouteInventory(rootModule: unknown): string[] {
     for (const imported of imports) visit(imported);
   };
   visit(rootModule);
-  return [...routes].sort();
+  return found;
 }
 
 /** `"GET /common/x"` under prefix `/coreapi` → `"GET /coreapi/common/x"`; an empty prefix changes nothing. */
@@ -117,9 +128,14 @@ function unwrapModule(entry: unknown): { metatype: Function | null; extraImports
 
 /** `"METHOD /prefix/path"` for every handler of a controller class; the path as Express sees it (no trailing slash, '/' for a root route). */
 export function routesOf(controller: unknown): string[] {
+  return handlersOf(controller).map(h => h.route);
+}
+
+/** The routes of a controller class, each with the name of the method that serves it. */
+export function handlersOf(controller: unknown): Array<{ route: string; handler: string }> {
   if (typeof controller !== 'function') return [];
   const prefixes = ([] as string[]).concat((Reflect.getMetadata(PATH_METADATA, controller) as string | string[] | undefined) ?? '/');
-  const out: string[] = [];
+  const out: Array<{ route: string; handler: string }> = [];
   const prototype = controller.prototype;
   for (const name of Object.getOwnPropertyNames(prototype)) {
     if (name === 'constructor') continue;
@@ -131,7 +147,7 @@ export function routesOf(controller: unknown): string[] {
     for (const prefix of prefixes) {
       for (const path of paths) {
         const full = ('/' + [prefix, path].join('/')).replace(/\/+/g, '/').replace(/(.)\/$/, '$1');
-        out.push(`${RequestMethod[method]} ${full}`);
+        out.push({ route: `${RequestMethod[method]} ${full}`, handler: name });
       }
     }
   }

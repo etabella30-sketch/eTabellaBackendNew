@@ -1,4 +1,5 @@
 import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
+import { CaseAccessModule } from '@app/global/case-access';
 import { UploadController } from './upload.controller';
 import { UploadService } from './upload.service';
 import { ChunksUploadService } from './services/chunks-upload/chunks-upload.service';
@@ -62,6 +63,8 @@ const UPLOAD_CONTROLLERS = [UploadController, ChunkManagementController, Realtim
 @Module({
   imports: [
     GlobalModule,
+    // Per-case access limit: the cached gate the case-limit helpers (auth/*-access.ts) ask (inert unless CASE_ACCESS_ENFORCE is 'true').
+    CaseAccessModule,
     KafkaModule.register('etabella-upload', 'upload-group'),
     RedisModule.forRootAsync({
       inject: [ConfigService],

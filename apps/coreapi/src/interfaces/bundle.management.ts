@@ -2,7 +2,7 @@ import { IsItUUID } from "@app/global/decorator/is-uuid-nullable.decorator";
 import { ApiProperty } from "@nestjs/swagger";
 import { is } from "cheerio/lib/api/traversing";
 import { Transform, Type } from "class-transformer";
-import { IsArray, IsBoolean, IsNotEmpty, IsNumber, IsOptional, IsString, IsUUID, ValidateNested } from "class-validator";
+import { ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsIn, IsNotEmpty, IsNumber, IsOptional, IsString, IsUUID, MaxLength, ValidateNested } from "class-validator";
 
 
 export class SectionBuildReq {
@@ -431,6 +431,196 @@ export class updateTabReq {
   @IsItUUID()
   nMasterid?: string;
 
+}
+
+
+/** Most documents one bulk tab save may change (admin "Edit tabs" page and the Excel upload). */
+export const UPDATE_TABS_MAX = 500;
+/** Size of "BundleDetail"."cTab" (varchar(50)). */
+export const UPDATE_TAB_MAX = 50;
+
+export class updateTabsItem {
+  @IsUUID()
+  nBundledetailid: string;
+
+  /** The new tab reference; '' clears it. */
+  @IsString()
+  @MaxLength(UPDATE_TAB_MAX)
+  cTab: string;
+}
+
+/** POST bundles-creations/updatetabs: set the tab references of many documents of one case folder at once. */
+/** Admin > Case > Documents page-numbering overview of one section (GET bundles-creations/paginationoverview). */
+export class paginationOverviewReq {
+  @ApiProperty({ description: 'Case id', required: true })
+  @IsUUID()
+  nCaseid: string;
+
+  @ApiProperty({ description: 'Section (top folder) id', required: true })
+  @IsUUID()
+  nSectionid: string;
+
+  /** Set by the JWT middleware from the token. */
+  @IsOptional()
+  @IsUUID()
+  nMasterid?: string;
+}
+
+/** The two lists behind the figures of the pagination strip (GET bundles-creations/paginationfiles). */
+export const PAGINATION_FILE_STATES = ['unnumbered', 'notab'] as const;
+export type PaginationFileState = (typeof PAGINATION_FILE_STATES)[number];
+/** At most this many files are sent; the answer says how many there are in all. */
+export const PAGINATION_FILES_MAX = 500;
+
+/** Admin > Case > Documents: the files of one section not paginated / without a tab, with their folders (read only). */
+export class paginationFilesReq {
+  @ApiProperty({ description: 'Case id', required: true })
+  @IsUUID()
+  nCaseid: string;
+
+  @ApiProperty({ description: 'Section (top folder) id', required: true })
+  @IsUUID()
+  nSectionid: string;
+
+  @ApiProperty({ description: "'unnumbered' (not paginated) or 'notab' (without a tab reference)", required: true })
+  @IsIn(PAGINATION_FILE_STATES as unknown as string[])
+  cState: PaginationFileState;
+
+  /** Set by the JWT middleware from the token. */
+  @IsOptional()
+  @IsUUID()
+  nMasterid?: string;
+}
+
+export class updateTabsReq {
+  @ApiProperty({ description: 'Case id', required: true })
+  @IsUUID()
+  nCaseid: string;
+
+  @ApiProperty({ description: 'Section (top folder) id the documents belong to', required: true })
+  @IsUUID()
+  nSectionid: string;
+
+  @ApiProperty({ description: 'Documents and their new tab references', required: true, type: [updateTabsItem] })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(UPDATE_TABS_MAX)
+  @ValidateNested({ each: true })
+  @Type(() => updateTabsItem)
+  jTabs: updateTabsItem[];
+
+  @ApiProperty({ description: 'Where the change came from (e.g. the uploaded file name), kept in the batch log', required: false })
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  cSource?: string;
+
+  @IsItUUID()
+  nMasterid?: string;
+}
+
+
+/** Most rows (files + folders) one "Edit columns" save may send (et_admin_update_bundle_details checks it again). */
+export const UPDATE_DETAILS_MAX = 500;
+
+/** One file of an "Edit columns" save: a column left out is not changed; '' clears Tab, Exhibit no. and Date. */
+export class updateDetailsFile {
+  @IsUUID()
+  nBundledetailid: string;
+
+  @IsOptional() @IsString() @MaxLength(50)
+  cTab?: string;
+
+  @IsOptional() @IsString() @MaxLength(500)
+  cFilename?: string;
+
+  @IsOptional() @IsString() @MaxLength(100)
+  cExhibitno?: string;
+
+  /** Free text, as the server has always kept it. */
+  @IsOptional() @IsString() @MaxLength(250)
+  dIntrestDt?: string;
+}
+
+/** One folder of an "Edit columns" save: its reference (the Bundle column of its files). */
+export class updateDetailsFolder {
+  @IsUUID()
+  nBundleid: string;
+
+  @IsString() @MaxLength(50)
+  cBundletag: string;
+}
+
+/** POST bundles-creations/updatedetails: Bundle, Tab, Name, Exhibit no. and Date of many rows of one section at once. */
+export class updateDetailsReq {
+  @ApiProperty({ description: 'Case id', required: true })
+  @IsUUID()
+  nCaseid: string;
+
+  @ApiProperty({ description: 'Section (top folder) id the rows belong to', required: true })
+  @IsUUID()
+  nSectionid: string;
+
+  @ApiProperty({ description: 'Files and their changed columns', required: true, type: [updateDetailsFile] })
+  @IsArray()
+  @ArrayMaxSize(UPDATE_DETAILS_MAX)
+  @ValidateNested({ each: true })
+  @Type(() => updateDetailsFile)
+  jFiles: updateDetailsFile[];
+
+  @ApiProperty({ description: 'Folders and their new references', required: true, type: [updateDetailsFolder] })
+  @IsArray()
+  @ArrayMaxSize(UPDATE_DETAILS_MAX)
+  @ValidateNested({ each: true })
+  @Type(() => updateDetailsFolder)
+  jFolders: updateDetailsFolder[];
+
+  @ApiProperty({ description: 'Where the change came from, kept in the batch log', required: false })
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  cSource?: string;
+
+  @IsItUUID()
+  nMasterid?: string;
+}
+
+
+/** Files and folders picked at once for Move to / Copy to (et_admin_move_bundles / et_admin_copy_bundles check it again). */
+export const MOVE_COPY_MAX = 500;
+
+/**
+ * POST bundles-creations/movefiles and /copyfiles (Admin > Case > Documents): move or copy files and folders to a folder
+ * of the same case. nToBundleid null = the top of the section nToSectionid.
+ */
+export class moveCopyFilesReq {
+  @ApiProperty({ description: 'Case id', required: true })
+  @IsUUID()
+  nCaseid: string;
+
+  @ApiProperty({ description: 'Folder ids (whole trees are moved / copied)', required: true, type: [String] })
+  @IsArray()
+  @ArrayMaxSize(MOVE_COPY_MAX)
+  @IsUUID(undefined, { each: true })
+  jFolders: string[];
+
+  @ApiProperty({ description: 'Document ids', required: true, type: [String] })
+  @IsArray()
+  @ArrayMaxSize(MOVE_COPY_MAX)
+  @IsUUID(undefined, { each: true })
+  jFiles: string[];
+
+  @ApiProperty({ description: 'Destination section (top folder) id', required: true })
+  @IsUUID()
+  nToSectionid: string;
+
+  @ApiProperty({ description: 'Destination folder id; null = the top of the section', required: false })
+  @IsOptional()
+  @IsUUID()
+  nToBundleid?: string | null;
+
+  @IsItUUID()
+  nMasterid?: string;
 }
 
 

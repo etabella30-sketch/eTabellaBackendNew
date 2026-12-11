@@ -153,8 +153,9 @@ export class EmailService {
 
             return { msg: 1, email: email };
         } catch (error) {
+            // The detail (storage client / parser text, which can name the bucket and key) stays in the server log.
             console.error('Error reading .msg file:', error.message);
-            return { msg: -1, error: `Error reading .msg file: ${error.message}` };
+            return { msg: -1, error: 'Could not read the e-mail file' };
         }
     }
 

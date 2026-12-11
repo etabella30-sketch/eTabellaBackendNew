@@ -174,3 +174,42 @@ describe('coreapi assign/assigntask and assign/unassigntask need the task edit r
         }
     });
 });
+
+/*
+ * Task 31 fix round 2 (re-review out of scope 5): every document in jFiles must be in the request's case (the task's
+ * case: the interceptor resolves nTaskid, 'case' scope) and the caller must have access to it. A caller the interceptor
+ * let through on a session assignment has no active team row, so the task edit right refuses them before any document
+ * is looked up; a member or an admin still cannot link a document of another case. Characterization: these held at
+ * base (assertTaskAccess + assertTaskDocsInCase); pinned here so the case-access work cannot loosen them.
+ */
+describe('assign/assigntask documents: request case and caller access (Task 31 fix round 2, out of scope 5)', () => {
+    beforeEach(() => jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined));
+    afterEach(() => jest.restoreAllMocks());
+
+    it('an assigned-only caller (no active team row) is refused even for documents of the task case; nothing looked up or linked', async () => {
+        for (const who of ['outsider', 'exAssignee', 'exCreator'] as const) {
+            const { ctrl, db, calls } = build(ACCESS[who]);
+            await expect(ctrl.assigntask(assign({ jFiles: JSON.stringify([DOC_A, DOC_A2]) }))).rejects.toBeInstanceOf(ForbiddenException);
+            expect(calls).toEqual(['task']);
+            expect(db.executeRef).not.toHaveBeenCalled();
+        }
+    });
+
+    it('a document of another case is refused for every allowed caller, admins included; nothing linked', async () => {
+        for (const who of ALLOWED) {
+            const { ctrl, db, calls } = build(ACCESS[who]);
+            await expect(ctrl.assigntask(assign({ jFiles: JSON.stringify([DOC_A, DOC_B]) }))).rejects.toBeInstanceOf(ForbiddenException);
+            expect(db.rowQuery).toHaveBeenCalledWith(TASK_DOCS_IN_CASE_SQL, [TASK, [DOC_A, DOC_B]]);
+            expect(calls).toEqual(['task', 'docs']);
+            expect(db.executeRef).not.toHaveBeenCalled();
+        }
+    });
+
+    it('an allowed caller links documents of the task case', async () => {
+        for (const who of ALLOWED) {
+            const { ctrl, calls } = build(ACCESS[who]);
+            await ctrl.assigntask(assign({ jFiles: JSON.stringify([DOC_A, DOC_A2]) }));
+            expect(calls).toEqual(['task', 'docs', 'assign_task']);
+        }
+    });
+});

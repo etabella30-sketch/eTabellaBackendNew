@@ -6,12 +6,13 @@ import * as request from 'supertest';
 import { DbService } from '@app/global/db/pg/db.service';
 import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
 import { IssueController } from './issue.controller';
-import { IssueService } from '../../services/issue/issue.service';
+import { DEF_ISSUES_IN_SESSION_CASE_SQL, HIGHLIGHT_IDS_OWNED_SQL, IssueService } from '../../services/issue/issue.service';
 import { ExportService } from '../../services/export/export.service';
 import { FactService } from '../../services/fact/fact.service';
 import { UtilityService } from '../../services/utility/utility.service';
 import { RealtimeAuthMiddleware } from '../../middleware/realtime-auth.middleware';
-import { QUICK_MARK_OWNER_SQL } from '@app/permissions';
+import { CASE_OBJECTS_ACCESS_SQL, QUICK_MARK_OWNER_SQL } from '@app/permissions';
+import { ISSUE_DETAIL_SCOPE_SQL, MARK_INSERT_TARGET_SQL } from '../../services/session/session-access-gate';
 
 // Issue routes whose SP checks ownership, run through the real HTTP stack: RealtimeAuthMiddleware, the
 // global ValidationPipe with realtime-server's options (whitelist + forbidNonWhitelisted), the real DTOs,
@@ -104,9 +105,23 @@ describe('issue routes pass the JWT user to ownership-checking SPs', () => {
     db.executeRef.mockReset().mockResolvedValue({ success: true, data: [[{ msg: 1 }]] });
     // insertHighlights' quick mark gate: SES is a live session of CASE the caller can see (the gate's
     // refusals are covered in controllers/fact/quick-mark.insert.authz.spec.ts).
-    db.rowQuery.mockReset().mockImplementation(async (sql: string) => {
+    db.rowQuery.mockReset().mockImplementation(async (sql: string, params: any[]) => {
       if (sql.includes('"QfactLegacyConversion"')) return { success: true, data: [] };
       if (sql === QUICK_MARK_OWNER_SQL) return { success: true, data: [{ nUserid: ME }] };
+      // Task 19's change gates (refusals covered in issue.delete.access.spec.ts / issue.update.access.spec.ts): ME is an
+      // active member of every claim's / issue's case and the open author of every mark.
+      // Task 26 (quick-mark deletes, refusals: services/fact/quick-mark.delete.case-team.spec.ts): ME is an active member of
+      // every mark's case.
+      if (sql === CASE_OBJECTS_ACCESS_SQL.claim || sql === CASE_OBJECTS_ACCESS_SQL.issue || sql === CASE_OBJECTS_ACCESS_SQL.quickMark) {
+        return { success: true, data: params[1].map((id: string) => ({ nRefid: id, nCaseid: CASE, bAdmin: false, bMember: params[0] === ME, bEnded: false })) };
+      }
+      if (sql === ISSUE_DETAIL_SCOPE_SQL) return { success: true, data: [{ nSesid: SES, nCaseid: CASE, nOwner: ME, bOwnerOpen: true }] };
+      // Task 20 Addendum 12 (refusals: issue.mark-write.access.spec.ts): SES is a live session of CASE, ME on its team.
+      if (sql === MARK_INSERT_TARGET_SQL) return { success: true, data: [{ bAdmin: false, bPath: params[0] === ME, bEnded: false }] };
+      // Task 31 fix round 2 (B; refusals: services/issue/issue.highlight-ids.access.spec.ts): every jHids id is ME's mark on SES.
+      if (sql === HIGHLIGHT_IDS_OWNED_SQL) return { success: true, data: [{ n: params[1] === ME && params[2] === SES ? params[0].length : 0 }] };
+      // Task 31 fix round 3 (OOS2; refusals: services/issue/issue.highlight-issues.case.spec.ts): IID is an issue of SES's case.
+      if (sql === DEF_ISSUES_IN_SESSION_CASE_SQL) return { success: true, data: [{ n: params[1] === SES ? params[0].length : 0 }] };
       return { success: true, data: [{ '?column?': 1 }] };
     });
   });

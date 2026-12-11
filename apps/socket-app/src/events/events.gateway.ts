@@ -17,7 +17,13 @@ import { PresentService } from '../services/present/present.service';
 import { NotificationService } from '../services/notification/notification.service';
 import { RealtimeService } from '../services/realtime/realtime.service';
 import { isAnonymousSocket, isServiceSocket, wsActingUserId, wsVerifiedUserId, wsWarnThrottled } from '@app/global/utility/ws-auth/ws-auth';
-import { SocketRoomAccess, cachedPresentRole, factIdOfRoom, factRoom, isUuid, presentIdOfRoom, presentRoom, roomNameOf, sameId, userIdOfRoom } from './socket-room-access';
+import { ACCESS_REVOKED_EVENT, RoomRevocation, SocketRoomAccess, cachedPresentRole, factIdOfRoom, factRoom, isUuid, presentIdOfRoom, presentRoom, roomNameOf, sameId, userIdOfRoom } from './socket-room-access';
+
+/** Backstop re-check of open Presentation / FACT comment rooms (Task 24): catches what no CASE-ACCESS-CHANGED named. */
+const RECHECK_MS = (() => {
+  const n = Number(process.env.SOCKET_ACCESS_RECHECK_MS);
+  return Number.isFinite(n) && n >= 1000 ? n : 60_000;
+})();
 
 type SocketKind = 'user' | 'anonymous' | 'service' | 'none';
 
@@ -60,6 +66,101 @@ export class EventsGateway implements OnGatewayConnection, OnGatewayDisconnect {
     this.present.setServer(server);
     this.notification.setServer(server);
     this.realtime.setServer(server);
+    if (!this.recheckTimer) {
+      this.recheckTimer = setInterval(() => { void this.recheckAccess([]); }, RECHECK_MS);
+      this.recheckTimer.unref?.();
+    }
+  }
+
+  onModuleDestroy() {
+    if (this.recheckTimer) clearInterval(this.recheckTimer);
+    this.recheckTimer = undefined;
+  }
+
+  private recheckTimer?: ReturnType<typeof setInterval>;
+  /** Task 24 fix round 1 (I3): one running pass and at most one pending pass, as realtime-server's sweep. */
+  private recheckRunning = false;
+  /** The pending pass: undefined = none, null = every user socket, a set = those users only. */
+  private recheckPending: Set<string> | null | undefined = undefined;
+  private recheckDrained: Promise<void> = Promise.resolve();
+
+  /**
+   * Task 24: re-checks the open Presentation and FACT comment rooms of the named users' sockets on this instance
+   * (every user socket when the list is empty) and takes each socket out of the rooms its person may no longer be
+   * in. Service sockets and transition-mode anonymous sockets are not re-checked; a socket keeps its own U room.
+   * Fix round 1 (I3): passes never overlap and never pile up - a request made while a pass runs is merged into ONE
+   * pending pass (union of users; "everyone" wins) that runs right after, and that call returns 0 at once.
+   * Returns how many rooms the pass it started left; never throws.
+   */
+  async recheckAccess(userIds: readonly string[]): Promise<number> {
+    const wanted = userIds.length ? new Set(userIds.map((u) => String(u).toLowerCase())) : null;
+    if (this.recheckRunning) {
+      const prev = this.recheckPending;
+      this.recheckPending = prev === undefined ? wanted : prev === null || wanted === null ? null : new Set([...prev, ...wanted]);
+      return 0;
+    }
+    this.recheckRunning = true;
+    let release!: () => void;
+    this.recheckDrained = new Promise<void>((resolve) => { release = resolve; });
+    let left = 0;
+    try {
+      left = await this.recheckSafely(userIds);
+      while (this.recheckPending !== undefined) {
+        const next = this.recheckPending;
+        this.recheckPending = undefined;
+        await this.recheckSafely(next ? [...next] : []);
+      }
+    } finally {
+      this.recheckRunning = false;
+      release();
+    }
+    return left;
+  }
+
+  private async recheckSafely(userIds: readonly string[]): Promise<number> {
+    try {
+      return await this.recheckNow(userIds);
+    } catch (error) {
+      this.logger.error(`[access] re-check failed: ${(error as any)?.message ?? error}`);
+      return 0;
+    }
+  }
+
+  /** Resolves when no pass is running or pending. */
+  async recheckIdle(): Promise<void> {
+    await this.recheckDrained;
+  }
+
+  private async recheckNow(userIds: readonly string[]): Promise<number> {
+    const wanted = new Set(userIds.map((u) => String(u).toLowerCase()));
+    const all: any[] = Array.from(this.server?.sockets?.sockets?.values?.() ?? []);
+    let left = 0;
+    let failed = 0;
+    for (const client of all) {
+      if (this.kindOf(client) !== 'user') continue;
+      const me = wsVerifiedUserId(client);
+      if (wanted.size && !wanted.has(me.toLowerCase())) continue;
+      const result = await this.access.recheck(client);
+      failed += result.failed;
+      for (const r of result.revoked) {
+        this.evict(client, me, r);
+        left++;
+      }
+    }
+    if (failed) this.logger.warn(`[access] ${failed} room(s) could not be re-checked; kept until the next pass`);
+    return left;
+  }
+
+  private evict(client: any, me: string, r: RoomRevocation): void {
+    client.leave(r.room);
+    if (r.kind === 'present') {
+      this.redis.removeUser(me, r.room)?.catch?.(() => undefined);
+      this.user.deleteUserFromPresentation(r.id, me, client.id);
+      this.server.to(r.room).emit('presentation', { event: 'USER-LEFT', data: { nUserid: me } });
+    }
+    const object = r.kind === 'present' ? { nPresentid: r.id } : { nFSid: r.id };
+    client.emit(ACCESS_REVOKED_EVENT, { room: r.room, ...object, nCaseid: r.nCaseid, reason: r.reason });
+    this.logger.log(`[access] user ${me} taken out of ${r.room} (${r.reason})`);
   }
 
   private kindOf(client: any): SocketKind {

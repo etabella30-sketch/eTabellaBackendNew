@@ -11,6 +11,7 @@ import {
   workspaceViewListMdl,
   workspaceViewSaveMdl,
 } from '../../interfaces/workspace.interface';
+import { CaseAccessSessionRoute } from '@app/permissions';
 
 @ApiBearerAuth('JWT')
 @ApiTags('workspace')
@@ -22,12 +23,14 @@ export class WorkspaceController {
 
   @Get('private-groups')
   @UsePipes(new ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true }))
+  @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
   getPrivateGroups(@Query() query: PrivateGroupsQuery): Promise<any> {
     return this.workspaceservice.privateGroups({ ...query, operation: 'list' });
   }
 
   @Post('private-groups')
   @UsePipes(new ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true }))
+  @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
   writePrivateGroup(@Body() body: PrivateGroupsWrite): Promise<any> {
     return this.workspaceservice.privateGroups(body);
   }
@@ -130,12 +133,14 @@ export class WorkspaceController {
 
   @Get('views')
   @UsePipes(new ValidationPipe({ transform: true }))
+  @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
   async getViews(@Query() query: workspaceViewListMdl): Promise<any> {
     return await this.workspaceservice.listViews(query);
   }
 
   @Post('views')
   @UsePipes(new ValidationPipe({ transform: true }))
+  @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
   async saveView(@Body() body: workspaceViewSaveMdl): Promise<any> {
     return await this.workspaceservice.saveView(body);
   }

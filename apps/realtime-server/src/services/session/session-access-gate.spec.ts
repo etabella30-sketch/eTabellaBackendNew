@@ -1,6 +1,17 @@
 import { ForbiddenException } from '@nestjs/common';
 import { SESSION_ACCESS_SQL } from '../../events/realtime-socket-access';
-import { assertCallerCanSeeSessions, callerCanSeeSession, caseOfSession } from './session-access-gate';
+import {
+  CASE_MEMBER_SQL,
+  CASE_SESSIONS_AUDIENCE_SQL,
+  CASES_SESSIONS_AUDIENCE_BATCH_SQL,
+  LIVE_SESSION_MAX_AGE_HOURS,
+  LIVE_SESSIONS_SQL,
+  SESSIONS_ACCESS_BATCH_SQL,
+  assertCallerCanSeeSessions,
+  callerCanSeeSession,
+  caseOfSession,
+  sessionIsLive,
+} from './session-access-gate';
 
 const ME = '11111111-1111-4111-8111-111111111111';
 const SES = '33333333-3333-4333-8333-333333333333';
@@ -103,5 +114,92 @@ describe('caseOfSession', () => {
     await expect(caseOfSession(db, OTHER_SES)).resolves.toBeNull();
     await expect(caseOfSession({ rowQuery: jest.fn().mockResolvedValue({ success: false }) }, SES)).resolves.toBeNull();
     await expect(caseOfSession({ rowQuery: jest.fn().mockRejectedValue(new Error('x')) }, SES)).resolves.toBeNull();
+  });
+});
+
+describe('sessionIsLive (R3-001: the shared live rule behind the realtimedatabysesid gate)', () => {
+  const liveDb = (rows: any[]) => ({ rowQuery: jest.fn().mockResolvedValue({ success: true, data: rows }) });
+
+  it('runs LIVE_SESSIONS_SQL with the one session id and the 18 h window, and reads bLive', async () => {
+    const db = liveDb([{ nSesid: SES, bLive: true }]);
+    await expect(sessionIsLive(db, SES)).resolves.toBe(true);
+    expect(db.rowQuery).toHaveBeenCalledWith(LIVE_SESSIONS_SQL, [[SES], LIVE_SESSION_MAX_AGE_HOURS]);
+    expect(LIVE_SESSION_MAX_AGE_HOURS).toBe(18);
+    await expect(sessionIsLive(liveDb([{ nSesid: SES, bLive: false }]), SES)).resolves.toBe(false);
+  });
+
+  it('is not live for a session the SQL does not return (deleted or unknown)', async () => {
+    await expect(sessionIsLive(liveDb([]), SES)).resolves.toBe(false);
+  });
+
+  it('fails closed: a failed or throwing lookup counts as live', async () => {
+    await expect(sessionIsLive({ rowQuery: jest.fn().mockResolvedValue({ success: false, error: 'x' }) }, SES)).resolves.toBe(true);
+    await expect(sessionIsLive({ rowQuery: jest.fn().mockRejectedValue(new Error('x')) }, SES)).resolves.toBe(true);
+  });
+
+  it('keeps the live rule to live statuses within the window, in the session zone', () => {
+    expect(LIVE_SESSIONS_SQL).toContain(`r."cStatus" IN ('R', 'A', 'L')`);
+    expect(LIVE_SESSIONS_SQL).toContain(`r."dDelDt" IS NULL`);
+    expect(LIVE_SESSIONS_SQL).toContain('make_interval(hours => $2::int)');
+    expect(LIVE_SESSIONS_SQL).toContain('r."cTimezone"');
+  });
+});
+
+/**
+ * Per-case access limit: a person whose access to the case has ended (public.et_case_access_ended) is not let in
+ * by a team row NOR by a session assignment. The texts are pinned whole so a clause cannot move out of its branch.
+ */
+describe('the access-limit clause in the session access SQL', () => {
+  const norm = (sql: string) => sql.replace(/\s+/g, ' ').trim();
+
+  // Task 20 fix round 2, F1 (owner "Yes, refuse those too"): the socket / session-open rule needs an ACTIVE team row.
+  it('SESSION_ACCESS_SQL', () => {
+    expect(norm(SESSION_ACCESS_SQL)).toBe(norm(`SELECT 1 FROM "RSessionMaster" r
+ WHERE r."nSesid" = $1 AND r."dDelDt" IS NULL
+   AND (EXISTS (SELECT 1 FROM "RSessionDetail" d WHERE d."nSesid" = r."nSesid" AND d."nUserid" = $2 AND d."dDelDt" IS NULL AND d."bAssigned" IS TRUE
+                   AND NOT public.et_case_access_ended($2, r."nCaseid"))
+     OR EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = r."nCaseid" AND t."nUserid" = $2 AND t."cStatus" = 'A'
+                   AND NOT public.et_case_access_ended($2, r."nCaseid")))
+ LIMIT 1`));
+  });
+
+  // Task 20 fix round 2, F1: the transcript list / path text needs an ACTIVE team row too (it is SESSIONS_LIST_ACCESS_SQL).
+  it('SESSIONS_ACCESS_BATCH_SQL', () => {
+    expect(norm(SESSIONS_ACCESS_BATCH_SQL)).toBe(norm(`SELECT r."nSesid" FROM "RSessionMaster" r
+ WHERE r."nSesid" = ANY($1::uuid[]) AND r."dDelDt" IS NULL
+   AND (EXISTS (SELECT 1 FROM "RSessionDetail" d WHERE d."nSesid" = r."nSesid" AND d."nUserid" = $2 AND d."dDelDt" IS NULL AND d."bAssigned" IS TRUE
+                   AND NOT public.et_case_access_ended($2, r."nCaseid"))
+     OR EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = r."nCaseid" AND t."nUserid" = $2 AND t."cStatus" = 'A'
+                   AND NOT public.et_case_access_ended($2, r."nCaseid")))`));
+  });
+
+  // Task 20 fix round 2, F1 (owner "Yes, refuse those too"): the two case-list texts need an ACTIVE team row.
+  it('CASE_SESSIONS_AUDIENCE_SQL', () => {
+    expect(norm(CASE_SESSIONS_AUDIENCE_SQL)).toBe(norm(`SELECT 1
+ WHERE EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = $1 AND t."nUserid" = $2 AND t."cStatus" = 'A'
+                  AND NOT public.et_case_access_ended($2, $1))
+    OR EXISTS (SELECT 1 FROM "RSessionMaster" r JOIN "RSessionDetail" d ON d."nSesid" = r."nSesid"
+                WHERE r."nCaseid" = $1 AND r."dDelDt" IS NULL AND d."nUserid" = $2 AND d."dDelDt" IS NULL AND d."bAssigned" IS TRUE
+                  AND NOT public.et_case_access_ended($2, $1))`));
+  });
+
+  it('CASES_SESSIONS_AUDIENCE_BATCH_SQL', () => {
+    expect(norm(CASES_SESSIONS_AUDIENCE_BATCH_SQL)).toBe(norm(`SELECT c.id AS "nCaseid" FROM unnest($1::uuid[]) AS c(id)
+ WHERE EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = c.id AND t."nUserid" = $2 AND t."cStatus" = 'A'
+                  AND NOT public.et_case_access_ended($2, c.id))
+    OR EXISTS (SELECT 1 FROM "RSessionMaster" r JOIN "RSessionDetail" d ON d."nSesid" = r."nSesid"
+                WHERE r."nCaseid" = c.id AND r."dDelDt" IS NULL AND d."nUserid" = $2 AND d."dDelDt" IS NULL AND d."bAssigned" IS TRUE
+                  AND NOT public.et_case_access_ended($2, c.id))`));
+  });
+
+  it('the single-case and the case-list texts cannot disagree: same two tests, $1 read as c.id', () => {
+    const tests = (sql: string) => norm(sql).replace(/^.*? WHERE EXISTS/, 'EXISTS');
+    expect(tests(CASES_SESSIONS_AUDIENCE_BATCH_SQL)).toBe(tests(CASE_SESSIONS_AUDIENCE_SQL).split('$1').join('c.id'));
+  });
+
+  it('CASE_MEMBER_SQL', () => {
+    // Task 30 R1: the active test is part of the membership rule now (an inactive row is no membership).
+    expect(norm(CASE_MEMBER_SQL)).toBe(norm(`SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = $1 AND t."nUserid" = $2 AND t."cStatus" = 'A'
+ AND NOT public.et_case_access_ended($2, $1) LIMIT 1`));
   });
 });

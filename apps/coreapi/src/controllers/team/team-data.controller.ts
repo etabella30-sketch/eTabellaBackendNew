@@ -1,7 +1,7 @@
 import { Controller, Get, Query, Req, UseInterceptors, UsePipes, ValidationPipe } from '@nestjs/common';
 import { Request } from 'express';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
-import { CaseTeamReq, CaseUserInfoReq, CaseUserInfoRes, CaseUserReq, RoleListRes, TeamColorReq, TeamComboRes, TimeZoneRes, UserListRes, assignedUsersReq, assignedUsersRes, checkEmailReq, teamListResonce } from '../../interfaces/team.interface';
+import { CaseTeamReq, CaseUserInfoReq, CaseUserInfoRes, CaseUserReq, RoleListRes, TeamColorReq, TeamComboRes, TimeZoneRes, UserListRes, assignedUsersReq, assignedUsersRes, checkEmailReq, roleListReq, teamListResonce } from '../../interfaces/team.interface';
 import { TeamDataService } from '../../services/team/team-data/team-data.service';
 import { TeamcolorRes } from '../../interfaces/team-setup.interface';
 import { LogInterceptor } from '@app/global/interceptor/log.interceptor';
@@ -38,8 +38,9 @@ export class TeamDataController {
     }
 
     @Get('rolelist')
-    async getRoles(): Promise<RoleListRes> {
-        return await this.teamService.getRoles();
+    @UsePipes(new ValidationPipe({ transform: true }))
+    async getRoles(@Query() query: roleListReq): Promise<RoleListRes> {
+        return await this.teamService.getRoles(query);
     }
 
     @Get('teamcombo')

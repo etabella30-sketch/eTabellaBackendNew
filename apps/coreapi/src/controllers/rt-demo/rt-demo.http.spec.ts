@@ -10,6 +10,7 @@ import { HttpErrorFilter } from '@app/global/middleware/exception';
 import { RtDemoController } from './rt-demo.controller';
 import { RtDemoService } from '../../services/rt-demo/rt-demo.service';
 import { RT_DEMO_FILE_SQL, RT_DEMO_MASTER_SECTION_SQL } from '../../services/rt-demo/rt-demo.query';
+import { withActiveAccountCache } from '@app/global/middleware/account-status.testing';
 
 // A real Nest HTTP app wired like RtDemoModule (JwtMiddleware only) with main.ts's global
 // ValidationPipe + HttpErrorFilter; only the database, Redis and config are mocked. The mock
@@ -41,7 +42,7 @@ const db = {
         return { success: false, error: 'unexpected SQL' };
     }),
 };
-const rds = { getValue: jest.fn(async () => JSON.stringify({ id: 'browser-1', a: false })), deleteValue: jest.fn() };
+const rds = { getValue: jest.fn(withActiveAccountCache(async () => JSON.stringify({ id: 'browser-1', a: false }))), deleteValue: jest.fn() };
 
 @Module({
     controllers: [RtDemoController],
