@@ -9,7 +9,6 @@ import { BroadcastCut, broadcastCutFromRound, BroadcastPlan, planBroadcast, Roun
 import { SessionService } from '../services/session/session.service';
 import { IssueService } from '../services/issue/issue.service';
 import { UsersService } from '../services/users/users.service';
-import { getIssueAnnotationListBody } from '../interfaces/issue.interface';
 import { SyncService } from '../services/sync/sync.service';
 import { FeedDataService } from '../services/feed-data/feed-data.service';
 import { AnnotTransferService } from '../services/annot-transfer/annot-transfer.service';
@@ -641,38 +640,17 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
     this.logger.fatal(`ROOM Leave ${target}`);
   }
 
+  /**
+   * Finding S4 (owner 2026-12-11: retire it). This read a Mark as the payload's nUserid for an anonymous
+   * (transition-mode) socket and sent it to that user's U room, which an anonymous socket can join, so anyone who
+   * knew a user id could read that user's Marks. No 3.0 client sends the event (its only sender,
+   * apps/realtime issue.service_old.ts, is not imported) and the front end never listens for it. It stays
+   * subscribed only to log, throttled, any socket that still sends it; it reads nothing and emits nothing.
+   */
   @SubscribeMessage('issue-annot-added')
-  async issueDetailAdded(@MessageBody() msg: any, @ConnectedSocket() client: Socket) {
-    console.log('ISSUE Data:', msg, new Date());
-    // The target is the acting user: the token user for a user socket (a user cannot reach another
-    // user's room), the claimed id for an anonymous socket, the named user for a service socket.
+  async issueDetailAdded(@MessageBody() _msg: unknown, @ConnectedSocket() client: Socket): Promise<void> {
     const kind = this.kindOf(client);
-    let nUserid: string | null = null;
-    if (kind === 'service') nUserid = isUuid(msg?.nUserid) ? msg.nUserid : null;
-    else if (kind === 'user' || kind === 'anonymous') nUserid = wsActingUserId(client, msg?.nUserid);
-    if (kind === 'anonymous') {
-      wsWarnThrottled(this.logger, 'issue-annot-added:anonymous', '[ws-auth] transition mode: unauthenticated issue-annot-added');
-    }
-    if (!nUserid) {
-      wsWarnThrottled(this.logger, `issue-annot-added:${kind}`, `[ws-auth] issue-annot-added from a ${kind} socket has no acting user; ignored`);
-      return;
-    }
-    try {
-      if (msg.nIDid) {
-        const mdl: getIssueAnnotationListBody = { nIDid: msg.nIDid, nCaseid: msg.nCaseid, nUserid, nSessionid: msg.nSessionid } as getIssueAnnotationListBody;
-        const list = await this.issueService.getAnnotationOfPages(mdl);
-        if (list?.length) {
-          if (list[0]?.length) {
-
-            console.log('Sending issue data to room:', `U${nUserid}`, list[0][0]);
-            this.server.to(`U${nUserid}`).emit('realtime-events', { type: 'issue-annot-added', data: list[0][0] });
-          }
-        }
-      }
-    } catch (error) {
-      console.log(error);
-    }
-
+    wsWarnThrottled(this.logger, `issue-annot-added:retired:${kind}`, `[ws-auth] issue-annot-added is retired; ignored from a ${kind} socket ${client?.id}`);
   }
 
   // ---------------------------------------------------------------------------

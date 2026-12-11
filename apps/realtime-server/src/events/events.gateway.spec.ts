@@ -505,28 +505,23 @@ describe('EventsGateway — fetch-data / fetch-missing-page', () => {
   });
 });
 
-describe('EventsGateway — issue-annot-added', () => {
+describe('EventsGateway — issue-annot-added is retired (finding S4)', () => {
+  // Finding S4 (owner 2026-12-11: retire it): the handler read a Mark as the payload's nUserid for an anonymous
+  // (transition-mode) socket and sent it to that user's room, which an anonymous socket can join. No 3.0 client sends
+  // the event and the front end never listens for it, so it now reads nothing and emits nothing, for every socket.
   const msg = { nIDid: 'a1a1a1a1-1111-4111-8111-111111111111', nCaseid: CASE, nUserid: OTHER, nSessionid: SES };
 
-  it('reads and emits only for the token user, whatever nUserid the payload names', async () => {
+  it.each(['user', 'anonymous', 'service', 'none'] as Kind[])('a %s socket gets no read and no emit', async (kind) => {
     const { gateway, issue, emitted } = makeGateway();
-    await gateway.issueDetailAdded({ ...msg }, fakeSocket('user'));
-    expect(issue.getAnnotationOfPages).toHaveBeenCalledWith({ nIDid: msg.nIDid, nCaseid: CASE, nUserid: ME, nSessionid: SES });
-    expect(emitted).toEqual([{ room: `U${ME}`, event: 'realtime-events', payload: { type: 'issue-annot-added', data: { nIDid: 'a1' } } }]);
+    await expect(gateway.issueDetailAdded({ ...msg }, fakeSocket(kind))).resolves.toBeUndefined();
+    expect(issue.getAnnotationOfPages).not.toHaveBeenCalled();
+    expect(emitted).toEqual([]);
   });
 
-  it('keeps the claimed user for an anonymous socket and the named user for a service socket', async () => {
-    for (const kind of ['anonymous', 'service'] as Kind[]) {
-      const { gateway, emitted } = makeGateway();
-      await gateway.issueDetailAdded({ ...msg }, fakeSocket(kind));
-      expect(emitted.map(e => e.room)).toEqual([`U${OTHER}`]);
-    }
-  });
-
-  it('does nothing for a service socket naming a non-UUID user, or a socket without identity', async () => {
+  it('an empty or malformed payload is ignored too', async () => {
     const { gateway, issue, emitted } = makeGateway();
-    await gateway.issueDetailAdded({ ...msg, nUserid: '366' }, fakeSocket('service'));
-    await gateway.issueDetailAdded({ ...msg }, fakeSocket('none'));
+    await gateway.issueDetailAdded(undefined, fakeSocket('anonymous'));
+    await gateway.issueDetailAdded({ nIDid: "x' OR 1=1" }, fakeSocket('user'));
     expect(issue.getAnnotationOfPages).not.toHaveBeenCalled();
     expect(emitted).toEqual([]);
   });
