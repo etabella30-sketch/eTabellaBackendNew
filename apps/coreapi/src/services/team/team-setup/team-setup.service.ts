@@ -17,6 +17,7 @@ import {
     ACCOUNT_LOCKED, CASE_FIND_SQL, CASE_PEOPLE_SQL, CHANGE_USER_ROLE, CaseFindResult, CasePerson, NOT_CASE_ADMIN, PEOPLE, PEOPLE_DENIED, accountLockOf,
     missingPeopleKey, readAccountScope,
 } from '../../../modules/team/people-card.middleware';
+import { RoleGrantRefusal, roleGrantRefusal } from '../../../modules/permission/role-grant-guard';
 import { caseUserRow, sameId } from '../team-access';
 import { CASE_ADMIN_ROLE_ID } from '@app/permissions';
 import { CASE_ADMINS_ON_TEAM_SQL, CASE_ADMIN_TARGET_REFUSAL, caseAdminIds, caseAdminsOfCase, isSuperAdminRequest, refuseCaseAdminTargets } from '../case-admin-target';
@@ -60,6 +61,11 @@ export type UserBuilderAccess = 'admin' | 'self' | 'case-admin' | 'case-admin-cr
 function refusePeopleKey(key: string): never {
     const message = PEOPLE_DENIED[key] ?? 'You do not have permission to do this in this case.';
     throw new ForbiddenException({ msg: -1, value: message, message, cCode: 'permission_denied', cKey: key });
+}
+
+/** The 403 of a role a case admin may not give (Roles and access card, owner R2), whatever keys are on. */
+function refuseRoleGrant(refusal: RoleGrantRefusal): never {
+    throw new ForbiddenException({ msg: -1, value: refusal.message, ...refusal });
 }
 
 /** The 403 of an account a case admin may not change (owner P2 (a), 2026-12-11), whatever keys are on. */
@@ -191,6 +197,7 @@ export class TeamSetupService {
             if (body.nUserid) return denied;
             await this.requirePeopleKeys(body, [PEOPLE.CREATE_USER]);
             if (!(await this.teamOfCase(body))) return denied;
+            await this.requireRoleGivable(body, null);
             return { access: 'case-admin-create' };
         }
         if (!body.nUserid) return denied;
@@ -212,6 +219,10 @@ export class TeamSetupService {
         if (member && !sameId(target.nTeamid, body.nTeamid)) keys.push(PEOPLE.MOVE_USER);
         if (member && body.nRoleid && !sameId(target.nRoleid, body.nRoleid)) keys.push(CHANGE_USER_ROLE);
         await this.requirePeopleKeys(body, keys);
+        // A case admin's role change is the demotion caseAdminTeamUpdate refuses (Task 27 I2), with its own sentence.
+        if (body.nRoleid && (!member || !sameId(target.nRoleid, body.nRoleid)) && !sameId(target.nRoleid, CASE_ADMIN_ROLE_ID)) {
+            await this.requireRoleGivable(body, member ? target.nRoleid : null);
+        }
         if (!profile && !password) return { access: 'case-admin', target };
 
         const lock = accountLockOf(target, await readAccountScope(this.db, body.nUserid, body.nCaseid, CASE_ADMIN_ROLE_ID));
@@ -224,6 +235,17 @@ export class TeamSetupService {
         const missing = await missingPeopleKey(this.db, body.nCaseid, body.nMasterid, keys);
         if (missing === NOT_CASE_ADMIN) throw new ForbiddenException({ msg: -1, value: 'Not allowed to change this user' });
         if (missing) refusePeopleKey(missing);
+    }
+
+    /**
+     * Roles and access card (owner R2): the role a case admin gives (a new account, someone new to the case, another
+     * role) is never the Case Admin role or one based on it, and every key it adds to `was` (the person's role in the
+     * case, null = none) is one the case admin holds. No role sent = nothing to check.
+     */
+    private async requireRoleGivable(body: UserBuilderReq, was: string | null): Promise<void> {
+        if (!body.nRoleid) return;
+        const refusal = await roleGrantRefusal(this.db, body.nCaseid, body.nMasterid, body.nRoleid, was);
+        if (refusal) refuseRoleGrant(refusal);
     }
 
     /** True when body.nTeamid is a team of body.nCaseid (combo_teams). */

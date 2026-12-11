@@ -9,6 +9,7 @@ import { DbService } from '@app/global/db/pg/db.service';
 import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
 import { TeamSetupModule } from '../../modules/team/team-setup.module';
 import { withActiveAccountCache } from '@app/global/middleware/account-status.testing';
+import { CASE_ADMIN_ROLE_SQL, KEYS_GAINED_SQL, ROLE_KEYS_SQL } from '../../modules/permission/role-grant-guard';
 
 const SECRET = 'team-module-test-secret';
 const USER = '11111111-1111-4111-8111-111111111111';
@@ -31,6 +32,10 @@ describe('production TeamSetupModule access control', () => {
     if (/et_my_case_allows/.test(sql)) return { success: true, data: [{ ok: caseAdminNow }] };
     if (/"nCaseid" = \$1 and "nUserid" = \$2 and "nRoleid" = \$3/.test(sql)) return { success: true, data: caseAdminNow ? [{ '?column?': 1 }] : [] };
     if (/^SELECT "nUserid", "nTeamid" FROM "TeamRelation" WHERE "nCaseid" = \$1$/.test(sql)) return { success: true, data: [] };
+    // Roles and access card (2026-12-11): only the Case Admin role is the Case Admin role, and a role adds no key the case
+    // admin lacks (people-card.middleware.spec.ts covers the refusals).
+    if (sql === CASE_ADMIN_ROLE_SQL) return { success: true, data: [{ bCaseAdmin: String(params?.[0]).toLowerCase() === '8632ee5c-e854-411c-b83d-c21656ad39ac' }] };
+    if (sql === ROLE_KEYS_SQL || sql === KEYS_GAINED_SQL) return { success: true, data: [{ aKeys: [] }] };
     return serviceRows(sql, params);
   };
   const db = {

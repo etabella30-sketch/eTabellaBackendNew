@@ -2,6 +2,9 @@ import {
   CHANGE_USER_ROLE, PEOPLE, PEOPLE_DENIED, PeopleAssignMiddleware, PeopleImportMiddleware, PeopleAccessLimitMiddleware,
   PeopleFindMiddleware, PeopleReadMiddleware, PeopleTeamDeleteMiddleware, PeopleTeamMiddleware, membershipChanges, membershipKeys,
 } from './people-card.middleware';
+import {
+  CASE_ADMIN_ROLE_REFUSAL, CASE_ADMIN_ROLE_SQL, KEYS_GAINED_SQL, NOT_HELD_MESSAGE, ROLE_KEYS_SQL,
+} from '../permission/role-grant-guard';
 
 /**
  * People and teams card (plan 2026-12-11, tasks S1, S2, S4): the team routes check the function's key for a case admin
@@ -18,8 +21,15 @@ const P1 = 'c1c1c1c1-c1c1-4c1c-8c1c-c1c1c1c1c1c1';
 const P2 = 'c2c2c2c2-c2c2-4c2c-8c2c-c2c2c2c2c2c2';
 const P3 = 'c3c3c3c3-c3c3-4c3c-8c3c-c3c3c3c3c3c3';
 const VIEW = 'case.view_case';
+const CA_ROLE = '8632ee5c-e854-411c-b83d-c21656ad39ac';
+const CA_COPY = 'c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c0';
+const ROLE = 'd1d1d1d1-d1d1-4d1d-8d1d-d1d1d1d1d1d1';
+const K1 = 'reader.k1';
 
-interface World { adminOf: string[]; keys: string[]; teamCase: Record<string, string>; members: Array<{ nUserid: string; nTeamid: string }> | null }
+interface World {
+  adminOf: string[]; keys: string[]; teamCase: Record<string, string>; members: Array<{ nUserid: string; nTeamid: string }> | null;
+  caRoles?: string[]; roleOn?: Record<string, string[]>; roleDown?: boolean;
+}
 let world: World;
 const db = {
   rowQuery: jest.fn(async (sql: string, params: unknown[] = []): Promise<any> => {
@@ -31,6 +41,13 @@ const db = {
     }
     if (/FROM "TeamRelation" WHERE "nCaseid" = \$1$/.test(sql.trim())) {
       return world.members ? { success: true, data: world.members } : { success: false, error: 'down' };
+    }
+    if (world.roleDown && [CASE_ADMIN_ROLE_SQL, ROLE_KEYS_SQL, KEYS_GAINED_SQL].includes(sql)) return { success: false, error: 'down' };
+    if (sql === CASE_ADMIN_ROLE_SQL) return { success: true, data: [{ bCaseAdmin: (world.caRoles ?? [CA_ROLE, CA_COPY]).includes(String(params[0]).toLowerCase()) }] };
+    if (sql === ROLE_KEYS_SQL) return { success: true, data: [{ aKeys: world.roleOn?.[String(params[1])] ?? [] }] };
+    if (sql === KEYS_GAINED_SQL) {
+      const was = params[2] ? world.roleOn?.[String(params[2])] ?? [] : [];
+      return { success: true, data: [{ aKeys: (params[3] as string[]).filter((k) => !was.includes(k) && !world.keys.includes(k)) }] };
     }
     throw new Error(`unexpected SQL: ${sql}`);
   }),
@@ -245,5 +262,43 @@ describe('PeopleImportMiddleware - members/bulk-add (S4)', () => {
 describe('refusal copy', () => {
   it('has a sentence for every key the card checks', () => {
     for (const key of [...Object.values(PEOPLE), CHANGE_USER_ROLE, VIEW]) expect(PEOPLE_DENIED[key]).toMatch(/^You do not have permission to /);
+  });
+});
+
+describe('PeopleAssignMiddleware - the role of someone new (Roles and access card, owner R2)', () => {
+  const mw = () => new PeopleAssignMiddleware(db as any);
+  const members = [{ nUserid: P1, nTeamid: TEAM_A }];
+  const send = (jUsers: object[], more: Partial<World> = {}) =>
+    caseAdmin({ jUsers }, { members, keys: [VIEW, PEOPLE.ADD_EXISTING], roleOn: { [ROLE]: [K1] }, ...more });
+  const addWith = (r: string) => [{ u: P1, t: TEAM_A }, { u: P2, t: TEAM_A, r }];
+
+  it.each([CA_ROLE, CA_ROLE.toUpperCase(), CA_COPY])('never adds someone as a case admin (%s), even with every key', async (r) => {
+    const { res, next } = await run(mw(), send(addWith(r)));
+    expect(res.statusCode).toBe(403);
+    expect(res.body).toEqual(CASE_ADMIN_ROLE_REFUSAL);
+    expect(next).not.toHaveBeenCalled();
+  });
+  it('adds someone with a role only when the case admin holds every key of that role', async () => {
+    expect((await run(mw(), send(addWith(ROLE)))).res.body).toEqual({ message: NOT_HELD_MESSAGE, cCode: 'permission_not_held', jKeys: [K1] });
+    expect((await run(mw(), send(addWith(ROLE), { keys: [VIEW, PEOPLE.ADD_EXISTING, K1] }))).next).toHaveBeenCalled();
+  });
+  it('checks no role for someone added without one, nor for a member already in the case (the procedure keeps their role)', async () => {
+    expect((await run(mw(), send([{ u: P1, t: TEAM_A }, { u: P2, t: TEAM_A }]))).next).toHaveBeenCalled();
+    const kept = await run(mw(), send([{ u: P1, t: TEAM_A, r: CA_ROLE }]));
+    expect(kept.next).toHaveBeenCalled();
+    expect(db.rowQuery.mock.calls.some(([sql]) => sql === CASE_ADMIN_ROLE_SQL)).toBe(false);
+  });
+  it('leaves an r that is not a UUID to the request DTO (a 400), with no role look-up', async () => {
+    expect((await run(mw(), send(addWith('case-admin')))).next).toHaveBeenCalled();
+    expect(db.rowQuery.mock.calls.some(([sql]) => sql === CASE_ADMIN_ROLE_SQL)).toBe(false);
+  });
+  it('refuses when the role cannot be checked', async () => {
+    const { res } = await run(mw(), send(addWith(ROLE), { roleDown: true }));
+    expect(res.statusCode).toBe(403);
+    expect(res.body).toEqual({ message: 'Your permissions could not be checked. Try again.', cCode: 'permission_denied' });
+  });
+  it('lets a super admin give any role', async () => {
+    const req = { ...send(addWith(CA_ROLE)), isAdmin: true };
+    expect((await run(mw(), req)).next).toHaveBeenCalled();
   });
 });

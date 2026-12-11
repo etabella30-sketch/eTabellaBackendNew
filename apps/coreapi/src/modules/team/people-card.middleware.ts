@@ -5,6 +5,7 @@ import { isCaseAdmin } from '@app/global/middleware/case.admin.middleware';
 import { VIEW_CASE, caseAllows } from '../case/case-card.middleware';
 import { caseOfTeam } from '../../services/team/team-case-scope';
 import { anyAccessDay } from '../../services/team/team-setup/case-members-import';
+import { roleGrantRefusal } from '../permission/role-grant-guard';
 
 /** The People and teams card's keys (PermissionCatalogue, plan 2026-12-11-people-and-teams-card). */
 export const PEOPLE = {
@@ -68,6 +69,7 @@ async function checkKeys(db: DbService, nCaseid: unknown, nUserid: unknown, keys
 }
 
 const bodyOf = (req: Request) => (req.body ?? {}) as Record<string, unknown>;
+const UUID_TEXT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const queryOf = (req: Request) => (req.query ?? {}) as Record<string, unknown>;
 
 /** `POST team-setup/teambuilder`: 'N' needs Create team, 'E' Edit team. Any other value goes on to the service, which refuses it. */
@@ -212,8 +214,22 @@ export class PeopleAssignMiddleware implements NestMiddleware {
     if (!before?.success || !Array.isArray(before.data)) {
       return res.status(403).json({ message: 'Your permissions could not be checked. Try again.', cCode: 'permission_denied' });
     }
-    const keys = membershipKeys(membershipChanges(before.data, jUsers as Array<{ u: string; t: string }>));
-    return checkKeys(this.db, nCaseid, body['nMasterid'], keys, res, next);
+    const changes = membershipChanges(before.data, jUsers as Array<{ u: string; t: string }>);
+    const missing = await missingPeopleKey(this.db, nCaseid, body['nMasterid'], membershipKeys(changes));
+    if (missing) return res.status(403).json(peopleRefusalBody(missing));
+    // Roles and access card (owner R2): the role of someone new must not be the Case Admin role (or one based on it),
+    // and the case admin must hold every key of it. A member's r is not read by et_admin_case_teamsetup (their role stays).
+    const added = new Set(changes.added);
+    const roles = new Set<string>();
+    for (const p of jUsers as Array<Record<string, unknown>>) {
+      // An r that is not a UUID is refused by the request DTO with a 400, before any procedure.
+      if (added.has(String(p['u'] ?? '').toLowerCase()) && typeof p['r'] === 'string' && UUID_TEXT.test(p['r'])) roles.add(p['r'].toLowerCase());
+    }
+    for (const r of roles) {
+      const refusal = await roleGrantRefusal(this.db, nCaseid, body['nMasterid'], r, null);
+      if (refusal) return res.status(403).json(refusal);
+    }
+    next();
   }
 }
 

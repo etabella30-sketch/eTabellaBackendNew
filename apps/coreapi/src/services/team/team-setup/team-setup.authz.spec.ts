@@ -2,6 +2,7 @@ import { BadRequestException, ForbiddenException, ValidationPipe } from '@nestjs
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { TeamSetupService } from './team-setup.service';
+import { CASE_ADMIN_ROLE_SQL, KEYS_GAINED_SQL, ROLE_KEYS_SQL } from '../../../modules/permission/role-grant-guard';
 import { UserBuilderReq, UserDeleteReq, teamSetup } from 'apps/coreapi/src/interfaces/team-setup.interface';
 
 const CASE = '11111111-1111-4111-8111-111111111111';
@@ -58,6 +59,10 @@ describe('TeamSetupService userbuilder / userdelete authorization', () => {
         // team-setup.people-card.spec.ts covers those keys on and the account rules (owner P2).
         // isCaseAdmin(): TeamRelation row with the Case Admin role
         rowQuery = jest.fn(async (sql: string, [nCaseid, nUserid, key]: string[]) => {
+            // Roles and access card (2026-12-11): ROLE and OTHER_ROLE are not the Case Admin role and add no key the
+            // caller lacks; team-setup.people-card.spec.ts covers the refusals.
+            if (sql === CASE_ADMIN_ROLE_SQL) return { success: true, data: [{ bCaseAdmin: String(nCaseid).toLowerCase() === '8632ee5c-e854-411c-b83d-c21656ad39ac' }] };
+            if (sql === ROLE_KEYS_SQL || sql === KEYS_GAINED_SQL) return { success: true, data: [{ aKeys: [] }] };
             if (/et_my_case_allows/.test(sql)) {
                 return { success: true, data: [{ ok: nUserid === CALLER && caseAdminOf.includes(nCaseid) && TEAM_KEYS.includes(key) }] };
             }

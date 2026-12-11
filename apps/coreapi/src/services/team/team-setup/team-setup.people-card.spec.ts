@@ -2,6 +2,7 @@ import { ForbiddenException } from '@nestjs/common';
 import { TeamSetupService } from './team-setup.service';
 import { UserBuilderReq } from 'apps/coreapi/src/interfaces/team-setup.interface';
 import { ACCOUNT_LOCKED, ACCOUNT_SCOPE_SQL, CASE_FIND_SQL, CASE_PEOPLE_SQL, CHANGE_USER_ROLE, PEOPLE, accountLockOf } from '../../../modules/team/people-card.middleware';
+import { CASE_ADMIN_ROLE_REFUSAL, CASE_ADMIN_ROLE_SQL, KEYS_GAINED_SQL, NOT_HELD_MESSAGE, ROLE_KEYS_SQL } from '../../../modules/permission/role-grant-guard';
 
 /**
  * People and teams card S3 (plan 2026-12-11, owner P2 (a)): what a case admin may do through userbuilder. Every change
@@ -23,6 +24,9 @@ const ROLE = '99999999-9999-4999-8999-999999999999';
 const OTHER_ROLE = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const CASE_ADMIN_ROLE = '8632ee5c-e854-411c-b83d-c21656ad39ac';
 const VIEW = 'case.view_case';
+const CA_COPY = 'c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c0';
+const K1 = 'reader.k1';
+const K2 = 'reader.k2';
 
 const row = (nUserid: string, cFname: string, more: object = {}) =>
   ({ nUserid, cFname, cLname: 'Person', cEmail: `${cFname.toLowerCase()}@example.test`, cProfile: 'pic.png', nTZid: 5, nTeamid: TEAM, nRoleid: ROLE, isAdmin: false, ...more });
@@ -45,10 +49,13 @@ describe('TeamSetupService userbuilder, case admin (People card S3)', () => {
   let executeRef: jest.Mock;
   let rowQuery: jest.Mock;
   let keys: string[];
+  /** Roles and access card: the keys on for each role in CASE (et_case_role_on). */
+  let roleOn: Record<string, string[]>;
   const spCalls = (name: string) => executeRef.mock.calls.filter(([sp]) => sp === name);
 
   beforeEach(() => {
     keys = [VIEW];
+    roleOn = {};
     executeRef = jest.fn(async (sp: string, params: any) => {
       switch (sp) {
         case 'userbuilder': return { success: true, data: [[{ msg: 1, value: 'Saved', nUserid: params.nUserid ?? 'new-id' }]] };
@@ -67,6 +74,12 @@ describe('TeamSetupService userbuilder, case admin (People card S3)', () => {
           nHere: rel.filter((r) => r.nCaseid === params[1]).length,
           nAdmin: rel.filter((r) => r.nCaseid === params[1] && r.nRoleid === params[2]).length,
         }] };
+      }
+      if (sql === CASE_ADMIN_ROLE_SQL) return { success: true, data: [{ bCaseAdmin: [CASE_ADMIN_ROLE, CA_COPY].includes(String(params[0]).toLowerCase()) }] };
+      if (sql === ROLE_KEYS_SQL) return { success: true, data: [{ aKeys: params[0] === CASE ? roleOn[params[1]] ?? [] : [] }] };
+      if (sql === KEYS_GAINED_SQL) {
+        const was = params[2] ? roleOn[params[2]] ?? [] : [];
+        return { success: true, data: [{ aKeys: (params[3] as string[]).filter((k) => !was.includes(k) && !keys.includes(k)) }] };
       }
       // isCaseAdmin: CALLER is the Case Admin of CASE
       return { success: true, data: params[0] === CASE && params[1] === CALLER ? [{ '?column?': 1 }] : [] };
@@ -184,6 +197,48 @@ describe('TeamSetupService userbuilder, case admin (People card S3)', () => {
       await refused(service.userBuilder(create({ nUserid: MEMBER }), { isAdmin: false } as any));
       await refused(service.userBuilder(create({ nTeamid: undefined }), { isAdmin: false } as any));
       await refused(service.userBuilder(create({ nTeamid: OTHER_ROLE }), { isAdmin: false } as any));
+    });
+  });
+
+  describe('the role a case admin gives (Roles and access card, owner R2)', () => {
+    const caRefusal = expect.objectContaining({ msg: -1, cCode: CASE_ADMIN_ROLE_REFUSAL.cCode, message: CASE_ADMIN_ROLE_REFUSAL.message });
+    const notHeld = (jKeys: string[]) => expect.objectContaining({ msg: -1, cCode: 'permission_not_held', message: NOT_HELD_MESSAGE, jKeys });
+    const create = (patch: Partial<UserBuilderReq> = {}) => ({
+      cFname: 'Neo', cLname: 'New', cEmail: 'neo@example.test', cPassword: 'Secret#12', nTZid: 5, nRoleid: ROLE,
+      nCaseid: CASE, nTeamid: TEAM, permission: 'N', nMasterid: CALLER, ...patch,
+    } as UserBuilderReq);
+
+    it.each([CASE_ADMIN_ROLE, CASE_ADMIN_ROLE.toUpperCase(), CA_COPY])('never makes a member a case admin (%s), even with every key', async (nRoleid) => {
+      keys = [VIEW, CHANGE_USER_ROLE, PEOPLE.ADD_EXISTING, PEOPLE.CREATE_USER];
+      expect(await refused(service.userBuilder(edit(MEMBER, { nRoleid }), { isAdmin: false } as any))).toEqual(caRefusal);
+    });
+    it('never adds someone new, or creates an account, as a case admin', async () => {
+      keys = [VIEW, PEOPLE.ADD_EXISTING, PEOPLE.CREATE_USER];
+      expect(await refused(service.userBuilder(edit(OUTSIDER, { nRoleid: CASE_ADMIN_ROLE }), { isAdmin: false } as any))).toEqual(caRefusal);
+      expect(await refused(service.userBuilder(create({ nRoleid: CA_COPY }), { isAdmin: false } as any))).toEqual(caRefusal);
+    });
+    it('gives another role only when the case admin holds every key it adds', async () => {
+      roleOn = { [ROLE]: [K1], [OTHER_ROLE]: [K1, K2] };
+      keys = [VIEW, CHANGE_USER_ROLE];
+      expect(await refused(service.userBuilder(edit(MEMBER, { nRoleid: OTHER_ROLE }), { isAdmin: false } as any))).toEqual(notHeld([K2]));
+      keys = [VIEW, CHANGE_USER_ROLE, K2];
+      expect(await service.userBuilder(edit(MEMBER, { nRoleid: OTHER_ROLE }), { isAdmin: false } as any)).toMatchObject({ msg: 1 });
+      expect(spCalls('user_team_management')[0][1]).toEqual(expect.objectContaining({ nUserid: MEMBER, nRoleid: OTHER_ROLE }));
+    });
+    it('counts every key of the role for someone new and for a new account', async () => {
+      roleOn = { [ROLE]: [K1] };
+      keys = [VIEW, PEOPLE.ADD_EXISTING, PEOPLE.CREATE_USER];
+      expect(await refused(service.userBuilder(edit(OUTSIDER, { nRoleid: ROLE }), { isAdmin: false } as any))).toEqual(notHeld([K1]));
+      expect(await refused(service.userBuilder(create(), { isAdmin: false } as any))).toEqual(notHeld([K1]));
+    });
+    it('checks no role when the role stays (a team move)', async () => {
+      roleOn = { [ROLE]: [K1] };
+      keys = [VIEW, PEOPLE.MOVE_USER];
+      expect(await service.userBuilder(edit(SHARED, { nTeamid: TEAM_2 }), { isAdmin: false } as any)).toMatchObject({ msg: 1 });
+      expect(rowQuery.mock.calls.some(([sql]) => sql === CASE_ADMIN_ROLE_SQL || sql === ROLE_KEYS_SQL)).toBe(false);
+    });
+    it('lets a super admin give any role, the Case Admin role included', async () => {
+      expect(await service.userBuilder(edit(MEMBER, { nRoleid: CASE_ADMIN_ROLE }), { isAdmin: true } as any)).toMatchObject({ msg: 1 });
     });
   });
 

@@ -6,6 +6,7 @@ import {
     CASE_ADMINS_OF_CASE_SQL, CASE_ADMINS_ON_TEAM_SQL, CASE_ADMINS_WITH_ROLE_SQL, CASE_ADMIN_TARGET_REFUSAL,
 } from './case-admin-target';
 import { CASE_TEAMS_SQL, TEAM_CASE_SQL } from './team-case-scope';
+import { CASE_ADMIN_ROLE_SQL, KEYS_GAINED_SQL, ROLE_KEYS_SQL } from '../../modules/permission/role-grant-guard';
 
 /*
  * Task 27 fix round 2, I2 (owner 2026-12-06, "Yes, block it"): only a super admin may demote, deactivate or remove a
@@ -76,6 +77,9 @@ describe('Task 27 I2: only a super admin may demote, deactivate or remove a Case
             // Task 27 fix 3 (C1): TEAM and TEAM_B are the teams of CASE
             if (sql === TEAM_CASE_SQL) return { success: true, data: [TEAM, TEAM_B].includes(params[0]) ? [{ nCaseid: CASE }] : [] };
             if (sql === CASE_TEAMS_SQL) return { success: true, data: params[0] === CASE ? [{ nTeamid: TEAM }, { nTeamid: TEAM_B }] : [] };
+            // Roles and access card (2026-12-11): only CA is the Case Admin role; ROLE adds no key the caller lacks.
+            if (sql === CASE_ADMIN_ROLE_SQL) return { success: true, data: [{ bCaseAdmin: String(params[0]).toLowerCase() === CA }] };
+            if (sql === ROLE_KEYS_SQL || sql === KEYS_GAINED_SQL) return { success: true, data: [{ aKeys: [] }] };
             // People card (2026-12-11): CALLER has every key on in CASE; these tests are about the Case Admin target rules.
             if (/et_my_case_allows/.test(sql)) return { success: true, data: [{ ok: params[0] === CASE && params[1] === CALLER }] };
             // isCaseAdmin(): CALLER is a Case Admin of CASE
@@ -125,8 +129,18 @@ describe('Task 27 I2: only a super admin may demote, deactivate or remove a Case
             expect(spCalls('user_team_management')[0][1]).toMatchObject({ nUserid: MEMBER, nRoleid: ROLE });
         });
 
-        it('a Case Admin promoting an ordinary member to Case Admin is unchanged', async () => {
-            await expect(team.userBuilder(edit(MEMBER, { nRoleid: CA }), asCaseAdmin)).resolves.toMatchObject({ msg: 1 });
+        // Changed by the Roles and access card (owner R2 (a), 2026-12-11): giving the Case Admin role is a super
+        // admin's alone; before, a case admin could make anyone a case admin through this route (gap G2).
+        it('a Case Admin promoting an ordinary member to Case Admin is refused and no SP runs', async () => {
+            const err = await team.userBuilder(edit(MEMBER, { nRoleid: CA }), asCaseAdmin).then(() => null, (e) => e);
+            expect(err).toBeInstanceOf(ForbiddenException);
+            expect(err.getResponse()).toEqual(expect.objectContaining({ msg: -1, cCode: 'case_admin_role' }));
+            expect(spCalls('user_team_management')).toHaveLength(0);
+            expect(spCalls('userbuilder')).toHaveLength(0);
+        });
+
+        it('a super admin may promote an ordinary member to Case Admin', async () => {
+            await expect(team.userBuilder(edit(MEMBER, { nRoleid: CA, nMasterid: SUPER }), asSuper)).resolves.toMatchObject({ msg: 1 });
             expect(spCalls('user_team_management')[0][1]).toMatchObject({ nUserid: MEMBER, nRoleid: CA });
         });
     });
