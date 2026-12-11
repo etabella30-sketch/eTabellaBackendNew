@@ -22,8 +22,15 @@ class CaseHarness {}
 describe('production CaseModule deletion access control', () => {
   let app: INestApplication;
   let caseAdmin = false;
+  /** The session's admin flag (UserMaster.isAdmin through the account cache). */
+  let admin = false;
+  /** Keys on for the caller in the case, as et_my_case_allows answers (2026-12-11a). */
+  let keysOn: string[] = [];
   const db = {
-    rowQuery: jest.fn(async () => ({ success: true, data: caseAdmin ? [{ '?column?': 1 }] : [] })),
+    rowQuery: jest.fn(async (sql: string, params?: unknown[]) => (
+      sql.includes('et_my_case_allows')
+        ? { success: true, data: [{ ok: keysOn.includes(String(params?.[2])) }] }
+        : { success: true, data: caseAdmin ? [{ '?column?': 1 }] : [] })),
     executeRef: jest.fn(async (..._args: any[]) => ({ success: true, data: [[{ msg: 1 }]] } as any)),
   };
   const files = { createDirectoryHierarchy: jest.fn(async (_dir: string) => undefined) };
@@ -32,7 +39,7 @@ describe('production CaseModule deletion access control', () => {
     const testing = await Test.createTestingModule({ imports: [CaseHarness] })
       .overrideProvider(DbService).useValue(db)
       .overrideProvider(FilesystemService).useValue(files)
-      .overrideProvider(RedisDbService).useValue({ getValue: jest.fn(withActiveAccountCache(async () => JSON.stringify({ id: 'browser-1', a: false }))) })
+      .overrideProvider(RedisDbService).useValue({ getValue: jest.fn(withActiveAccountCache(async () => JSON.stringify({ id: 'browser-1', a: admin }))) })
       .overrideProvider(ConfigService).useValue({ get: (key: string) => key === 'JWT_SECRET' ? SECRET : undefined })
       .overrideProvider(getRedisConnectionToken()).useValue({})
       .overrideProvider('KAFKA_SERVICE').useValue({ connect: jest.fn(), close: jest.fn(), emit: jest.fn(), send: jest.fn() })
@@ -44,7 +51,7 @@ describe('production CaseModule deletion access control', () => {
   });
 
   afterAll(async () => { await app?.close(); });
-  beforeEach(() => { caseAdmin = false; jest.clearAllMocks(); });
+  beforeEach(() => { caseAdmin = false; admin = false; keysOn = []; jest.clearAllMocks(); });
   const token = () => jwt.sign({ userId: USER, broweserId: 'browser-1' }, SECRET);
 
   it('rejects an unsigned deletion before database access', async () => {
@@ -75,6 +82,8 @@ describe('production CaseModule deletion access control', () => {
     const create = { cCasename: 'Alpha v Beta', cCaseno: 'C1', cDesc: 'Arbitration', permission: 'N' };
     const BUSY = { msg: -1, value: 'Roles are being updated, try again' };
     const post = () => request(app.getHttpServer()).post('/case/casebuilder').set('Cookie', `access_token=${token()}`).send(create);
+    // Creating a case is the super admin's (2026-12-11, D6); the case card's own describe below covers everyone else.
+    beforeEach(() => { admin = true; });
 
     it('a created case gets its folder and its Unassigned issue', async () => {
       db.executeRef.mockResolvedValueOnce({ success: true, data: [[{ msg: 1, value: 'Case Created', nCaseid: CASE }]] });
@@ -114,6 +123,141 @@ describe('production CaseModule deletion access control', () => {
     it('keeps its other failures as they were (not mapped to busy)', async () => {
       db.executeRef.mockResolvedValueOnce({ success: false, error: 'down' });
       expect((await post()).body).toEqual({ msg: -1, value: 'Creation failed', error: 'down' });
+    });
+  });
+
+  describe('the Case card (2026-12-11, D6/D7): create is the super admin\'s, edit needs Edit case details, view needs View case', () => {
+    const EDIT = { nCaseid: CASE, cCasename: 'Alpha v Beta', cCaseno: 'C1', cDesc: 'Arbitration', permission: 'E' };
+    const DENIED_EDIT = { message: 'You do not have permission to edit this case.', cCode: 'permission_denied', cKey: 'case.edit_case_details' };
+    const DENIED_VIEW = { message: 'You do not have permission to view this case.', cCode: 'permission_denied', cKey: 'case.view_case' };
+    const build = (body: object) => request(app.getHttpServer()).post('/case/casebuilder').set('Cookie', `access_token=${token()}`).send(body);
+    const detail = () => request(app.getHttpServer()).get('/case/casedetail').query({ nCaseid: CASE }).set('Cookie', `access_token=${token()}`);
+    const allowsAsked = () => db.rowQuery.mock.calls.filter(([sql]) => String(sql).includes('et_my_case_allows'));
+
+    it('refuses a new case from anyone but a super admin, before the database', async () => {
+      caseAdmin = true;
+      keysOn = ['case.edit_case_details'];
+      const res = await build({ ...EDIT, nCaseid: undefined, permission: 'N' });
+      expect(res.status).toBe(403);
+      expect(res.body).toEqual({ message: 'Admin rights required', cCode: 'permission_denied' });
+      expect(db.executeRef).not.toHaveBeenCalled();
+    });
+
+    it.each([[undefined], ['D'], ['e']])('refuses permission %p from anyone but a super admin', async (permission) => {
+      caseAdmin = true;
+      keysOn = ['case.edit_case_details'];
+      const res = await build({ ...EDIT, permission });
+      expect(res.status).toBe(403);
+      expect(db.executeRef).not.toHaveBeenCalled();
+    });
+
+    it('lets a case admin with Edit case details and View case save the pop-up\'s fields, as the signed-in actor', async () => {
+      caseAdmin = true;
+      keysOn = ['case.edit_case_details', 'case.view_case'];
+      db.executeRef.mockResolvedValueOnce({ success: true, data: [[{ msg: 1, value: 'Case Updated', nCaseid: CASE }]] });
+      const res = await build({ ...EDIT, nMasterid: FORGED });
+      expect(res.status).toBe(201);
+      expect(res.body).toEqual({ msg: 1, value: 'Case Updated', nCaseid: CASE });
+      expect(db.executeRef).toHaveBeenCalledWith('admin_insertupdate_case', expect.objectContaining({ permission: 'E', nCaseid: CASE, nMasterid: USER }));
+      expect(allowsAsked().map(c => c[1])).toEqual([[CASE, USER, 'case.edit_case_details'], [CASE, USER, 'case.view_case']]);
+      expect(files.createDirectoryHierarchy).not.toHaveBeenCalled();
+    });
+
+    // Owner 2026-12-11 (found by the isolated-stack e2e): editing needs View case too. A case the person cannot view
+    // is not theirs to edit, whatever Edit case details says.
+    it('refuses a case admin with Edit case details but without View case, before the database', async () => {
+      caseAdmin = true;
+      keysOn = ['case.edit_case_details'];
+      const res = await build(EDIT);
+      expect(res.status).toBe(403);
+      expect(res.body).toEqual(DENIED_EDIT);
+      expect(db.executeRef).not.toHaveBeenCalled();
+    });
+
+    it('refuses a case admin without Edit case details, with the key, before the database', async () => {
+      caseAdmin = true;
+      keysOn = ['case.view_case'];
+      const res = await build(EDIT);
+      expect(res.status).toBe(403);
+      expect(res.body).toEqual(DENIED_EDIT);
+      expect(db.executeRef).not.toHaveBeenCalled();
+    });
+
+    it('refuses a member who is not a case admin of the case, even with the key on', async () => {
+      keysOn = ['case.edit_case_details'];
+      const res = await build(EDIT);
+      expect(res.status).toBe(403);
+      expect(res.body).toEqual(DENIED_EDIT);
+      expect(db.executeRef).not.toHaveBeenCalled();
+    });
+
+    it('refuses an edit with no case id, before the database', async () => {
+      caseAdmin = true;
+      keysOn = ['case.edit_case_details'];
+      const res = await build({ ...EDIT, nCaseid: undefined });
+      expect(res.status).toBe(403);
+      expect(db.executeRef).not.toHaveBeenCalled();
+    });
+
+    it('refuses when the database cannot answer (never lets through on an error)', async () => {
+      caseAdmin = true;
+      db.rowQuery.mockImplementation(async (sql: string) => (String(sql).includes('et_my_case_allows')
+        ? { success: false, error: 'down' } as any : { success: true, data: [{ '?column?': 1 }] }));
+      try {
+        const res = await build(EDIT);
+        expect(res.status).toBe(403);
+        expect(db.executeRef).not.toHaveBeenCalled();
+      } finally {
+        db.rowQuery.mockImplementation(async (sql: string, params?: unknown[]) => (
+          sql.includes('et_my_case_allows')
+            ? { success: true, data: [{ ok: keysOn.includes(String(params?.[2])) }] }
+            : { success: true, data: caseAdmin ? [{ '?column?': 1 }] : [] }));
+      }
+    });
+
+    it('lets a super admin create and edit without asking for keys (D9)', async () => {
+      admin = true;
+      db.executeRef.mockResolvedValue({ success: true, data: [[{ msg: 1 }]] });
+      try {
+        expect((await build(EDIT)).status).toBe(201);
+        expect((await build({ ...EDIT, nCaseid: undefined, permission: 'N' })).status).toBe(201);
+        expect(allowsAsked()).toEqual([]);
+      } finally {
+        db.executeRef.mockResolvedValue({ success: true, data: [[{ msg: 1 }]] });
+      }
+    });
+
+    it('casedetail: a case admin with View case reads the case', async () => {
+      caseAdmin = true;
+      keysOn = ['case.view_case'];
+      db.executeRef.mockResolvedValueOnce({ success: true, data: [[{ nCaseid: CASE, cCasename: 'Alpha v Beta' }]] });
+      const res = await detail();
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual(expect.objectContaining({ nCaseid: CASE, cCasename: 'Alpha v Beta' }));
+      expect(allowsAsked()[0][1]).toEqual([CASE, USER, 'case.view_case']);
+    });
+
+    it('casedetail: a case admin without View case is refused, with the key (D7)', async () => {
+      caseAdmin = true;
+      keysOn = ['case.edit_case_details'];
+      const res = await detail();
+      expect(res.status).toBe(403);
+      expect(res.body).toEqual(DENIED_VIEW);
+      expect(db.executeRef).not.toHaveBeenCalled();
+    });
+
+    it('casedetail: someone who is not a case admin is refused', async () => {
+      keysOn = ['case.view_case'];
+      const res = await detail();
+      expect(res.status).toBe(403);
+      expect(db.executeRef).not.toHaveBeenCalled();
+    });
+
+    it('casedetail: a super admin reads any case without asking for keys', async () => {
+      admin = true;
+      db.executeRef.mockResolvedValueOnce({ success: true, data: [[{ nCaseid: CASE }]] });
+      expect((await detail()).status).toBe(200);
+      expect(allowsAsked()).toEqual([]);
     });
   });
 });
