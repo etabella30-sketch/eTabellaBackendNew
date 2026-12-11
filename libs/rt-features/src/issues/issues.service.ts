@@ -87,6 +87,11 @@ export const ISSUES_CHANGE_TEXT = Object.freeze({
   caseRequired: 'A case id is required',
   issueCreateRefused: 'You are not permitted to add an issue to this case',
   claimCreateRefused: 'You are not permitted to add a claim to this case',
+  // Finding S3 (2026-12-11): the QFact order lists name only issues / claims of the body's case.
+  qfactIssueIdRequired: 'Each issue needs a valid id',
+  qfactClaimIdRequired: 'Each claim needs a valid id',
+  qfactIssuesRefused: 'You can only order issues of this case',
+  qfactClaimsRefused: 'You can only order claims of this case',
 });
 
 /** Names for creator IDs already exposed by the authorised Claims & Issues cursors. No roster is returned. */
@@ -246,12 +251,66 @@ export class IssuesService implements IssuesOperations {
     return this.firstCursor(ISSUES_SP.category, { ...withActor(caller, body), cICtype: 'I' }, ISSUES_FAILED.category);
   }
 
-  qfactSequence(caller: Caller, body: QFactSequenceFields): Promise<unknown> {
-    return this.firstCursor(ISSUES_SP.qfactSequence, withActor(caller, body), ISSUES_FAILED.qfactSequence, 'realtime');
+  /** Finding S3: the caller's own QFact issue order, for issues of the body's case only (see assertQFactListInCase). */
+  async qfactSequence(caller: Caller, body: QFactSequenceFields): Promise<unknown> {
+    await this.assertQFactListInCase(caller, 'issue', body?.nCaseid, body?.jIssues, 'nIid');
+    return this.qfactWrite(ISSUES_SP.qfactSequence, withActor(caller, body), ISSUES_FAILED.qfactSequence);
   }
 
-  qfactClaimSequence(caller: Caller, body: QFactClaimSequenceFields): Promise<unknown> {
-    return this.firstCursor(ISSUES_SP.qfactClaimSequence, withActor(caller, body), ISSUES_FAILED.qfactClaimSequence, 'realtime');
+  /** Finding S3: the caller's own QFact claim order, for claims of the body's case only. */
+  async qfactClaimSequence(caller: Caller, body: QFactClaimSequenceFields): Promise<unknown> {
+    await this.assertQFactListInCase(caller, 'claim', body?.nCaseid, body?.jClaims, 'nICid');
+    return this.qfactWrite(ISSUES_SP.qfactClaimSequence, withActor(caller, body), ISSUES_FAILED.qfactClaimSequence);
+  }
+
+  /**
+   * Finding S3 (owner 2026-12-11): the QFact order SPs store a row per id for the caller whatever case the id is in,
+   * and the route's case check reads only the body's nCaseid. So, before the SP: the case and every id must be an
+   * object id ('invalid', 400), and every issue / claim (resolved on the server, CASE_OBJECTS_ACCESS_SQL) must be one
+   * of that case ('forbidden', 403; admins too: a data rule, not a permission, as assertIssueStaysInCase). Membership
+   * stays the route's own rule (CaseAccessSessionRoute 'case': a session assignee keeps QFact Save), so it is not read
+   * here. An empty list needs no look-up. A failed look-up is 'unavailable' (caseObjectRows).
+   */
+  private async assertQFactListInCase(caller: Caller, kind: 'issue' | 'claim', nCaseid: unknown, items: unknown, key: 'nIid' | 'nICid'): Promise<void> {
+    const text = kind === 'issue'
+      ? { id: ISSUES_CHANGE_TEXT.qfactIssueIdRequired, refused: ISSUES_CHANGE_TEXT.qfactIssuesRefused }
+      : { id: ISSUES_CHANGE_TEXT.qfactClaimIdRequired, refused: ISSUES_CHANGE_TEXT.qfactClaimsRefused };
+    if (!isObjectId(nCaseid)) throw new DomainError('invalid', ISSUES_CHANGE_TEXT.caseRequired);
+    if (items !== undefined && items !== null && !Array.isArray(items)) throw new DomainError('invalid', text.id);
+    const ids = new Set<string>();
+    for (const item of (items ?? []) as readonly unknown[]) {
+      const id = (item as Record<string, unknown> | null)?.[key];
+      if (!isObjectId(id)) throw new DomainError('invalid', text.id);
+      ids.add(id.toLowerCase());
+    }
+    if (!ids.size) return;
+    const asked = [...ids];
+    const rows = await this.caseObjectRows(caller, kind, asked);
+    const caseOf = new Map<string, string | null>();
+    for (const row of rows) {
+      if (typeof row?.nRefid === 'string') caseOf.set(row.nRefid.toLowerCase(), typeof row.nCaseid === 'string' ? row.nCaseid.toLowerCase() : null);
+    }
+    const kase = nCaseid.toLowerCase();
+    if (!asked.every((id) => caseOf.get(id) === kase)) throw new DomainError('forbidden', text.refused);
+  }
+
+  /**
+   * Finding S3: a QFact order write answers its SP's first cursor, or the fixed sentence: the SP's own error row
+   * (SQLERRM: table and constraint names) and a failed call are logged and never reach the client.
+   */
+  private async qfactWrite(sp: string, params: Record<string, unknown>, failed: string): Promise<unknown> {
+    const outcome: SpOutcome<unknown> = await this.sp.call(sp, params, 'realtime');
+    if (outcome.ok === false) {
+      this.logger.error(`${sp} failed: ${String(outcome.error)}`);
+      return { msg: -1, value: failed };
+    }
+    const cursor = outcome.cursors[0];
+    const first = Array.isArray(cursor) ? (cursor[0] as Record<string, unknown> | undefined) : undefined;
+    if (Number(first?.msg) === -1) {
+      this.logger.error(`${sp} answered an error: ${String(first?.value)}`);
+      return [{ msg: -1, value: failed }];
+    }
+    return cursor;
   }
 
   /**

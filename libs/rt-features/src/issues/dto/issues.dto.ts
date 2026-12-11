@@ -9,7 +9,7 @@
  * @nestjs/swagger (D9).
  */
 import { Type } from 'class-transformer';
-import { IsArray, IsBoolean, IsIn, IsInt, IsNumber, IsOptional, IsString, MaxLength, Min, ValidateNested } from 'class-validator';
+import { IsArray, IsBoolean, IsIn, IsInt, IsNumber, IsOptional, IsString, IsUUID, MaxLength, Min, ValidateNested } from 'class-validator';
 import { ActorFields, IsItUUID, NotUnassignedYellow } from '@app/api-kernel';
 
 export interface IssueListFields {
@@ -181,7 +181,8 @@ export class IssueCategoryBody extends ActorFields implements IssueCategoryField
 }
 
 export class QFactSequenceItem {
-  @IsString()
+  /** Finding S3: a required UUID (IsItUUID would let null / '0' through as absent). */
+  @IsUUID()
   nIid: string;
 
   @IsNumber()
@@ -210,7 +211,8 @@ export class QFactSequenceBody extends ActorFields implements QFactSequenceField
 }
 
 export class QFactClaimSequenceItem {
-  @IsString()
+  /** Finding S3: a required UUID. */
+  @IsUUID()
   nICid: string;
 
   @IsNumber()

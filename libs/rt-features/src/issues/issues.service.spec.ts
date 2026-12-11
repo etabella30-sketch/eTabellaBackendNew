@@ -167,8 +167,8 @@ describe('rt-features issues IssuesService', () => {
     await expect(svc.insert(CALLER, ISSUE_BODY)).resolves.toEqual({ msg: -1, value: ISSUES_FAILED.issue, error: 'boom' });
     await expect(svc.removeMany(CALLER, { jIids: [ISSUE_BODY.nIid as string] })).resolves.toEqual({ msg: -1, value: ISSUES_FAILED.removeMany, error: 'boom' });
     await expect(svc.insertCategory(CALLER, CATEGORY_BODY)).resolves.toEqual({ msg: -1, value: ISSUES_FAILED.category, error: 'boom' });
-    await expect(svc.qfactSequence(CALLER, QFACT_SEQUENCE_BODY)).resolves.toEqual({ msg: -1, value: ISSUES_FAILED.qfactSequence, error: 'boom' });
-    await expect(svc.qfactClaimSequence(CALLER, QFACT_CLAIM_SEQUENCE_BODY)).resolves.toEqual({ msg: -1, value: ISSUES_FAILED.qfactClaimSequence, error: 'boom' });
+    await expect(svc.qfactSequence(CALLER, QFACT_SEQUENCE_BODY)).resolves.toEqual({ msg: -1, value: ISSUES_FAILED.qfactSequence }); // finding S3: no raw error text
+    await expect(svc.qfactClaimSequence(CALLER, QFACT_CLAIM_SEQUENCE_BODY)).resolves.toEqual({ msg: -1, value: ISSUES_FAILED.qfactClaimSequence }); // finding S3: no raw error text
     await expect(svc.updateClaim(CALLER, CLAIM_UPDATE_BODY)).resolves.toEqual({ msg: -1, value: ISSUES_FAILED.updateClaim, error: 'boom' });
   });
 });

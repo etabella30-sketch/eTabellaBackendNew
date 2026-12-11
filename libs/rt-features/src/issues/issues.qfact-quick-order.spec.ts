@@ -38,7 +38,9 @@ describe('issue/qfact/sequence: nPinSequence (quick-list order)', () => {
 
   it('reaches the SP untouched, for the CALLER only (a forged nUserid is replaced)', async () => {
     const { sp, calls } = scriptedExecutor(happyScript());
-    const svc = new IssuesService(sp, { rows: async () => [] } as never);
+    // Finding S3: the same-case look-up (CASE_OBJECTS_ACCESS_SQL.issue) answers every issue as one of CASE_ID.
+    const sameCase = { rows: async (_sql: string, params: readonly unknown[]) => (params[1] as string[]).map((id) => ({ nRefid: id, nCaseid: CASE_ID, bAdmin: false, bMember: true, bEnded: false })) };
+    const svc = new IssuesService(sp, sameCase as never);
     const jIssues = [{ nIid: ISSUE, nQFactSequence: 0, bVisible: true, nPinSequence: 2 }, { nIid: CASE_ID, nQFactSequence: 1, bVisible: false, nPinSequence: null }];
     await svc.qfactSequence(CALLER, { nCaseid: CASE_ID, jIssues, nUserid: 'forged-by-client' });
     expect(calls).toHaveLength(1);
