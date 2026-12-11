@@ -13,7 +13,8 @@ const C1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const ROW = { msg: 1, nCaseid: C1, cCasename: 'DOCKER-TEST', cCaseno: '17/17/17', cClaimant: 'x', cRespondent: 'y', jHearing: [1], cDesc: 'z' };
 
 function build() {
-  const service = { getCaseDetail: jest.fn(async () => ({ ...ROW })) };
+  // viewCaseOn: View case on (Case card plan C1 b, 2026-12-11); the member tests below are about the row's shape.
+  const service = { getCaseDetail: jest.fn(async () => ({ ...ROW })), viewCaseOn: jest.fn(async () => true) };
   return { ctrl: new CaseController(service as any), service };
 }
 
@@ -31,6 +32,12 @@ describe('case/caseinfo for a session assignee (Task 31 fix round 1, I4)', () =>
   it('a member gets the whole row as before', async () => {
     const { ctrl } = build();
     expect(await ctrl.getCaseinfo({ nCaseid: C1 } as any, {} as any)).toEqual(ROW);
+  });
+
+  it('an assignee is not asked for View case (the header fields only, as before)', async () => {
+    const { ctrl, service } = build();
+    await ctrl.getCaseinfo({ nCaseid: C1 } as any, { [CASE_ACCESS_ASSIGNED_ONLY]: true } as any);
+    expect(service.viewCaseOn).not.toHaveBeenCalled();
   });
 
   it('a failure row passes through unchanged', async () => {

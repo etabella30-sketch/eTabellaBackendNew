@@ -6,6 +6,37 @@ import { visibleDashSessions } from './dash-sessions-access';
 import { effectiveZone, readCaseZones } from '../team/team-setup/access-limit-zone';
 import { isCaseAccessEnforced } from '@app/global/case-access/case-access.interceptor';
 
+/** The fields the dashboard's greyed card shows for a case the caller may not view (Case card plan C1 b, 2026-12-11). */
+const GREY_CASE_FIELDS = ['nCaseid', 'cCasename', 'cCaseno', 'dUpdateDt', 'jPermission'] as const;
+
+/**
+ * Case card plan C1 (b) + owner 2026-12-11: a case where the caller's View case is off ("VC" in the row's deny list, the
+ * same UserPermission row et_my_case_catalogue reads for that older key) stays on their list, to be shown greyed with a
+ * "no access" message, but only with the greyed card's fields: its teams and its people are not sent. Any other shape
+ * is passed through unchanged. Exported for tests.
+ */
+export function withoutUnviewableCaseDetail(data: any): any {
+    if (!Array.isArray(data) || !Array.isArray(data[0])) return data;
+    const shut = new Set<string>(data[0]
+        .filter((c: any) => Array.isArray(c?.jPermission) && c.jPermission.includes('VC'))
+        .map((c: any) => String(c.nCaseid)));
+    if (!shut.size) return data;
+    const out = [...data];
+    out[0] = data[0].map((c: any) => shut.has(String(c?.nCaseid))
+        ? Object.fromEntries(GREY_CASE_FIELDS.filter(k => k in c).map(k => [k, c[k]]))
+        : c);
+    if (Array.isArray(data[1])) {
+        const shutTeams = new Set<string>(data[1].filter((t: any) => shut.has(String(t?.nCaseid))).map((t: any) => String(t.nTeamid)));
+        out[1] = data[1].filter((t: any) => !shutTeams.has(String(t?.nTeamid)));
+        if (Array.isArray(data[2])) {
+            out[2] = data[2]
+                .map((u: any) => Array.isArray(u?.teams) ? { ...u, teams: u.teams.filter((id: unknown) => !shutTeams.has(String(id))) } : u)
+                .filter((u: any) => !Array.isArray(u?.teams) || u.teams.length > 0);
+        }
+    }
+    return out;
+}
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CURSOR_ID = /^[a-z]+:[0-9A-Za-z:-]{1,150}$/;
 
@@ -18,14 +49,14 @@ export class UserDashboardService {
     }
 
 
-    async getCaseList(body: userCaseListReq): Promise<any> {
+    async getCaseList(body: userCaseListReq, isAdmin?: boolean): Promise<any> {
         // ref=4 → SP returns [casesPage, teams, users, totalCountRow]. The
         // 4th cursor is a single { nTotalCount } row that the frontend uses
         // to display the unpaginated total. See et_dashboard.sql.
         body.ref = 4;
         let res = await this.db.executeRef('dashboard', body);
         if (res.success) {
-            return res.data;
+            return isAdmin === true ? res.data : withoutUnviewableCaseDetail(res.data);
         } else {
             return { msg: -1, value: 'Failed to fetch', error: res.error }
         }

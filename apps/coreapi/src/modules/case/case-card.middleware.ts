@@ -53,6 +53,19 @@ export class CaseEditMiddleware implements NestMiddleware {
 }
 
 /**
+ * `POST case/casedelete` (Case card plan C2, 2026-12-11): a super admin only, refused before the database. It was
+ * CaseAdminMiddleware: a case admin reached the procedure, which refused them with a 200 { msg: -1 }. The procedure's
+ * own check stays.
+ */
+@Injectable()
+export class CaseDeleteMiddleware implements NestMiddleware {
+  use(req: Request, res: Response, next: NextFunction) {
+    if (req['isAdmin'] === true) return next();
+    return res.status(403).json({ message: 'Admin rights required', cCode: 'permission_denied' });
+  }
+}
+
+/**
  * `GET case/casedetail` (2026-12-11, D7): a super admin, or an active Case Admin of the case with View case on. It was
  * any Case Admin of the case (CaseAdminMiddleware); View case is now read strictly.
  */

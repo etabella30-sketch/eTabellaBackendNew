@@ -10,6 +10,9 @@ import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
 import { FilesystemService } from '@app/global/utility/filesystem/filesystem.service';
 import { CaseModule } from '../../modules/case/case.module';
 import { withActiveAccountCache } from '@app/global/middleware/account-status.testing';
+import { CASE_ACCESS_ASSIGNED_ONLY } from '@app/global/case-access/case-access.interceptor';
+import { CaseController } from './case.controller';
+import { HttpErrorFilter } from '@app/global/middleware/exception';
 
 const SECRET = 'case-module-test-secret';
 const USER = '11111111-1111-4111-8111-111111111111';
@@ -26,11 +29,13 @@ describe('production CaseModule deletion access control', () => {
   let admin = false;
   /** Keys on for the caller in the case, as et_my_case_allows answers (2026-12-11a). */
   let keysOn: string[] = [];
+  /** The database's answers: the key checks (et_my_case_allows, et_my_case_catalogue) and the case admin row. */
+  const answer = async (sql: string, params?: unknown[]): Promise<any> => (
+    sql.includes('et_my_case_allows') || sql.includes('et_my_case_catalogue')
+      ? { success: true, data: [{ ok: keysOn.includes(String(params?.[2])) }] }
+      : { success: true, data: caseAdmin ? [{ '?column?': 1 }] : [] });
   const db = {
-    rowQuery: jest.fn(async (sql: string, params?: unknown[]) => (
-      sql.includes('et_my_case_allows')
-        ? { success: true, data: [{ ok: keysOn.includes(String(params?.[2])) }] }
-        : { success: true, data: caseAdmin ? [{ '?column?': 1 }] : [] })),
+    rowQuery: jest.fn(answer),
     executeRef: jest.fn(async (..._args: any[]) => ({ success: true, data: [[{ msg: 1 }]] } as any)),
   };
   const files = { createDirectoryHierarchy: jest.fn(async (_dir: string) => undefined) };
@@ -47,6 +52,8 @@ describe('production CaseModule deletion access control', () => {
     app = testing.createNestApplication({ logger: false });
     app.use(cookieParser());
     app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
+    // As main.ts: a refusal thrown by a handler reaches the client through the global filter's envelope.
+    app.useGlobalFilters(new HttpErrorFilter());
     await app.init();
   });
 
@@ -61,18 +68,33 @@ describe('production CaseModule deletion access control', () => {
     expect(db.executeRef).not.toHaveBeenCalled();
   });
 
-  it('denies deletion when the signed-in user is not a case admin', async () => {
-    const res = await request(app.getHttpServer()).post('/case/casedelete')
-      .set('Cookie', `access_token=${token()}`).send({ nCaseid: CASE, nMasterid: FORGED });
+  // Delete case is the super admin's (Case card plan C2, 2026-12-11): everyone else is refused before the database,
+  // case admins included (it was CaseAdminMiddleware, and the procedure refused a case admin with a 200 { msg: -1 }).
+  const DENIED_ADMIN = { message: 'Admin rights required', cCode: 'permission_denied' };
+  const remove = () => request(app.getHttpServer()).post('/case/casedelete')
+    .set('Cookie', `access_token=${token()}`).send({ nCaseid: CASE, nMasterid: FORGED });
+
+  it('denies deletion to a member, before the database', async () => {
+    const res = await remove();
     expect(res.status).toBe(403);
-    expect(db.rowQuery).toHaveBeenCalledWith(expect.any(String), expect.arrayContaining([CASE, USER]));
+    expect(res.body).toEqual(DENIED_ADMIN);
+    expect(db.rowQuery).not.toHaveBeenCalled();
     expect(db.executeRef).not.toHaveBeenCalled();
   });
 
-  it('allows a case admin and passes the signed-in actor to the delete operation', async () => {
+  it('denies deletion to a case admin of the case, whatever their keys, before the database', async () => {
     caseAdmin = true;
-    const res = await request(app.getHttpServer()).post('/case/casedelete')
-      .set('Cookie', `access_token=${token()}`).send({ nCaseid: CASE, nMasterid: FORGED });
+    keysOn = ['case.view_case', 'case.edit_case_details', 'case.delete_case'];
+    const res = await remove();
+    expect(res.status).toBe(403);
+    expect(res.body).toEqual(DENIED_ADMIN);
+    expect(db.rowQuery).not.toHaveBeenCalled();
+    expect(db.executeRef).not.toHaveBeenCalled();
+  });
+
+  it('allows a super admin and passes the signed-in actor to the delete operation', async () => {
+    admin = true;
+    const res = await remove();
     expect(res.status).toBe(201);
     expect(res.body).toEqual({ msg: 1 });
     expect(db.executeRef).toHaveBeenCalledWith('admin_case_delete', expect.objectContaining({ nCaseid: CASE, nMasterid: USER }));
@@ -208,10 +230,7 @@ describe('production CaseModule deletion access control', () => {
         expect(res.status).toBe(403);
         expect(db.executeRef).not.toHaveBeenCalled();
       } finally {
-        db.rowQuery.mockImplementation(async (sql: string, params?: unknown[]) => (
-          sql.includes('et_my_case_allows')
-            ? { success: true, data: [{ ok: keysOn.includes(String(params?.[2])) }] }
-            : { success: true, data: caseAdmin ? [{ '?column?': 1 }] : [] }));
+        db.rowQuery.mockImplementation(answer);
       }
     });
 
@@ -260,4 +279,68 @@ describe('production CaseModule deletion access control', () => {
       expect(allowsAsked()).toEqual([]);
     });
   });
+  // Case card plan C1 (b), 2026-12-11: the case record (the main app's case home) needs View case on for the caller in
+  // the case, read strictly from the catalogue (et_my_case_catalogue); a super admin always. Ended access and archived
+  // cases stay the case-access check's business, as before.
+  describe('GET case/caseinfo needs View case (Case card plan C1 b)', () => {
+    // Thrown by the handler, so it reaches the client in the global filter's envelope (as every main-app refusal); the
+    // front end reads cCode / cKey from detailedError (CasePermissionService).
+    const VIEW_REFUSED_BODY = { message: 'You do not have permission to view this case.', cCode: 'permission_denied', cKey: 'case.view_case' };
+    const VIEW_REFUSED = expect.objectContaining({
+      statusCode: 403, message: VIEW_REFUSED_BODY.message, detailedError: JSON.stringify(VIEW_REFUSED_BODY),
+    });
+    const info = () => request(app.getHttpServer()).get(`/case/caseinfo?nCaseid=${CASE}`).set('Cookie', `access_token=${token()}`);
+    const keyAsked = () => db.rowQuery.mock.calls.filter(c => String(c[0]).includes('et_my_case_catalogue'));
+
+    beforeEach(() => {
+      db.executeRef.mockResolvedValue({ success: true, data: [[{ nCaseid: CASE, cCasename: 'Alpha v Beta', cCaseno: 'C1', cDesc: 'Arbitration' }]] } as any);
+    });
+    afterEach(() => { db.executeRef.mockImplementation(async () => ({ success: true, data: [[{ msg: 1 }]] } as any)); });
+
+    it('serves the case record to a member with View case on, asking for the signed-in user', async () => {
+      keysOn = ['case.view_case'];
+      const res = await info();
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual(expect.objectContaining({ nCaseid: CASE, cCasename: 'Alpha v Beta', cDesc: 'Arbitration' }));
+      expect(keyAsked().map(c => c[1])).toEqual([[CASE, USER, 'case.view_case']]);
+    });
+
+    it('refuses a member with View case off, before the case is read', async () => {
+      const res = await info();
+      expect(res.status).toBe(403);
+      expect(res.body).toEqual(VIEW_REFUSED);
+      expect(db.executeRef).not.toHaveBeenCalled();
+    });
+
+    it('refuses a case admin with View case off too', async () => {
+      caseAdmin = true;
+      keysOn = ['case.edit_case_details'];
+      const res = await info();
+      expect(res.status).toBe(403);
+      expect(res.body).toEqual(VIEW_REFUSED);
+    });
+
+    it('serves a super admin without asking for keys', async () => {
+      admin = true;
+      const res = await info();
+      expect(res.status).toBe(200);
+      expect(keyAsked()).toEqual([]);
+    });
+
+    it('refuses when the database cannot answer the key', async () => {
+      db.rowQuery.mockImplementationOnce(async () => ({ success: false, error: 'down' } as any));
+      const res = await info();
+      expect(res.status).toBe(403);
+      expect(db.executeRef).not.toHaveBeenCalled();
+    });
+
+    it('keeps the RT page header for a session assignee with no team row, without asking for keys', async () => {
+      const service = { viewCaseOn: jest.fn(async () => false), getCaseDetail: jest.fn(async () => ({ msg: 1, nCaseid: CASE, cCasename: 'Alpha v Beta', cCaseno: 'C1', cDesc: 'secret' })) };
+      const controller = new CaseController(service as any);
+      const out = await controller.getCaseinfo({ nCaseid: CASE, nMasterid: USER } as any, { [CASE_ACCESS_ASSIGNED_ONLY]: true });
+      expect(out).toEqual({ msg: 1, nCaseid: CASE, cCasename: 'Alpha v Beta', cCaseno: 'C1' });
+      expect(service.viewCaseOn).not.toHaveBeenCalled();
+    });
+  });
+
 });

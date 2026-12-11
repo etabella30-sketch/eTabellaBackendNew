@@ -19,8 +19,9 @@ export class UserDashboardController {
     @UsePipes(new ValidationPipe({ transform: true }))
     @UseInterceptors(LogInterceptor)
     @ApiId(44)
-    async getCaseList(@Query() query: userCaseListReq): Promise<any> {
-        return await this.userdashboardService.getCaseList(query);
+    async getCaseList(@Query() query: userCaseListReq, @CallerIsAdmin() isAdmin?: boolean): Promise<any> {
+        // Case card plan C1 (b): a case without View case keeps only its greyed card's fields (a super admin: all).
+        return await this.userdashboardService.getCaseList(query, isAdmin);
     }
 
 

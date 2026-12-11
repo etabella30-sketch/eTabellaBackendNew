@@ -44,6 +44,19 @@ export class CaseService {
         }
     }
 
+    /**
+     * Case card plan C1 (b), 2026-12-11: true when View case is on for the person in the case, read from the catalogue
+     * (et_my_case_catalogue, migration 2026-12-11a: an active team row, and no UserPermission row for module 16). Ended
+     * access and archived cases are the case-access check's business. False on any doubt (bad ids, a database error).
+     */
+    async viewCaseOn(nCaseid: unknown, nUserid: unknown): Promise<boolean> {
+        if (typeof nCaseid !== 'string' || !nCaseid || typeof nUserid !== 'string' || !nUserid) return false;
+        const res: any = await this.db.rowQuery(
+            'SELECT EXISTS (SELECT 1 FROM public.et_my_case_catalogue($1::uuid, $2::uuid) c WHERE c."cKey" = $3) AS ok',
+            [nCaseid, nUserid, 'case.view_case']);
+        return !!(res?.success && res?.data?.[0]?.ok === true);
+    }
+
     async getCaseDetail(body: CaseDetailReq): Promise<CaseDetailResponce> {
         let res = await this.db.executeRef('admin_case_getdetail', body);
         if (res.success) {
