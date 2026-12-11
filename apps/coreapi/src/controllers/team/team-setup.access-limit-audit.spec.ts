@@ -184,10 +184,13 @@ describe('access limit audit (Task 27 R3)', () => {
   describe('HTTP: one entry per request, refusals before the service included', () => {
     let app: INestApplication;
     const world = caseObjectWorld({});
+    let keysOff: string[] = [];
     const insertLog = jest.fn(async () => [[{ nLogid: 'x' }]]);
     const sp = jest.fn(async () => ({ success: true, data: [[{ msg: 1, value: 'Updated', dAccessEnd: null }]] }));
     const rowQuery = jest.fn(async (sql: string, params: any[]) => {
       if (/"nRoleid" = \$3/.test(sql)) return { success: true, data: params[1] === CASE_ADMIN ? [{ '?column?': 1 }] : [] };
+      // People card (2026-12-11): the Case Admin has View case and Set access end date on unless a test turns them off.
+      if (/et_my_case_allows/.test(sql)) return { success: true, data: [{ ok: !keysOff.includes(String(params[2])) }] };
       if (sql === ACCESS_LIMIT_OLD_SQL) return { success: true, data: [{ dOld: null, nRows: 1 }] };
       return { success: false };
     });
@@ -221,7 +224,7 @@ describe('access limit audit (Task 27 R3)', () => {
       await app.init();
     });
     afterAll(async () => { await app?.close(); jest.restoreAllMocks(); });
-    beforeEach(() => { insertLog.mockClear(); sp.mockClear(); });
+    beforeEach(() => { insertLog.mockClear(); sp.mockClear(); keysOff = []; });
 
     it('a Case Admin\'s clear: one entry, written by the service', async () => {
       const res = await post(CASE_ADMIN, { nCaseid: CASE, nUserid: USER, dAccessEnd: null });
@@ -240,6 +243,19 @@ describe('access limit audit (Task 27 R3)', () => {
       expect((insertLog.mock.calls[0] as any)[0]).toMatchObject({
         nMasterid: MEMBER, jData: { nCaseid: CASE, nUserid: USER, dRequested: '2027-02-01T00:00:00Z', cResult: 'refused', cCode: 'not_case_admin' },
       });
+    });
+
+    // People card (2026-12-11): a Case Admin without Set access end date is refused before the service, and the refusal
+    // is audited with the code the refusal carries.
+    it('a Case Admin without Set access end date: one refused entry, code permission_denied, the SP never runs', async () => {
+      keysOff = ['people.set_access_end_date'];
+      const res = await post(CASE_ADMIN, { nCaseid: CASE, nUserid: USER, dAccessEnd: '2027-02-01T00:00:00Z' });
+      await flush();
+      expect(res.status).toBe(403);
+      expect(res.body).toEqual({ message: 'You do not have permission to set access end dates in this case.', cCode: 'permission_denied', cKey: 'people.set_access_end_date' });
+      expect(sp).not.toHaveBeenCalled();
+      expect(insertLog).toHaveBeenCalledTimes(1);
+      expect((insertLog.mock.calls[0] as any)[0]).toMatchObject({ nMasterid: CASE_ADMIN, jData: { cResult: 'refused', cCode: 'permission_denied' } });
     });
 
     it('the validation pipe refuses a bad body: one refused entry, code invalid_request', async () => {

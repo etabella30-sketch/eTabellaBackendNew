@@ -15,6 +15,7 @@ const FOREIGN_TEAM = '88888888-8888-4888-8888-888888888888';
 const ROLE = '99999999-9999-4999-8999-999999999999';
 const OTHER_ROLE = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const NOBODY = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const TEAM_KEYS = ['case.view_case', 'people.add_existing_user_to_case', 'people.move_user_between_teams', 'access.change_a_users_role'];
 
 /** et_case_user_info rows: MEMBER and GLOBAL_ADMIN are in CASE, OUTSIDER is not, NOBODY does not exist. */
 const USERS: Record<string, any> = {
@@ -52,9 +53,16 @@ describe('TeamSetupService userbuilder / userdelete authorization', () => {
                 default: return { success: false, error: `unexpected ${sp}` };
             }
         });
+        // People card (2026-12-11): CALLER has View case and the team keys on (add to the case, move, role), and Edit
+        // user, Set a user's password and Create new user off, so the refusals below are "without the key";
+        // team-setup.people-card.spec.ts covers those keys on and the account rules (owner P2).
         // isCaseAdmin(): TeamRelation row with the Case Admin role
-        rowQuery = jest.fn(async (_sql: string, [nCaseid, nUserid]: string[]) =>
-            ({ success: true, data: nUserid === CALLER && caseAdminOf.includes(nCaseid) ? [{ '?column?': 1 }] : [] }));
+        rowQuery = jest.fn(async (sql: string, [nCaseid, nUserid, key]: string[]) => {
+            if (/et_my_case_allows/.test(sql)) {
+                return { success: true, data: [{ ok: nUserid === CALLER && caseAdminOf.includes(nCaseid) && TEAM_KEYS.includes(key) }] };
+            }
+            return { success: true, data: nUserid === CALLER && caseAdminOf.includes(nCaseid) ? [{ '?column?': 1 }] : [] };
+        });
         hashPassword = jest.fn(async (p: string) => `hashed:${p}`);
         deleteValue = jest.fn();
         service = new TeamSetupService({ executeRef, rowQuery } as any, { hashPassword } as any, { deleteValue } as any, { forget: jest.fn() } as any);

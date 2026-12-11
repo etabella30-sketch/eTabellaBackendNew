@@ -13,6 +13,10 @@ import { ACCESS_LIMIT_DATE_RE, effectiveZone, readCaseZones, startOfNextDayUtc }
 import { AccessLimitListReq, AccessLimitSetReq, HighlightPrefsQuery, HighlightPrefsReq, HighlightPrefsRes, UiModeQuery } from '../../../interfaces/team-setup.interface';
 import { CaseMemberExportRow, CaseMemberImportResultRow, CaseMembersBulkAddReq, CaseMembersBulkAddRes, CaseMembersExportReq, CaseMembersExportRes } from '../../../interfaces/team-setup.interface';
 import { anyAccessDay, todayInZone, toImportRows } from './case-members-import';
+import {
+    ACCOUNT_LOCKED, AccountLock, CASE_ACCOUNT_LOCKS_SQL, CHANGE_USER_ROLE, NOT_CASE_ADMIN, PEOPLE, PEOPLE_DENIED, accountLockOf,
+    missingPeopleKey, readAccountScope,
+} from '../../../modules/team/people-card.middleware';
 import { caseUserRow, sameId } from '../team-access';
 import { CASE_ADMIN_ROLE_ID } from '@app/permissions';
 import { CASE_ADMINS_ON_TEAM_SQL, CASE_ADMIN_TARGET_REFUSAL, caseAdminIds, caseAdminsOfCase, isSuperAdminRequest, refuseCaseAdminTargets } from '../case-admin-target';
@@ -49,8 +53,20 @@ function refuseFunctionAnswer(row: any): void {
     throw new ForbiddenException({ msg: -1, value: 'Not allowed' });
 }
 
-/** What a userbuilder caller may do; null = nothing. */
-export type UserBuilderAccess = 'admin' | 'self' | 'case-admin' | null;
+/** What a userbuilder caller may do; null = nothing. 'case-admin-create': a new account, made by a case admin. */
+export type UserBuilderAccess = 'admin' | 'self' | 'case-admin' | 'case-admin-create' | null;
+
+/** The 403 of a missing People key (People card, 2026-12-11): the { msg, value } body of this route plus the key. */
+function refusePeopleKey(key: string): never {
+    const message = PEOPLE_DENIED[key] ?? 'You do not have permission to do this in this case.';
+    throw new ForbiddenException({ msg: -1, value: message, message, cCode: 'permission_denied', cKey: key });
+}
+
+/** The 403 of an account a case admin may not change (owner P2 (a), 2026-12-11), whatever keys are on. */
+function refuseAccount(lock: keyof typeof ACCOUNT_LOCKED): never {
+    const message = ACCOUNT_LOCKED[lock];
+    throw new ForbiddenException({ msg: -1, value: message, message, cCode: 'account_locked', cLock: lock });
+}
 
 @Injectable()
 export class TeamSetupService {
@@ -101,11 +117,15 @@ export class TeamSetupService {
     }
 
     async userBuilder(body: UserBuilderReq, req: Request): Promise<UserBuilderRes> {
-        const { access, target } = await this.resolveUserBuilderAccess(body, !!req?.['isAdmin']);
+        const { access, target, account } = await this.resolveUserBuilderAccess(body, !!req?.['isAdmin']);
         if (!access) {
             throw new ForbiddenException({ msg: -1, value: 'Not allowed to change this user' });
         }
         if (access === 'case-admin') {
+            if (account) {
+                const failed = await this.caseAdminAccountSave(body, target, account.profile);
+                if (failed) return failed;
+            }
             return this.caseAdminTeamUpdate(body, target);
         }
         if (access === 'self') {
@@ -146,40 +166,100 @@ export class TeamSetupService {
      * Who may do what through userbuilder:
      *  - global admin: create / edit any user, team and role (unchanged);
      *  - the user themself ('E' on their own id): profile fields only;
-     *  - a case admin of body.nCaseid: put an existing non-admin user (already in
-     *    the case or not yet - the legacy dialog adds org users found by email) on
-     *    one of that case's teams / roles; never create a user or change another
-     *    user's name, email or password;
+     *  - an active Case Admin of body.nCaseid, on one of that case's teams, with View case and the key of every change
+     *    (People and teams card, 2026-12-11): a new account (Create new user), someone new to the case (Add existing
+     *    user to case), another team (Move user between teams), another role of a member (Change a user's role), a
+     *    member's name, email or time zone (Edit user), a password (Set a user's password). An account change is only
+     *    for a member of this case who is in no other case and is not a case admin (owner P2 (a)); never a super admin;
      *  - anyone else: nothing.
      */
     async userBuilderAccess(body: UserBuilderReq, isAdmin: boolean): Promise<UserBuilderAccess> {
         return (await this.resolveUserBuilderAccess(body, isAdmin)).access;
     }
 
-    /** userBuilderAccess plus, for 'case-admin', the target's et_case_user_info row. */
-    private async resolveUserBuilderAccess(body: UserBuilderReq, isAdmin: boolean): Promise<{ access: UserBuilderAccess; target?: any }> {
+    /** userBuilderAccess plus, for 'case-admin', the target's et_case_user_info row and whether the account changes. */
+    private async resolveUserBuilderAccess(body: UserBuilderReq, isAdmin: boolean): Promise<{ access: UserBuilderAccess; target?: any; account?: { profile: boolean } }> {
         const denied = { access: null };
         if (isAdmin) return { access: 'admin' };
-        if (body.permission !== 'E') return denied;
-        if (sameId(body.nUserid, body.nMasterid)) return { access: 'self' };
-        if (!body.nCaseid || !body.nTeamid || !body.nUserid || body.cPassword) return denied;
+        if (body.permission !== 'E' && body.permission !== 'N') return denied;
+        if (body.permission === 'E' && sameId(body.nUserid, body.nMasterid)) return { access: 'self' };
+        if (!body.nCaseid || !body.nTeamid) return denied;
         if (!(await isCaseAdmin(this.db, body.nCaseid, body.nMasterid))) return denied;
 
-        const teams = await this.db.executeRef('combo_teams', { nCaseid: body.nCaseid });
-        const caseTeams: any[] = teams?.success ? teams.data?.[0] ?? [] : [];
-        if (!caseTeams.some((t) => sameId(t?.nTeamid, body.nTeamid))) return denied;
+        // A new account: no id, Create new user (checked before anything else is read), on a team of the case.
+        if (body.permission === 'N') {
+            if (body.nUserid) return denied;
+            await this.requirePeopleKeys(body, [PEOPLE.CREATE_USER]);
+            if (!(await this.teamOfCase(body))) return denied;
+            return { access: 'case-admin-create' };
+        }
+        if (!body.nUserid) return denied;
+        if (!(await this.teamOfCase(body))) return denied;
 
-        // Existing user, member of the case or not (et_user_team_management inserts the
-        // TeamRelation when there is none); an unknown id or a global admin is refused.
+        // Existing user, member of the case or not (et_user_team_management inserts the TeamRelation when there is
+        // none); an unknown id or a global admin is refused.
         const target = await caseUserRow(this.db, body.nCaseid, body.nUserid);
         if (!target || target.isAdmin) return denied;
-        // The legacy form re-sends the user's current name/email; a changed value is a
-        // profile edit, which only a global admin may make for someone else.
         const same = (a: any, b: any) => String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase();
-        if (!same(target.cFname, body.cFname) || !same(target.cLname, body.cLname) || !same(target.cEmail, body.cEmail)) {
-            return denied;
+        const member = !!(target.nTeamid || target.nRoleid);
+        const profile = !same(target.cFname, body.cFname) || !same(target.cLname, body.cLname) || !same(target.cEmail, body.cEmail)
+            || (target.nTZid !== null && target.nTZid !== undefined && Number(body.nTZid) !== Number(target.nTZid));
+        const password = !!body.cPassword;
+        const keys: string[] = [];
+        if (profile) keys.push(PEOPLE.EDIT_USER);
+        if (password) keys.push(PEOPLE.SET_PASSWORD);
+        if (!member) keys.push(PEOPLE.ADD_EXISTING);
+        if (member && !sameId(target.nTeamid, body.nTeamid)) keys.push(PEOPLE.MOVE_USER);
+        if (member && body.nRoleid && !sameId(target.nRoleid, body.nRoleid)) keys.push(CHANGE_USER_ROLE);
+        await this.requirePeopleKeys(body, keys);
+        if (!profile && !password) return { access: 'case-admin', target };
+
+        const lock = accountLockOf(target, await readAccountScope(this.db, body.nUserid, body.nCaseid, CASE_ADMIN_ROLE_ID));
+        if (lock) refuseAccount(lock);
+        return { access: 'case-admin', target, account: { profile } };
+    }
+
+    /** View case and every one of `keys` for the caller in body.nCaseid; a missing one is refused with its sentence. */
+    private async requirePeopleKeys(body: UserBuilderReq, keys: readonly string[]): Promise<void> {
+        const missing = await missingPeopleKey(this.db, body.nCaseid, body.nMasterid, keys);
+        if (missing === NOT_CASE_ADMIN) throw new ForbiddenException({ msg: -1, value: 'Not allowed to change this user' });
+        if (missing) refusePeopleKey(missing);
+    }
+
+    /** True when body.nTeamid is a team of body.nCaseid (combo_teams). */
+    private async teamOfCase(body: UserBuilderReq): Promise<boolean> {
+        const teams = await this.db.executeRef('combo_teams', { nCaseid: body.nCaseid });
+        const caseTeams: any[] = teams?.success ? teams.data?.[0] ?? [] : [];
+        return caseTeams.some((t) => sameId(t?.nTeamid, body.nTeamid));
+    }
+
+    /**
+     * A case admin's change to a member's account (People card, owner P2 (a)): et_userbuilder 'E' with the new name,
+     * email and time zone when they changed (Edit user), else the stored ones, and the new password when one is sent; the
+     * picture always stays as it is. The answer to return when the save did not happen, else null (the team step follows).
+     */
+    private async caseAdminAccountSave(body: UserBuilderReq, target: any, profile: boolean): Promise<UserBuilderRes | null> {
+        const params = {
+            nUserid: target.nUserid ?? body.nUserid,
+            cFname: profile ? body.cFname : target.cFname,
+            cLname: profile ? body.cLname : target.cLname,
+            cEmail: profile ? body.cEmail : target.cEmail,
+            nTZid: profile ? body.nTZid : target.nTZid,
+            cProfile: target.cProfile ?? null,
+            cPassword: body.cPassword ? await this.passHash.hashPassword(body.cPassword) : '',
+            permission: 'E',
+            nMasterid: body.nMasterid,
+        };
+        let res: any;
+        try {
+            res = await this.db.executeRef('userbuilder', params);
+        } catch {
+            return { msg: -1, value: 'Update failed' };
         }
-        return { access: 'case-admin', target };
+        if (!res?.success) return { msg: -1, value: 'Update failed' };
+        const first = res.data?.[0]?.[0];
+        if (Number(first?.msg) !== 1) return { msg: -1, value: typeof first?.value === 'string' ? first.value : 'Update failed' };
+        return null;
     }
 
     /**
@@ -319,6 +399,29 @@ export class TeamSetupService {
 
 
     /** Updates only the authenticated caller's User × Case preference and echoes its stored mode. */
+    /**
+     * People card (owner P2 (a), 2026-12-11): for each member of the case, why a case admin may not change their account
+     * (super_admin, case_admin, other_cases) or null, worked out as userbuilder does. Only the lock is answered.
+     */
+    async accountLocks(query: CaseMembersExportReq): Promise<{ msg: 1; rows: Array<{ nUserid: string; cLock: AccountLock | null }> }> {
+        let res: any;
+        try {
+            res = await this.db.rowQuery(CASE_ACCOUNT_LOCKS_SQL, [query.nCaseid, CASE_ADMIN_ROLE_ID]);
+        } catch {
+            res = null;
+        }
+        if (!res?.success || !Array.isArray(res.data)) {
+            throw new InternalServerErrorException({ msg: -1, value: 'Could not read the people of the case' });
+        }
+        return {
+            msg: 1,
+            rows: res.data.filter((r: any) => typeof r?.nUserid === 'string').map((r: any) => ({
+                nUserid: r.nUserid,
+                cLock: accountLockOf({ isAdmin: r.isAdmin === true }, { nOther: Number(r.nOther) || 0, nHere: Number(r.nHere) || 0, nAdmin: Number(r.nAdmin) || 0 }),
+            })),
+        };
+    }
+
     async setUiMode(body: UiModeReq): Promise<UiModeRes> {
         const res = await this.db.executeRef('user_case_uimode_set', body);
         if (res.success) {

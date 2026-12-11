@@ -76,6 +76,8 @@ describe('Task 27 I2: only a super admin may demote, deactivate or remove a Case
             // Task 27 fix 3 (C1): TEAM and TEAM_B are the teams of CASE
             if (sql === TEAM_CASE_SQL) return { success: true, data: [TEAM, TEAM_B].includes(params[0]) ? [{ nCaseid: CASE }] : [] };
             if (sql === CASE_TEAMS_SQL) return { success: true, data: params[0] === CASE ? [{ nTeamid: TEAM }, { nTeamid: TEAM_B }] : [] };
+            // People card (2026-12-11): CALLER has every key on in CASE; these tests are about the Case Admin target rules.
+            if (/et_my_case_allows/.test(sql)) return { success: true, data: [{ ok: params[0] === CASE && params[1] === CALLER }] };
             // isCaseAdmin(): CALLER is a Case Admin of CASE
             const [nCaseid, nUserid] = params;
             return { success: true, data: nCaseid === CASE && nUserid === CALLER ? [{ '?column?': 1 }] : [] };

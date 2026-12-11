@@ -9,6 +9,10 @@ import { PasswordHashService } from '@app/global/utility/cryptography/password-h
 import { CaseAccessModule } from '@app/global/case-access';
 import { CaseAdminMiddleware } from '@app/global/middleware/case.admin.middleware';
 import { AccessLimitAuditMiddleware } from '../../services/team/team-setup/access-limit-audit';
+import {
+    PeopleAccessLimitMiddleware, PeopleAssignMiddleware, PeopleImportMiddleware, PeopleReadMiddleware, PeopleTeamDeleteMiddleware,
+    PeopleTeamMiddleware,
+} from './people-card.middleware';
 
 @Module({
     imports: [SharedModule, CaseAccessModule],
@@ -38,7 +42,21 @@ export class TeamSetupModule implements NestModule {
                     // Case Users Import / Export (owner 2026-12-10): super admin or Case Admin of nCaseid only.
                     { path: 'team-setup/members/bulk-add', method: RequestMethod.ALL },
                     { path: 'team-setup/members/export', method: RequestMethod.ALL },
+                    { path: 'team-setup/members/locks', method: RequestMethod.ALL },
                     { path: 'team-data/teamlist', method: RequestMethod.ALL },
                 );
+        // People and teams card (2026-12-11): after CaseAdminMiddleware, a case admin also needs View case and the
+        // function's key (et_my_case_allows); a super admin is not checked. userbuilder checks its keys in the service.
+        consumer.apply(PeopleTeamMiddleware).forRoutes({ path: 'team-setup/teambuilder', method: RequestMethod.ALL });
+        consumer.apply(PeopleTeamDeleteMiddleware).forRoutes({ path: 'team-setup/teamdelete', method: RequestMethod.ALL });
+        consumer.apply(PeopleAssignMiddleware).forRoutes({ path: 'team-setup/assignteam', method: RequestMethod.ALL });
+        consumer.apply(PeopleAccessLimitMiddleware).forRoutes({ path: 'team-setup/accesslimit', method: RequestMethod.POST });
+        consumer.apply(PeopleImportMiddleware).forRoutes({ path: 'team-setup/members/bulk-add', method: RequestMethod.ALL });
+        consumer.apply(PeopleReadMiddleware).forRoutes(
+            { path: 'team-setup/accesslimits', method: RequestMethod.GET },
+            { path: 'team-setup/members/export', method: RequestMethod.GET },
+            { path: 'team-setup/members/locks', method: RequestMethod.GET },
+            { path: 'team-data/teamlist', method: RequestMethod.GET },
+        );
     }
 }

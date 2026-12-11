@@ -22,8 +22,19 @@ class TeamHarness {}
 describe('production TeamSetupModule access control', () => {
   let app: INestApplication;
   let admin = false;
+  // People and teams card (2026-12-11): the Case Admin row, the key checks and the membership read answer by their SQL,
+  // so the answers a test queues on serviceRows stay in step with the service's own reads. A case admin
+  // (caseAdminNow) has every key on.
+  let caseAdminNow = false;
+  const serviceRows = jest.fn(async (..._args: unknown[]) => ({ success: true, data: [] } as any));
+  const rowAnswer = async (sql: string, params?: unknown[]) => {
+    if (/et_my_case_allows/.test(sql)) return { success: true, data: [{ ok: caseAdminNow }] };
+    if (/"nCaseid" = \$1 and "nUserid" = \$2 and "nRoleid" = \$3/.test(sql)) return { success: true, data: caseAdminNow ? [{ '?column?': 1 }] : [] };
+    if (/^SELECT "nUserid", "nTeamid" FROM "TeamRelation" WHERE "nCaseid" = \$1$/.test(sql)) return { success: true, data: [] };
+    return serviceRows(sql, params);
+  };
   const db = {
-    rowQuery: jest.fn(async () => ({ success: true, data: [] })),
+    rowQuery: jest.fn(rowAnswer),
     executeRef: jest.fn(async () => ({ success: true, data: [[{ msg: 1 }]] })),
   };
   const redis = {
@@ -46,7 +57,7 @@ describe('production TeamSetupModule access control', () => {
   });
 
   afterAll(async () => { await app?.close(); });
-  beforeEach(() => { admin = false; jest.clearAllMocks(); });
+  beforeEach(() => { admin = false; caseAdminNow = false; jest.clearAllMocks(); });
   const token = () => jwt.sign({ userId: USER, broweserId: 'browser-1' }, SECRET);
 
   it('rejects an unsigned user deletion before reaching the database', async () => {
@@ -110,12 +121,12 @@ describe('production TeamSetupModule access control', () => {
     const MEMBER = '55555555-5555-4555-8555-555555555555', TEAM = '66666666-6666-4666-8666-666666666666', ROLE = '77777777-7777-4777-8777-777777777777';
     const post = (jUsers: unknown[]) => request(app.getHttpServer()).post('/team-setup/assignteam')
       .set('Cookie', `access_token=${token()}`).send({ nCaseid: CASE, jUsers, nMasterid: FORGED });
-    const asCaseAdmin = () => db.rowQuery.mockResolvedValueOnce({ success: true, data: [{ '?column?': 1 }] } as never);
+    const asCaseAdmin = () => { caseAdminNow = true; };
 
     it('passes items with and without r to et_admin_case_teamsetup, for the signed-in actor', async () => {
       asCaseAdmin();
-      db.rowQuery.mockResolvedValueOnce({ success: true, data: [] } as never); // no other Case Admin (Task 27 I2)
-      db.rowQuery.mockResolvedValueOnce({ success: true, data: [{ nTeamid: TEAM }] } as never); // TEAM is a team of CASE (fix 3, C1)
+      serviceRows.mockResolvedValueOnce({ success: true, data: [] } as never); // no other Case Admin (Task 27 I2)
+      serviceRows.mockResolvedValueOnce({ success: true, data: [{ nTeamid: TEAM }] } as never); // TEAM is a team of CASE (fix 3, C1)
       const res = await post([{ u: MEMBER, t: TEAM, r: ROLE }, { u: TARGET, t: TEAM }]);
       expect(res.status).toBe(201);
       expect(db.executeRef).toHaveBeenCalledWith('admin_case_teamsetup',
@@ -126,7 +137,7 @@ describe('production TeamSetupModule access control', () => {
     // another Case Admin out of jUsers is refused before et_admin_case_teamsetup runs; a super admin is not.
     it('refuses a case admin who removes another case admin, before any write (Task 27 I2)', async () => {
       asCaseAdmin();
-      db.rowQuery.mockResolvedValueOnce({ success: true, data: [{ nUserid: TARGET }] } as never);
+      serviceRows.mockResolvedValueOnce({ success: true, data: [{ nUserid: TARGET }] } as never);
       const res = await post([{ u: MEMBER, t: TEAM }]);
       expect(res.status).toBe(403);
       expect(res.body).toEqual({ msg: -1, value: 'A case admin cannot change or remove another case admin' });
@@ -135,13 +146,13 @@ describe('production TeamSetupModule access control', () => {
 
     it('lets a super admin remove a case admin (Task 27 I2)', async () => {
       admin = true;
-      db.rowQuery.mockResolvedValueOnce({ success: true, data: [{ nTeamid: TEAM }] } as never); // TEAM is a team of CASE (fix 3, C1)
+      serviceRows.mockResolvedValueOnce({ success: true, data: [{ nTeamid: TEAM }] } as never); // TEAM is a team of CASE (fix 3, C1)
       try {
         const res = await post([{ u: MEMBER, t: TEAM }]);
         expect(res.status).toBe(201);
         expect(db.executeRef).toHaveBeenCalledWith('admin_case_teamsetup', expect.objectContaining({ nCaseid: CASE }));
       } finally {
-        db.rowQuery.mockResolvedValue({ success: true, data: [] } as never);
+        serviceRows.mockResolvedValue({ success: true, data: [] } as never);
       }
     });
 
@@ -159,7 +170,7 @@ describe('production TeamSetupModule access control', () => {
     const TEAM_X = '66666666-6666-4666-8666-666666666666';
     const post = (body: object) => request(app.getHttpServer()).post('/team-setup/teambuilder')
       .set('Cookie', `access_token=${token()}`).send({ nCaseid: CASE, cTeamname: 'A', cClr: 'red', nMasterid: FORGED, ...body });
-    const asCaseAdmin = () => db.rowQuery.mockResolvedValueOnce({ success: true, data: [{ '?column?': 1 }] } as never);
+    const asCaseAdmin = () => { caseAdminNow = true; };
 
     it("refuses 'D' from a case admin with a 400, before any SP", async () => {
       asCaseAdmin();
@@ -170,7 +181,7 @@ describe('production TeamSetupModule access control', () => {
 
     it("refuses 'E' on a team of another case with a 403, before any SP", async () => {
       asCaseAdmin();
-      db.rowQuery.mockResolvedValueOnce({ success: true, data: [{ nCaseid: '99999999-9999-4999-8999-999999999999' }] } as never);
+      serviceRows.mockResolvedValueOnce({ success: true, data: [{ nCaseid: '99999999-9999-4999-8999-999999999999' }] } as never);
       const res = await post({ nTeamid: TEAM_X, permission: 'E' });
       expect(res.status).toBe(403);
       expect(res.body).toEqual({ msg: -1, value: 'Team not found' });
@@ -179,7 +190,7 @@ describe('production TeamSetupModule access control', () => {
 
     it("runs 'E' on a team of the request case, for the signed-in actor", async () => {
       asCaseAdmin();
-      db.rowQuery.mockResolvedValueOnce({ success: true, data: [{ nCaseid: CASE }] } as never);
+      serviceRows.mockResolvedValueOnce({ success: true, data: [{ nCaseid: CASE }] } as never);
       const res = await post({ nTeamid: TEAM_X, permission: 'E' });
       expect(res.status).toBe(201);
       expect(db.executeRef).toHaveBeenCalledWith('teambuilder', expect.objectContaining({ nCaseid: CASE, nTeamid: TEAM_X, permission: 'E', nMasterid: USER }));
@@ -191,7 +202,7 @@ describe('production TeamSetupModule access control', () => {
       const ROLE = '77777777-7777-4777-8777-777777777777';
       const edit = async (extra: object) => {
         asCaseAdmin();
-        db.rowQuery.mockResolvedValueOnce({ success: true, data: [{ nCaseid: CASE }] } as never);
+        serviceRows.mockResolvedValueOnce({ success: true, data: [{ nCaseid: CASE }] } as never);
         return post({ nTeamid: TEAM_X, permission: 'E', ...extra });
       };
       const sent = () => (db.executeRef.mock.calls[0] as unknown[])[1] as Record<string, unknown>;
@@ -345,8 +356,8 @@ describe('production TeamSetupModule access control', () => {
     // Earlier 400 tests (teambuilder default role) queue lookups the validation pipe never reaches; clearAllMocks keeps
     // queued answers, so start these from the default answer (no Case Admin row).
     beforeEach(() => {
-      db.rowQuery.mockReset();
-      db.rowQuery.mockImplementation((async () => ({ success: true, data: [] })) as never);
+      serviceRows.mockReset();
+      serviceRows.mockImplementation((async () => ({ success: true, data: [] })) as never);
     });
 
     it('refuses a caller who is neither super admin nor Case Admin of the case, before the function', async () => {
@@ -360,7 +371,7 @@ describe('production TeamSetupModule access control', () => {
     });
 
     it('runs the function for a Case Admin of the case, as the signed-in user, never a forged one', async () => {
-      db.rowQuery.mockResolvedValueOnce({ success: true, data: [{ '?column?': 1 }] } as never);
+      caseAdminNow = true;
       db.executeRef.mockResolvedValueOnce({ success: true, data: [[{ msg: 1, n: 2, e: 'p2@example.test', nUserid: null, cName: null, cTeam: 'Claimant', cRole: 'Default User', cStatus: 'ready', bReplay: false }]] } as never);
       const res = await post(valid({ nMasterid: FORGED }));
       expect(res.status).toBe(201);

@@ -31,6 +31,8 @@ describe('POST team-setup/accesslimit: a refusal of rights is HTTP 403 with the 
   const sp = jest.fn();
   const rowQuery = jest.fn(async (sql: string, params: any[]) => {
     if (/"nRoleid" = \$3/.test(sql)) return { success: true, data: params[1] === CASE_ADMIN ? [{ '?column?': 1 }] : [] };
+    // People card (2026-12-11): the Case Admin has View case and Set access end date on.
+    if (/et_my_case_allows/.test(sql)) return { success: true, data: [{ ok: true }] };
     if (sql === ACCESS_LIMIT_OLD_SQL) return { success: true, data: [{ dOld: null, nRows: 1 }] };
     return { success: false };
   });

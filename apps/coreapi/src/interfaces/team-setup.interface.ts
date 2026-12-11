@@ -80,6 +80,13 @@ export class TeamDeleteReq {
   @IsItUUID()
   nTeamid: string;
 
+  /** The case the front end has open (People card, 2026-12-11): CaseAdminMiddleware reads it. The delete itself always
+   *  runs in the team's own case (TeamMaster), never this one. */
+  @ApiProperty({ description: 'Case id', required: false })
+  @IsOptional()
+  @IsItUUID()
+  nCaseid?: string;
+
   @ApiProperty({ example: '', description: 'Permission', required: true })
   @IsString()
   @IsOptional()

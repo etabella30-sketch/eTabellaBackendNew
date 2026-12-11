@@ -124,6 +124,11 @@ export class TeamSetupController {
     async exportMembers(@Query() query: CaseMembersExportReq, @Req() req?: Request, @Res({ passthrough: true }) res?: Response): Promise<CaseMembersExportRes | Refusal> {
         return answerWithStatus(res, () => this.teamService.exportMembers(query, req));
     }
+    /** People card (2026-12-11): which members' accounts a case admin may not change (CaseAdminMiddleware + View case). */
+    @Get('members/locks')
+    async accountLocks(@Query() query: CaseMembersExportReq, @Res({ passthrough: true }) res?: Response) {
+        return answerWithStatus(res, () => this.teamService.accountLocks(query));
+    }
     @Post('userdelete')
     async deleteUser(@Body() body: UserDeleteReq, @Req() req: Request): Promise<UserDeleteRes> {
         return await this.teamService.deleteUser(body, req);
