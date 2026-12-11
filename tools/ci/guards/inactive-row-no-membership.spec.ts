@@ -66,6 +66,15 @@ const REVIEWED: Record<string, number> = {
   'libs/permissions/src/case-access-limit.ts': 1,
   // OUTSIDE_CALLER_TEAMS_SQL: the clause window ends at its JOIN; both sides carry the active test (team-scope.spec.ts).
   'libs/permissions/src/team-scope.ts': 1,
+  // PERSON_TARGET_SQL (Roles and access card, 2026-12-11): is the TARGET of a person permission write or reset on the
+  // case at all (any status, as USER_PERMISSION_TARGET_SQL) and does the target hold Case Admin there (any status, as
+  // case-admin-target.ts: protected even while inactive). The caller's own access is CaseAdminMiddleware's.
+  'apps/coreapi/src/modules/permission/access-card.middleware.ts': 2,
+  // People card (2026-12-11), no decision about the caller: CASE_MEMBERSHIP_SQL (et_admin_case_teamsetup removes every
+  // row a request leaves out, so rows of any status are sent back), ACCOUNT_SCOPE_SQL (the account lock: an inactive
+  // row in another case can become active again), CASE_PEOPLE_SQL x2 (the case's rows for the People list and the
+  // other-cases count of the lock) and CASE_FIND_SQL's bMember (already in the case: Add existing adds no second row).
+  'apps/coreapi/src/modules/team/people-card.middleware.ts': 5,
 };
 
 describe('an inactive team row is no membership (Task 30 R1)', () => {
