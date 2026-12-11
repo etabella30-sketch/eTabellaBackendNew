@@ -186,7 +186,7 @@
     "GET /team-setup/accesslimits",
     "GET /team-setup/highlight-prefs",
     "GET /team-setup/members/export",
-    "GET /team-setup/members/locks",
+    "GET /team-setup/members/people",
     "GET /team-setup/uimode",
     "GET /ticket/caselist",
     "GET /ticket/casetickets",

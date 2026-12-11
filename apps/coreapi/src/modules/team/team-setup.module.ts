@@ -42,7 +42,7 @@ export class TeamSetupModule implements NestModule {
                     // Case Users Import / Export (owner 2026-12-10): super admin or Case Admin of nCaseid only.
                     { path: 'team-setup/members/bulk-add', method: RequestMethod.ALL },
                     { path: 'team-setup/members/export', method: RequestMethod.ALL },
-                    { path: 'team-setup/members/locks', method: RequestMethod.ALL },
+                    { path: 'team-setup/members/people', method: RequestMethod.ALL },
                     { path: 'team-data/teamlist', method: RequestMethod.ALL },
                 );
         // People and teams card (2026-12-11): after CaseAdminMiddleware, a case admin also needs View case and the
@@ -55,7 +55,7 @@ export class TeamSetupModule implements NestModule {
         consumer.apply(PeopleReadMiddleware).forRoutes(
             { path: 'team-setup/accesslimits', method: RequestMethod.GET },
             { path: 'team-setup/members/export', method: RequestMethod.GET },
-            { path: 'team-setup/members/locks', method: RequestMethod.GET },
+            { path: 'team-setup/members/people', method: RequestMethod.GET },
             { path: 'team-data/teamlist', method: RequestMethod.GET },
         );
     }

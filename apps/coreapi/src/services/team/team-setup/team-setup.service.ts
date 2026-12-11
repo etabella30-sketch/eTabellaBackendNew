@@ -14,7 +14,7 @@ import { AccessLimitListReq, AccessLimitSetReq, HighlightPrefsQuery, HighlightPr
 import { CaseMemberExportRow, CaseMemberImportResultRow, CaseMembersBulkAddReq, CaseMembersBulkAddRes, CaseMembersExportReq, CaseMembersExportRes } from '../../../interfaces/team-setup.interface';
 import { anyAccessDay, todayInZone, toImportRows } from './case-members-import';
 import {
-    ACCOUNT_LOCKED, AccountLock, CASE_ACCOUNT_LOCKS_SQL, CHANGE_USER_ROLE, NOT_CASE_ADMIN, PEOPLE, PEOPLE_DENIED, accountLockOf,
+    ACCOUNT_LOCKED, CASE_PEOPLE_SQL, CHANGE_USER_ROLE, CasePerson, NOT_CASE_ADMIN, PEOPLE, PEOPLE_DENIED, accountLockOf,
     missingPeopleKey, readAccountScope,
 } from '../../../modules/team/people-card.middleware';
 import { caseUserRow, sameId } from '../team-access';
@@ -400,24 +400,27 @@ export class TeamSetupService {
 
     /** Updates only the authenticated caller's User × Case preference and echoes its stored mode. */
     /**
-     * People card (owner P2 (a), 2026-12-11): for each member of the case, why a case admin may not change their account
-     * (super_admin, case_admin, other_cases) or null, worked out as userbuilder does. Only the lock is answered.
+     * People card (2026-12-11): the People page list - every member of the case with name, email, team and role, and
+     * why a case admin may not change their account (super_admin, case_admin, other_cases) or null, worked out as
+     * userbuilder does (owner P2 (a)). Only the lock is answered, never which other cases a person is in.
      */
-    async accountLocks(query: CaseMembersExportReq): Promise<{ msg: 1; rows: Array<{ nUserid: string; cLock: AccountLock | null }> }> {
+    async casePeople(query: CaseMembersExportReq): Promise<{ msg: 1; rows: CasePerson[] }> {
         let res: any;
         try {
-            res = await this.db.rowQuery(CASE_ACCOUNT_LOCKS_SQL, [query.nCaseid, CASE_ADMIN_ROLE_ID]);
+            res = await this.db.rowQuery(CASE_PEOPLE_SQL, [query.nCaseid, CASE_ADMIN_ROLE_ID]);
         } catch {
             res = null;
         }
         if (!res?.success || !Array.isArray(res.data)) {
             throw new InternalServerErrorException({ msg: -1, value: 'Could not read the people of the case' });
         }
+        const text = (v: unknown) => (typeof v === 'string' ? v : null);
         return {
             msg: 1,
-            rows: res.data.filter((r: any) => typeof r?.nUserid === 'string').map((r: any) => ({
-                nUserid: r.nUserid,
-                cLock: accountLockOf({ isAdmin: r.isAdmin === true }, { nOther: Number(r.nOther) || 0, nHere: Number(r.nHere) || 0, nAdmin: Number(r.nAdmin) || 0 }),
+            rows: res.data.filter((r: any) => typeof r?.nUserid === 'string').map((r: any): CasePerson => ({
+                nUserid: r.nUserid, cFname: text(r.cFname), cLname: text(r.cLname), cEmail: text(r.cEmail),
+                nTeamid: text(r.nTeamid), nRoleid: text(r.nRoleid), cRole: text(r.cRole),
+                cLock: accountLockOf({ isAdmin: r.isAdmin === true }, { nOther: Number(r.nOther) || 0, nHere: 1, nAdmin: r.bCaseAdmin === true ? 1 : 0 }),
             })),
         };
     }

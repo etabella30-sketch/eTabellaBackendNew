@@ -1,7 +1,7 @@
 import { ForbiddenException } from '@nestjs/common';
 import { TeamSetupService } from './team-setup.service';
 import { UserBuilderReq } from 'apps/coreapi/src/interfaces/team-setup.interface';
-import { ACCOUNT_LOCKED, ACCOUNT_SCOPE_SQL, CASE_ACCOUNT_LOCKS_SQL, CHANGE_USER_ROLE, PEOPLE, accountLockOf } from '../../../modules/team/people-card.middleware';
+import { ACCOUNT_LOCKED, ACCOUNT_SCOPE_SQL, CASE_PEOPLE_SQL, CHANGE_USER_ROLE, PEOPLE, accountLockOf } from '../../../modules/team/people-card.middleware';
 
 /**
  * People and teams card S3 (plan 2026-12-11, owner P2 (a)): what a case admin may do through userbuilder. Every change
@@ -187,28 +187,28 @@ describe('TeamSetupService userbuilder, case admin (People card S3)', () => {
     });
   });
 
-  describe('accountLocks (GET members/locks): what the People page greys before a click', () => {
-    it('answers one lock per member, worked out as userbuilder does, and nothing about the other cases', async () => {
+  describe('casePeople (GET members/people): the People page list, each person with the lock on their account', () => {
+    it('answers every member with name, email, team, role and lock, and nothing about the other cases', async () => {
+      const person = (nUserid: string, more: object) => ({ nUserid, cFname: 'A', cLname: 'B', cEmail: 'a@example.test', nTeamid: TEAM, nRoleid: ROLE, cRole: 'Default User', isAdmin: false, nOther: 0, bCaseAdmin: false, ...more });
       rowQuery.mockImplementationOnce(async (sql: string, params: any[]) => {
-        expect(sql).toBe(CASE_ACCOUNT_LOCKS_SQL);
+        expect(sql).toBe(CASE_PEOPLE_SQL);
         expect(params).toEqual([CASE, CASE_ADMIN_ROLE]);
         return { success: true, data: [
-          { nUserid: MEMBER, isAdmin: false, nOther: 0, nHere: 1, nAdmin: 0 },
-          { nUserid: SHARED, isAdmin: false, nOther: 2, nHere: 1, nAdmin: 0 },
-          { nUserid: PEER, isAdmin: false, nOther: 0, nHere: 1, nAdmin: 1 },
-          { nUserid: OUTSIDER, isAdmin: true, nOther: 0, nHere: 1, nAdmin: 0 },
+          person(MEMBER, {}),
+          person(SHARED, { nOther: 2 }),
+          person(PEER, { bCaseAdmin: true, nRoleid: CASE_ADMIN_ROLE, cRole: 'Case Admin' }),
+          person(OUTSIDER, { isAdmin: true }),
         ] };
       });
-      expect(await service.accountLocks({ nCaseid: CASE, nMasterid: CALLER })).toEqual({ msg: 1, rows: [
-        { nUserid: MEMBER, cLock: null },
-        { nUserid: SHARED, cLock: 'other_cases' },
-        { nUserid: PEER, cLock: 'case_admin' },
-        { nUserid: OUTSIDER, cLock: 'super_admin' },
-      ] });
+      const out = await service.casePeople({ nCaseid: CASE, nMasterid: CALLER });
+      expect(out.msg).toBe(1);
+      expect(out.rows.map((r) => [r.nUserid, r.cLock])).toEqual([[MEMBER, null], [SHARED, 'other_cases'], [PEER, 'case_admin'], [OUTSIDER, 'super_admin']]);
+      expect(out.rows[0]).toEqual({ nUserid: MEMBER, cFname: 'A', cLname: 'B', cEmail: 'a@example.test', nTeamid: TEAM, nRoleid: ROLE, cRole: 'Default User', cLock: null });
+      expect(JSON.stringify(out)).not.toMatch(/nOther|isAdmin|bCaseAdmin/);
     });
     it('fails with a 500 and no database text when the read fails', async () => {
       rowQuery.mockResolvedValueOnce({ success: false, error: 'relation "UserMaster" is locked' });
-      const err = await service.accountLocks({ nCaseid: CASE, nMasterid: CALLER }).then(() => null, (e) => e);
+      const err = await service.casePeople({ nCaseid: CASE, nMasterid: CALLER }).then(() => null, (e) => e);
       expect(err?.getStatus?.()).toBe(500);
       expect(JSON.stringify(err.getResponse())).not.toContain('UserMaster');
     });

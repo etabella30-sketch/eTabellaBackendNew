@@ -244,7 +244,14 @@ export async function readAccountScope(db: DbService, nUserid: unknown, nCaseid:
 }
 
 /**
- * Every member of case $1 with what accountLockOf needs ($2 the Case Admin role): the People page greys a locked person
- * before the click. Only the lock leaves the server, never which other cases a person is in.
+ * The People page list (People card, 2026-12-11): every member of case $1 ($2 the Case Admin role) with their name,
+ * email, team and role, and what accountLockOf needs. Only the lock leaves the server, never which other cases a
+ * person is in (Export already gives a case admin the members' names and emails).
  */
-export const CASE_ACCOUNT_LOCKS_SQL = `SELECT tr."nUserid", bool_or(coalesce(u."isAdmin", false)) AS "isAdmin", (SELECT count(*) FROM "TeamRelation" o WHERE o."nUserid" = tr."nUserid" AND o."nCaseid" <> $1)::int AS "nOther", count(*)::int AS "nHere", count(*) FILTER (WHERE tr."nRoleid" = $2)::int AS "nAdmin" FROM "TeamRelation" tr JOIN "UserMaster" u ON u."nUserid" = tr."nUserid" WHERE tr."nCaseid" = $1 GROUP BY tr."nUserid"`;
+export const CASE_PEOPLE_SQL = `SELECT tr."nUserid", u."cFname", u."cLname", u."cEmail", tr."nTeamid", tr."nRoleid", r."cRole", coalesce(u."isAdmin", false) AS "isAdmin", (SELECT count(*) FROM "TeamRelation" o WHERE o."nUserid" = tr."nUserid" AND o."nCaseid" <> $1)::int AS "nOther", (tr."nRoleid" = $2) AS "bCaseAdmin" FROM "TeamRelation" tr JOIN "UserMaster" u ON u."nUserid" = tr."nUserid" LEFT JOIN "RoleMaster" r ON r."nRoleid" = tr."nRoleid" WHERE tr."nCaseid" = $1 ORDER BY lower(u."cFname"), lower(u."cLname")`;
+
+/** One person of the People page list. */
+export interface CasePerson {
+  nUserid: string; cFname: string | null; cLname: string | null; cEmail: string | null;
+  nTeamid: string | null; nRoleid: string | null; cRole: string | null; cLock: AccountLock | null;
+}
