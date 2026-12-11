@@ -1,4 +1,4 @@
-import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
+import { MiddlewareConsumer, Module, NestModule, RequestMethod } from '@nestjs/common';
 import { APP_INTERCEPTOR } from '@nestjs/core';
 import { CaseAccessInterceptor, CaseAccessModule } from '@app/global/case-access';
 import { HyperlinkController } from './hyperlink.controller';
@@ -11,6 +11,7 @@ import { DbService } from '@app/global/db/pg/db.service';
 import { WinstonConfigModule } from '@app/global/modules/winston.module';
 import { RedisModule } from '@nestjs-modules/ioredis';
 import { JwtMiddleware } from '@app/global/middleware/jwt.middleware';
+import { HyperlinkKeyMiddleware } from './hyperlink-key.middleware';
 import { GeneratehyperlinkService } from './services/generatehyperlink/generatehyperlink.service';
 import { BullModule } from '@nestjs/bull';
 import { HyperLinkProcessor } from './processor/hyperlink.processor';
@@ -112,5 +113,13 @@ export class HyperlinkModule implements NestModule {
     consumer
       .apply(JwtMiddleware)
       .forRoutes(HyperlinkController);
+    // Documents card S2 (owner D4 (a)): a job needs a Case Admin of its one case with View case and Auto hyperlink.
+    consumer
+      .apply(HyperlinkKeyMiddleware)
+      .forRoutes(
+        { path: 'starthyperlink', method: RequestMethod.POST },
+        { path: 'indexhyperlink', method: RequestMethod.POST },
+        { path: 'deephyperlink', method: RequestMethod.POST },
+      );
   }
 }

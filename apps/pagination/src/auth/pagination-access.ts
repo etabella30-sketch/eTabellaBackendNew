@@ -10,6 +10,7 @@ import {
 import type { NextFunction, Request, Response } from 'express';
 import { CASE_ADMIN_ROLE_ID } from '@app/permissions';
 import { DbService } from '@app/global/db/pg/db.service';
+import { DOCS_SERVICE_KEYS, assertCaseKeys } from '@app/global/utility/module-permission/case-keys';
 
 /**
  * Case rule for the pagination write routes (P-2, pagination report 2026-12-07): POST paginationdata/pagination,
@@ -153,8 +154,9 @@ export async function assertPaginationAccess(
 }
 
 /**
- * Runs assertPaginationAccess before the route. Must sit after JwtMiddleware, which sets body.nMasterid from the
- * token (overwriting any client value). Answers with the status and body of the refusal; next() only on success.
+ * Runs assertPaginationAccess before the route, then (Documents card S2, owner D4 (a)) View case and Paginate for a
+ * Case Admin (a global admin is not asked). Must sit after JwtMiddleware, which sets body.nMasterid from the token
+ * (overwriting any client value). Answers with the status and body of the refusal; next() only on success.
  */
 @Injectable()
 export class PaginationCaseAdminMiddleware implements NestMiddleware {
@@ -163,7 +165,9 @@ export class PaginationCaseAdminMiddleware implements NestMiddleware {
   async use(req: Request, res: Response, next: NextFunction): Promise<void> {
     const src: any = (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) ? req.body : req.query) ?? {};
     try {
-      await assertPaginationAccess(this.db, src.nMasterid, src);
+      const access = await assertPaginationAccess(this.db, src.nMasterid, src);
+      // Documents card S2 (owner D4 (a)): a Case Admin also needs View case and Paginate on in the case.
+      if (!access.bAdmin) await assertCaseKeys(this.db, access.nCaseid, src.nMasterid, [DOCS_SERVICE_KEYS.PAGINATE]);
     } catch (error) {
       const http = error instanceof HttpException ? error : checkFailed();
       res.status(http.getStatus()).json(http.getResponse());

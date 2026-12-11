@@ -9,6 +9,7 @@ import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
 import { HttpErrorFilter } from '@app/global/middleware/exception';
 import { LogService } from '@app/global/utility/log/log.service';
 import { EventLogService } from '@app/global/utility/event-log/event-log.service';
+import { CASE_KEY_DENIED, CASE_KEY_SQL, DOCS_SERVICE_KEYS, VIEW_CASE_KEY } from '@app/global/utility/module-permission/case-keys';
 import {
     ADMIN, bearer, CASE_A, CASE_ADMIN, CASE_ADMIN_B, CASE_B, caseObjectWorld, ENDED, ENDED_CASE_ADMIN, INACTIVE, INACTIVE_CASE_ADMIN,
     jwtConfig, MEMBER, STRANGER,
@@ -37,7 +38,15 @@ const P_NONE = 'a1000000-0000-4000-8000-00000000000e'; // a job with no case
 const P_UNKNOWN = 'a1000000-0000-4000-8000-00000000000f';
 
 const world = caseObjectWorld({ paginationTask: { [P_A]: CASE_A, [P_B]: CASE_B, [P_NONE]: null } });
-const db = { rowQuery: world.rowQuery, executeRef: jest.fn(async (..._args: any[]) => ({ success: true, data: [[{}]] })) };
+// Documents card S2: the key look-up (et_my_case_allows) answers ok for every key but those in keysOff, or fails when keysDown.
+const keysOff = new Set<string>();
+let keysDown = false;
+const db = {
+    rowQuery: jest.fn(async (sql: string, params: any[]): Promise<any> => {
+        if (sql !== CASE_KEY_SQL) return world.rowQuery(sql, params);
+        return keysDown ? { success: false } : { success: true, data: [{ ok: !keysOff.has(params[2]) }] };
+    }),
+    executeRef: jest.fn(async (..._args: any[]) => ({ success: true, data: [[{}]] })) };
 const running = () => [{ nPtaskid: P_A, isProcess: true }, { nPtaskid: P_B, isProcess: true }];
 const paginate = { update_final: jest.fn(), paginationProcess: running() };
 // Task 21: the audit entry goes through the shared log_insert helper (EventLogService); a failed write is logged here.
@@ -93,6 +102,8 @@ describe('POST /paginationdata/stoppagination: only a Case Admin of the job\'s c
         jest.clearAllMocks();
         paginate.paginationProcess = running();
         process.env.CASE_ACCESS_ENFORCE = 'true';
+        keysOff.clear();
+        keysDown = false;
     });
 
     afterEach(() => {
@@ -150,6 +161,39 @@ describe('POST /paginationdata/stoppagination: only a Case Admin of the job\'s c
         expect(JSON.parse(member.body.detailedError)).toEqual(REFUSED);
         expect(paginate.update_final).not.toHaveBeenCalled();
         expect(stopped()).toEqual([]);
+    });
+
+    it('Documents card S2: a Case Admin of the job\'s case without Stop pagination is refused with the sentence and the key; stops nothing', async () => {
+        keysOff.add(DOCS_SERVICE_KEYS.STOP_PAGINATION);
+        const res = await stop(CASE_ADMIN, { nPtaskid: P_A });
+        expect(res.status).toBe(403);
+        const s = CASE_KEY_DENIED[DOCS_SERVICE_KEYS.STOP_PAGINATION];
+        expect(res.body.message).toBe(s);
+        expect(JSON.parse(res.body.detailedError)).toEqual({ msg: -1, value: s, message: s, cCode: 'permission_denied', cKey: DOCS_SERVICE_KEYS.STOP_PAGINATION });
+        expect(db.rowQuery).toHaveBeenCalledWith(CASE_KEY_SQL, [CASE_A, CASE_ADMIN, DOCS_SERVICE_KEYS.STOP_PAGINATION]);
+        expect(paginate.update_final).not.toHaveBeenCalled();
+        expect(eventLog.insertLog).not.toHaveBeenCalled();
+        expect(stopped()).toEqual([]);
+    });
+
+    it('Documents card S2: without View case the Case Admin is refused for View case; a failed key look-up is 503 "Try again"', async () => {
+        keysOff.add(VIEW_CASE_KEY);
+        const res = await stop(CASE_ADMIN, { nPtaskid: P_A });
+        expect(res.status).toBe(403);
+        expect(JSON.parse(res.body.detailedError)).toMatchObject({ cKey: VIEW_CASE_KEY });
+        keysOff.clear();
+        keysDown = true;
+        const down = await stop(CASE_ADMIN, { nPtaskid: P_A });
+        expect(down.status).toBe(503);
+        expect(JSON.parse(down.body.detailedError)).toEqual({ msg: -1, value: 'Try again' });
+        expect(paginate.update_final).not.toHaveBeenCalled();
+        expect(stopped()).toEqual([]);
+    });
+
+    it('Documents card S2: a platform admin is not asked for keys', async () => {
+        keysDown = true;
+        expect((await stop(ADMIN, { nPtaskid: P_A })).status).toBe(201);
+        expect(db.rowQuery.mock.calls.some(([sql]) => sql === CASE_KEY_SQL)).toBe(false);
     });
 
     it('stops any case\'s job for a platform admin, without asking the access-limit gate', async () => {

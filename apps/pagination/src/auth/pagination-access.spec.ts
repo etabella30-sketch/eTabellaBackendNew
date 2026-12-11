@@ -1,5 +1,6 @@
 import { BadRequestException, ForbiddenException, InternalServerErrorException } from '@nestjs/common';
 import { CASE_ADMIN_ROLE_ID } from '@app/permissions';
+import { CASE_KEY_DENIED, CASE_KEY_SQL, DOCS_SERVICE_KEYS, VIEW_CASE_KEY } from '@app/global/utility/module-permission/case-keys';
 import {
   PAGINATION_ACCESS_SQL,
   PaginationCaseAdminMiddleware,
@@ -112,8 +113,19 @@ describe('PaginationCaseAdminMiddleware', () => {
     return r;
   }
 
-  it('calls next() for a Case Admin, reading ids from the body and the token user', async () => {
-    const db = dbWith(row({ nSectionCase: CASE_A }));
+  /** The access look-up answers `access`; the key look-up (Documents card S2) answers ok for the keys in `on`. */
+  function dbKeys(access: Record<string, unknown> | null, on: string[], keysUp = true) {
+    return {
+      rowQuery: jest.fn(async (sql: string, params: any[]) => {
+        if (sql === CASE_KEY_SQL) return keysUp ? { success: true, data: [{ ok: on.includes(params[2]) }] } : { success: false };
+        return { success: true, data: access ? [access] : [] };
+      }),
+    };
+  }
+  const KEYS_ON = [VIEW_CASE_KEY, DOCS_SERVICE_KEYS.PAGINATE];
+
+  it('calls next() for a Case Admin with View case and Paginate, reading ids from the body and the token user', async () => {
+    const db = dbKeys(row({ nSectionCase: CASE_A }), KEYS_ON);
     const mw = new PaginationCaseAdminMiddleware(db as any);
     const next = jest.fn();
     const r = res();
@@ -130,6 +142,45 @@ describe('PaginationCaseAdminMiddleware', () => {
     await mw.use({ method: 'POST', body: { nSectionid: SECTION, nMasterid: USER } } as any, r, next);
     expect(next).not.toHaveBeenCalled();
     expect(r.status).toHaveBeenCalledWith(403);
+  });
+
+  it('Documents card S2: a Case Admin without Paginate is refused with the sentence and the key; nothing runs', async () => {
+    const db = dbKeys(row({ nSectionCase: CASE_A }), [VIEW_CASE_KEY]);
+    const next = jest.fn();
+    const r = res();
+    await new PaginationCaseAdminMiddleware(db as any).use({ method: 'POST', body: { nSectionid: SECTION, nMasterid: USER } } as any, r, next);
+    expect(next).not.toHaveBeenCalled();
+    expect(r.status).toHaveBeenCalledWith(403);
+    const s = CASE_KEY_DENIED[DOCS_SERVICE_KEYS.PAGINATE];
+    expect(r.json).toHaveBeenCalledWith({ msg: -1, value: s, message: s, cCode: 'permission_denied', cKey: DOCS_SERVICE_KEYS.PAGINATE });
+    expect(db.rowQuery).toHaveBeenCalledWith(CASE_KEY_SQL, [CASE_A, USER, DOCS_SERVICE_KEYS.PAGINATE]);
+  });
+
+  it('Documents card S2: without View case, refused for View case first', async () => {
+    const r = res();
+    const next = jest.fn();
+    await new PaginationCaseAdminMiddleware(dbKeys(row({ nSectionCase: CASE_A }), [DOCS_SERVICE_KEYS.PAGINATE]) as any)
+      .use({ method: 'POST', body: { nSectionid: SECTION, nMasterid: USER } } as any, r, next);
+    expect(next).not.toHaveBeenCalled();
+    expect(r.json).toHaveBeenCalledWith(expect.objectContaining({ cKey: VIEW_CASE_KEY }));
+  });
+
+  it('Documents card S2: a global admin goes through without a key look-up', async () => {
+    const db = dbKeys(row({ nSectionCase: CASE_A, bAdmin: true, bCaseAdmin: false }), []);
+    const next = jest.fn();
+    await new PaginationCaseAdminMiddleware(db as any).use({ method: 'POST', body: { nSectionid: SECTION, nMasterid: USER } } as any, res(), next);
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(db.rowQuery.mock.calls.some(([sql]) => sql === CASE_KEY_SQL)).toBe(false);
+  });
+
+  it('Documents card S2: a key look-up that fails is 503 "Try again" and nothing runs', async () => {
+    const r = res();
+    const next = jest.fn();
+    await new PaginationCaseAdminMiddleware(dbKeys(row({ nSectionCase: CASE_A }), KEYS_ON, false) as any)
+      .use({ method: 'POST', body: { nSectionid: SECTION, nMasterid: USER } } as any, r, next);
+    expect(next).not.toHaveBeenCalled();
+    expect(r.status).toHaveBeenCalledWith(503);
+    expect(r.json).toHaveBeenCalledWith({ msg: -1, value: 'Try again' });
   });
 
   it('answers 400 for a bad id and 500 when the check cannot run', async () => {

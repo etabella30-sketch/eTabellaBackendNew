@@ -14,6 +14,7 @@ import { UploadService } from '../../services/upload/upload.service';
 import { UploadController } from './upload.controller';
 import { UPLOAD_ROUTE_ACCESS_SQL } from './upload-access';
 import { CASE_OBJECTS_ACCESS_SQL } from '@app/permissions';
+import { CASE_KEY_SQL } from '@app/global/utility/module-permission/case-keys';
 
 // SEC-U1: every coreapi /upload route through a real Nest HTTP app wired like coreapi's UploadModule (the real
 // controller and UploadService behind JwtMiddleware, main.ts's global ValidationPipe and HttpErrorFilter). The
@@ -46,6 +47,9 @@ const ACTIVE_ADMINS = new Set([ADMIN]);
 const lookup = { fail: false };
 /** UPLOAD_ROUTE_ACCESS_SQL as the statement answers it. */
 const rowQuery = jest.fn(async (sql: string, p: any[]) => {
+    // Documents card S2: replacefile also asks View case and Replace duplicate documents; on here for everyone (the key
+    // rule itself is pinned by upload.replacefile.access.spec.ts).
+    if (sql === CASE_KEY_SQL) return { success: true, data: [{ ok: true }] };
     if (sql === CASE_OBJECTS_ACCESS_SQL.uploadRow) {
         // replacefile / ocrdata also keep the access-limit release's upload-row rule (Task 19 / 20), after allow().
         if (lookup.fail) return { success: false, error: 'db down' };
@@ -208,7 +212,8 @@ describe('coreapi /upload routes: only the caller\'s cases (SEC-U1, HTTP)', () =
             const calls = rowQuery.mock.calls.filter(([sql]) => sql === UPLOAD_ROUTE_ACCESS_SQL);
             expect(calls).toHaveLength(1);
             expect(calls[0][1][0]).toBe(MEMBER);
-            expect(rowQuery.mock.calls.every(([, p]) => p[0] === MEMBER)).toBe(true);
+            // The key look-up (Documents card S2) names the case first and the token user second.
+            expect(rowQuery.mock.calls.every(([sql, p]) => (sql === CASE_KEY_SQL ? p[1] : p[0]) === MEMBER)).toBe(true);
         });
 
         it('with the access limit on, an ended member gets the limit\'s 403 and nothing runs', async () => {

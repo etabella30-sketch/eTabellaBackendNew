@@ -27,6 +27,7 @@ import { HelpcenterService } from './services/helpcenter/helpcenter.service';
 import { filecopyService } from './services/filecopy/filecopy.service';
 import { withActiveAccountCache } from '@app/global/middleware/account-status.testing';
 import { UPLOAD_JOB_CASES_SQL, UPLOAD_JOBS_ACCESS_SQL } from './auth/upload-access';
+import { CASE_KEY_DENIED, CASE_KEY_SQL, DOCS_SERVICE_KEYS, VIEW_CASE_KEY } from '@app/global/utility/module-permission/case-keys';
 
 // Phase 8 of the upload hardening: who may act on which case, image types, the multipart nMasterid,
 // and identifiers named like Object members. Same harness as upload.security.spec.ts: a real Nest HTTP
@@ -58,7 +59,14 @@ const mayUse = (user: string, c: string) => user === ADMIN || (MEMBERS[c] ?? [])
 
 /** The case rule as the SQL states it: 7 params = case + ids, 2 params = one document. */
 const jobsLookup = { fail: false };
+/** Documents card S2: et_my_case_allows answers ok for every key but those off for a user ('user|key'); a global admin always. */
+const keys = { off: new Set<string>(), fail: false };
 const rowQuery = jest.fn(async (sql: string, params: any[]) => {
+    if (sql === CASE_KEY_SQL) {
+        if (keys.fail) return { success: false, error: 'db down' };
+        const [, user, key] = params as [string, string, string];
+        return { success: true, data: [{ ok: user === ADMIN || !keys.off.has(`${user}|${key}`) }] };
+    }
     if (sql === UPLOAD_JOBS_ACCESS_SQL) {
         // set-upload-status / upload-job: every upload job must exist, and be of a case the caller may use.
         if (jobsLookup.fail) return { success: false, error: 'db down' };
@@ -660,6 +668,58 @@ describe('upload app: case rule, image types, token nMasterid, Object-named iden
                 gate.check.mockImplementation(async () => ({ kind: 'pass' }));
                 if (saved === undefined) delete process.env.CASE_ACCESS_ENFORCE; else process.env.CASE_ACCESS_ENFORCE = saved;
             }
+        });
+    });
+
+    describe('Documents card S2: a replace (complete-upload naming a document) needs View case and Replace duplicate documents', () => {
+        const keyReads = () => rowQuery.mock.calls.filter(([sql]) => sql === CASE_KEY_SQL);
+        afterEach(() => { keys.off.clear(); keys.fail = false; });
+
+        it.each(ROUTES)('/%s/complete-upload: a replace without the key is 403 with the sentence and the key; no merge, no count', async (route) => {
+            await status(route, MEMBER, statusQuery(ID)).expect(200);
+            keys.off.add(`${MEMBER}|${DOCS_SERVICE_KEYS.REPLACE_DUPLICATES}`);
+            const res = await complete(route, MEMBER, completeBody(ID, { nBundledetailid: DOC }));
+            expect(res.status).toBe(403);
+            const s = CASE_KEY_DENIED[DOCS_SERVICE_KEYS.REPLACE_DUPLICATES];
+            expect(res.body).toEqual({ msg: -1, value: s, message: s, cCode: 'permission_denied', cKey: DOCS_SERVICE_KEYS.REPLACE_DUPLICATES });
+            expect(keyReads().map(([, p]) => p)).toEqual([[CASE, MEMBER, VIEW_CASE_KEY], [CASE, MEMBER, DOCS_SERVICE_KEYS.REPLACE_DUPLICATES]]);
+            expect(queues['sequence-file-merge'].add).not.toHaveBeenCalled();
+            expect(rds.countInc).not.toHaveBeenCalled();
+            expect(rds.deleteChunks).not.toHaveBeenCalled();
+        });
+
+        it('a replace without View case is refused for View case', async () => {
+            await status('upload', MEMBER, statusQuery(ID)).expect(200);
+            keys.off.add(`${MEMBER}|${VIEW_CASE_KEY}`);
+            const res = await complete('upload', MEMBER, completeBody(ID, { nBundledetailid: DOC }));
+            expect(res.status).toBe(403);
+            expect(res.body).toEqual(expect.objectContaining({ cKey: VIEW_CASE_KEY }));
+            expect(queues['sequence-file-merge'].add).not.toHaveBeenCalled();
+        });
+
+        it.each([undefined, null, '0', 0])('a new upload (nBundledetailid %p) is not asked for the key', async (nBundledetailid) => {
+            await status('upload', MEMBER, statusQuery(ID)).expect(200);
+            keys.off.add(`${MEMBER}|${DOCS_SERVICE_KEYS.REPLACE_DUPLICATES}`);
+            const body = completeBody(ID, nBundledetailid === undefined ? {} : { nBundledetailid });
+            expect((await complete('upload', MEMBER, body)).status).toBe(201);
+            expect(keyReads()).toEqual([]);
+        });
+
+        it('a replace with the key queues the merge; a global admin\'s replace too', async () => {
+            await status('upload', MEMBER, statusQuery(ID)).expect(200);
+            expect((await complete('upload', MEMBER, completeBody(ID, { nBundledetailid: DOC }))).status).toBe(201);
+            await status('upload', ADMIN, statusQuery(`${ID}-admin`)).expect(200);
+            expect((await complete('upload', ADMIN, completeBody(`${ID}-admin`, { nBundledetailid: DOC }))).status).toBe(201);
+            expect(queues['sequence-file-merge'].add).toHaveBeenCalledTimes(2);
+        });
+
+        it('a failed key read is 503 "Try again" and no merge is queued', async () => {
+            await status('upload', MEMBER, statusQuery(ID)).expect(200);
+            keys.fail = true;
+            const res = await complete('upload', MEMBER, completeBody(ID, { nBundledetailid: DOC }));
+            expect(res.status).toBe(503);
+            expect(res.body).toEqual({ msg: -1, value: 'Try again' });
+            expect(queues['sequence-file-merge'].add).not.toHaveBeenCalled();
         });
     });
 

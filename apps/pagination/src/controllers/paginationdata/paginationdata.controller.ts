@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Post, Query, UseInterceptors, UsePipes, ValidationPipe } from '@nestjs/common';
+import { Body, Controller, Get, Post, Query, Req, UseInterceptors, UsePipes, ValidationPipe } from '@nestjs/common';
 import { PaginationdataService } from '../../services/paginationdata/paginationdata.service';
 import { getpaginationReq, getpaginationRes, paginationFileReq, paginationReq, paginationRes, paginationSectionReq, stoppaginationReq } from '../../interfaces/pagination/pagination.interface';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
@@ -7,6 +7,7 @@ import { ApiId } from '@app/global/decorator/apiid';
 import { DbService } from '@app/global/db/pg/db.service';
 import { assertCaseAdminOfCaseObject, CaseAccessGateService } from '@app/global/case-access';
 import { EventLogService } from '@app/global/utility/event-log/event-log.service';
+import { DOCS_SERVICE_KEYS, assertCaseKeys } from '@app/global/utility/module-permission/case-keys';
 import { LogService } from '@app/global/utility/log/log.service';
 
 /**
@@ -58,13 +59,17 @@ export class PaginationdataController {
     }
 
     @Post('stoppagination')
-    async stopPagination(@Body() body: stoppaginationReq): Promise<paginationRes> {
+    async stopPagination(@Body() body: stoppaginationReq, @Req() req?: unknown): Promise<paginationRes> {
         // et_pagination_update_progress (isStop) stops the job and clears its documents' pagination flags by nPtaskid
         // alone, and the job is shared by the whole case. Task 21 (owner 2026-12-05): the token user (nMasterid, stamped
         // by JwtMiddleware) must be a platform admin or a Case Admin of the job's case (active row, access not ended);
         // an ordinary member is refused. Task 19's member rule before it.
         const nCaseid = await assertCaseAdminOfCaseObject(this.gate, this.db, 'paginationTask', body?.nMasterid, body?.nPtaskid,
             { required: 'A pagination job id is required', refused: 'You are not permitted to stop this pagination' });
+        // Documents card S2 (owner D4 (a)): a Case Admin also needs View case and Stop pagination on in the job's case.
+        if ((req as Record<string, unknown> | undefined)?.['isAdmin'] !== true) {
+            await assertCaseKeys(this.db, nCaseid, body?.nMasterid, [DOCS_SERVICE_KEYS.STOP_PAGINATION]);
+        }
         const result = await this.paginationService.stopPaginationData(body);
         if (result?.msg === 1) await this.recordStop(body.nMasterid, body.nPtaskid, nCaseid);
         return result;

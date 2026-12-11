@@ -7,6 +7,7 @@ import { CaseAccessGateService } from '@app/global/case-access';
 import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
 import { HttpErrorFilter } from '@app/global/middleware/exception';
 import { EventLogService } from '@app/global/utility/event-log/event-log.service';
+import { CASE_KEY_DENIED, CASE_KEY_SQL, DOCS_SERVICE_KEYS, VIEW_CASE_KEY } from '@app/global/utility/module-permission/case-keys';
 import {
     ADMIN, bearer, CASE_A, CASE_B, caseObjectRows, caseObjectWorld, ENDED, INACTIVE, jwtConfig, MEMBER, STRANGER,
 } from '@app/global/testing/case-object-world';
@@ -37,7 +38,10 @@ const world = caseObjectWorld(OBJECTS);
  * 400 'Invalid case or upload id.'); this rule (Task 19 / 20) then runs as before. world.lookups() lists this rule's
  * look-ups only.
  */
+/** Documents card S2: et_my_case_allows answers ok for every key but those in keys.off, or fails when keys.fail. */
+const keys = { off: new Set<string>(), fail: false };
 const routeRowQuery = jest.fn(async (sql: string, p: any[]): Promise<any> => {
+    if (sql === CASE_KEY_SQL) return keys.fail ? { success: false } : { success: true, data: [{ ok: !keys.off.has(p[2]) }] };
     if (sql !== UPLOAD_ROUTE_ACCESS_SQL) return world.rowQuery(sql, p);
     const [user, , , , , nUDid] = p;
     const [row] = caseObjectRows(OBJECTS, 'uploadRow', user, [nUDid]);
@@ -150,6 +154,37 @@ describe('POST /upload/replacefile: only an active member of the upload\'s case 
         expect(JSON.stringify(res.body)).not.toMatch(/ECONNREFUSED|secret_table|select/i);
         // allow() read UL / UM (pm_get_user_permission) before this rule's look-up failed; no procedure ran.
         expect(spCalls()).toEqual([]);
+    });
+
+    describe('Documents card S2: Replace duplicate documents', () => {
+        afterEach(() => { keys.off.clear(); keys.fail = false; });
+
+        it('a member of the row\'s case without the key is refused with the sentence and the key; nothing written', async () => {
+            keys.off.add(DOCS_SERVICE_KEYS.REPLACE_DUPLICATES);
+            const res = await replace(MEMBER, file(U_A));
+            expect(res.status).toBe(403);
+            const s = CASE_KEY_DENIED[DOCS_SERVICE_KEYS.REPLACE_DUPLICATES];
+            expect(res.body.message).toBe(s);
+            expect(JSON.parse(res.body.detailedError)).toEqual({ msg: -1, value: s, message: s, cCode: 'permission_denied', cKey: DOCS_SERVICE_KEYS.REPLACE_DUPLICATES });
+            expect(db.rowQuery).toHaveBeenCalledWith(CASE_KEY_SQL, [CASE_A, MEMBER, DOCS_SERVICE_KEYS.REPLACE_DUPLICATES]);
+            expect(spCalls()).toEqual([]);
+        });
+
+        it('without View case the member is refused for View case; a failed key read is 503 "Try again"; nothing written', async () => {
+            keys.off.add(VIEW_CASE_KEY);
+            expect(JSON.parse((await replace(MEMBER, file(U_A))).body.detailedError)).toMatchObject({ cKey: VIEW_CASE_KEY });
+            keys.off.clear();
+            keys.fail = true;
+            const down = await replace(MEMBER, file(U_A));
+            expect(down.status).toBe(503);
+            expect(spCalls()).toEqual([]);
+        });
+
+        it('a platform admin is not asked for keys', async () => {
+            keys.fail = true;
+            expect((await replace(ADMIN, file(U_A))).status).toBe(201);
+            expect(db.rowQuery.mock.calls.some(([sql]) => sql === CASE_KEY_SQL)).toBe(false);
+        });
     });
 
     it('checks the token user, whatever user id the body carries', async () => {

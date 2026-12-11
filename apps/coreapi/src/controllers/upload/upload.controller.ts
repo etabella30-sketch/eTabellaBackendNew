@@ -4,6 +4,7 @@ import { callerOf } from '@app/api-kernel';
 import { assertCanChangeCaseObject, assertCanReadCaseObjects, assertCaseAccessLimit, CallerIsAdmin, CaseAccessGateService } from '@app/global/case-access';
 import { DbService } from '@app/global/db/pg/db.service';
 import { assertUploadAllowed, dbModulePermissionReader } from '@app/global/utility/module-permission/module-permission';
+import { DOCS_SERVICE_KEYS, assertCaseKeys } from '@app/global/utility/module-permission/case-keys';
 import { UploadService } from '../../services/upload/upload.service';
 import { bundleDetailMDL, caseDetailMDL, checkDuplicacyMDL, clearCompleteMDL, ocrdataMDL, replaceMDL, sectionDetailMDL, uploadDetailMDL, uploadLogMDL, uploadSummaryMDL } from '../../interfaces/upload.interface';
 import { LogInterceptor } from '@app/global/interceptor/log.interceptor';
@@ -97,7 +98,9 @@ export class UploadController {
 
     @Post('replacefile')
     async replaceFIleDetail(@Body() body: replaceMDL, @Req() req: unknown, @CallerIsAdmin() isAdmin?: boolean): Promise<any> {
-        await this.allow(req, isAdmin, { nUDid: body.nUDid }, ['nUDid'], true);
+        const access = await this.allow(req, isAdmin, { nUDid: body.nUDid }, ['nUDid'], true);
+        // Documents card S2 (owner D4 (a)): anyone but a global admin also needs View case and Replace duplicate documents.
+        if (!access.bAdmin) await assertCaseKeys(this.db, access.nCaseid, callerOf(req)?.userId, [DOCS_SERVICE_KEYS.REPLACE_DUPLICATES]);
         // et_upload_replacefile overwrites the UploadDetail row (and its document's status) by nUDid alone: the token
         // user (nMasterid, stamped by JwtMiddleware) must be able to use the case of the row's upload job first, the
         // upload app's rule (apps/upload/src/auth/upload-access.ts UPLOAD_CASE_ACCESS_SQL). Task 19 (kept with SEC-U1's

@@ -18,6 +18,7 @@ import {
     UPLOAD_JOBS_MAX, UploadCaller, assertCanUseUploadJobs, assertUploadCaseAccess, assertUploadJobsAccess, assertUploadWithinLimit, uploadJobIds,
 } from '../../auth/upload-access';
 import { assertUploadAllowed, dbModulePermissionReader } from '@app/global/utility/module-permission/module-permission';
+import { DOCS_SERVICE_KEYS, assertCaseKeys, isReplaceTarget } from '@app/global/utility/module-permission/case-keys';
 
 /**
  * Who opened an upload with /status, and the document path it merges into: Redis
@@ -326,6 +327,11 @@ export class ChunksUploadService {
         await assertUploadWithinLimit(this.gate, this.db, caller?.userId, { nCaseid: body.nCaseid });
         // UL then UM again at completion (a role or switch change after /status applies), before Redis, queue or SP.
         await assertUploadAllowed(dbModulePermissionReader(this.db), caller.userId, body.nCaseid);
+        // Documents card S2 (owner D4 (a)): replacing a document (nBundledetailid named) also needs View case and Replace
+        // duplicate documents on in the case (a super admin always has them), before Redis, queue or SP.
+        if (isReplaceTarget(body.nBundledetailid)) {
+            await assertCaseKeys(this.db, body.nCaseid, caller.userId, [DOCS_SERVICE_KEYS.REPLACE_DUPLICATES]);
+        }
         // Only the caller who opened the identifier, and only into the path it was opened for (the
         // chunks were appended there; the final merge verifies and stores the path built above).
         const owner = await this.uploadOwner(body.identifier);
