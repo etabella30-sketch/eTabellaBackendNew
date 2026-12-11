@@ -134,6 +134,75 @@ describe('production PermissionModule access control', () => {
     expect(res.body).toEqual({ msg: 1, jPermission: null, jEnforced: ['RT', 'WS'] });
   });
 
+  // 2026-12-11a: the caller's own admin scope. Any signed-in user may ask; the answer is about the token's user only.
+  describe('GET permission/myadmin and permission/mycatalogue (the caller only, 2026-12-11a)', () => {
+    const get = (path: string, query: object) => request(app.getHttpServer()).get(path)
+      .query(query).set('Cookie', `access_token=${token()}`);
+    const MY_ADMIN = { msg: 1, bSuper: false, jCases: [{ nCaseid: CASE, cCasename: 'A', nUsers: 2, nTeams: 1, jTeams: [] }] };
+    const MY_CATALOGUE = { msg: 1, bSuper: false, bCaseAdmin: true, jOn: ['case.view_case', 'case.edit_case_details'] };
+
+    it('refuses an unsigned call before any database call', async () => {
+      for (const path of ['/permission/myadmin', '/permission/mycatalogue']) {
+        const res = await request(app.getHttpServer()).get(path).query({ nCaseid: CASE });
+        expect(res.status).toBe(403);
+      }
+      expect(db.rowQuery).not.toHaveBeenCalled();
+      expect(db.executeRef).not.toHaveBeenCalled();
+    });
+
+    it('myadmin: answers for the token user only, never a forged nMasterid, with no case-admin look-up', async () => {
+      db.executeRef.mockResolvedValueOnce({ success: true, data: [[MY_ADMIN]] });
+      const res = await get('/permission/myadmin', { nMasterid: FORGED });
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual(MY_ADMIN);
+      expect(db.executeRef.mock.calls).toEqual([['pm_my_admin', { nMasterid: USER }]]);
+      expect(db.rowQuery).not.toHaveBeenCalled();
+    });
+
+    it('myadmin: refuses any other parameter (strict), before the database', async () => {
+      const res = await get('/permission/myadmin', { nCaseid: CASE });
+      expect(res.status).toBe(400);
+      expect(db.executeRef).not.toHaveBeenCalled();
+    });
+
+    it('myadmin: a failed call answers the failure shape without database text', async () => {
+      db.executeRef.mockResolvedValueOnce({ success: false, error: { message: 'relation secret does not exist' } });
+      const res = await get('/permission/myadmin', {});
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ msg: -1, value: 'Failed to fetch' });
+    });
+
+    it('mycatalogue: the keys on for the token user in nCaseid, never a forged nMasterid, with no case-admin look-up', async () => {
+      db.executeRef.mockResolvedValueOnce({ success: true, data: [[MY_CATALOGUE]] });
+      const res = await get('/permission/mycatalogue', { nCaseid: CASE, nMasterid: FORGED });
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual(MY_CATALOGUE);
+      expect(db.executeRef.mock.calls).toEqual([['pm_my_catalogue', { nCaseid: CASE, nMasterid: USER }]]);
+      expect(db.rowQuery).not.toHaveBeenCalled();
+    });
+
+    it("mycatalogue: passes the function's own refusal on as a normal answer", async () => {
+      db.executeRef.mockResolvedValueOnce({ success: true, data: [[{ msg: -1, value: 'Not in case' }]] });
+      const res = await get('/permission/mycatalogue', { nCaseid: CASE });
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ msg: -1, value: 'Not in case' });
+    });
+
+    it('mycatalogue: refuses a missing, malformed or listed case id and any other parameter, before the database', async () => {
+      for (const query of [{}, { nCaseid: 'not-a-uuid' }, { nCaseid: [CASE, CASE] }, { nCaseid: CASE, nUserid: TARGET }]) {
+        const res = await get('/permission/mycatalogue', query);
+        expect(res.status).toBe(400);
+      }
+      expect(db.executeRef).not.toHaveBeenCalled();
+    });
+
+    it('mycatalogue: a failed call answers the failure shape without database text', async () => {
+      db.executeRef.mockResolvedValueOnce({ success: false, error: { message: 'relation secret does not exist' } });
+      const res = await get('/permission/mycatalogue', { nCaseid: CASE });
+      expect(res.body).toEqual({ msg: -1, value: 'Failed to fetch' });
+    });
+  });
+
   describe('POST permission/rolebuilder (case admin of nCaseid)', () => {
     const create = { nCaseid: CASE, permission: 'N', cRole: 'Junior Counsel', nCopyRoleid: COPY };
     const post = (body: object) => request(app.getHttpServer()).post('/permission/rolebuilder')

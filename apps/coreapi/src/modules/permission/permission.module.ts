@@ -43,7 +43,7 @@ export class PermissionModule implements NestModule {
             .apply(JwtMiddleware)
             .forRoutes(PermissionController);
         // Managing a case's roles and user permissions needs case-admin rights in that
-        // nCaseid. The two excluded reads return only the caller's own permissions
+        // nCaseid. The four excluded reads return only the caller's own permissions
         // (et_pm_get_case_permission / et_pm_get_user_permission key on nMasterid) and
         // every user's UI calls them. The switch and global role routes carry no case: super admin below.
         consumer
@@ -51,6 +51,9 @@ export class PermissionModule implements NestModule {
             .exclude(
                 { path: 'permission/casepermission', method: RequestMethod.GET },
                 { path: 'permission/permissionlist', method: RequestMethod.GET },
+                // The caller's own admin scope (2026-12-11a): et_pm_my_admin / et_pm_my_catalogue key on nMasterid.
+                { path: 'permission/myadmin', method: RequestMethod.GET },
+                { path: 'permission/mycatalogue', method: RequestMethod.GET },
                 ...SWITCH_ROUTES,
                 ...GLOBAL_ROLE_ROUTES,
             )

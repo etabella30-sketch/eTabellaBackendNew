@@ -1227,3 +1227,52 @@ export class teamCatalogueOverrideRes {
   cOverride?: 'allow' | 'deny' | null;
   nMembers?: number;
 }
+
+/* ----- The caller's own admin scope (2026-12-11a) ----- */
+
+/** GET permission/myadmin (et_pm_my_admin): the cases the CALLER administers. No parameter but the token user. */
+export class myAdminReq {
+
+  /** Injected from the JWT by the middleware, never trusted from the client. */
+  @IsOptional()
+  @IsItUUID()
+  nMasterid?: string;
+}
+
+/** One case of et_my_admin_cases: the caller holds an active Case Admin row, View case on, not archived, access not ended. */
+export class myAdminCase {
+  nCaseid: string;
+  cCasename: string;
+  cCaseno: string | null;
+  dUpdateDt: string | null;
+  nUsers: number;
+  nTeams: number;
+  jTeams: { nTeamid: string; cTeamname: string; cClr: string | null }[];
+}
+
+export class myAdminRes {
+  msg: number;
+  value?: string;
+  bSuper?: boolean;
+  jCases?: myAdminCase[];
+}
+
+/** GET permission/mycatalogue (et_pm_my_catalogue): the permission keys on for the CALLER in one case. */
+export class myCatalogueReq {
+
+  @IsUUID()
+  nCaseid: string;
+
+  /** Injected from the JWT by the middleware, never trusted from the client. */
+  @IsOptional()
+  @IsItUUID()
+  nMasterid?: string;
+}
+
+export class myCatalogueRes {
+  msg: number;
+  value?: string;
+  bSuper?: boolean;
+  bCaseAdmin?: boolean;
+  jOn?: string[];
+}

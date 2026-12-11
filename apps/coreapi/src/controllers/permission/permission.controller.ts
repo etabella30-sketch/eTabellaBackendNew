@@ -2,7 +2,7 @@ import { Body, Controller, Get, Post, Query, Req, UseInterceptors, UsePipes, Val
 import { Request } from 'express';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { PermissionService } from '../../services/permission/permission/permission.service';
-import { caseRoleCoverageReq, caseRoleDetailReq, caseRoleDetailRes, caseRoleResetReq, caseRoleResetRes, caseRoleSaveReq, caseRoleSaveRes, catalogueReq, catalogueRow, enforcementListReq, enforcementRow, enforcementSetReq, enforcementSetRes, globalRoleApplyCheckedReq, globalRoleApplyReq, globalRoleApplyRes, globalRoleBuilderReq, globalRoleBuilderRes, globalRoleCoverageReq, globalRoleCoverageRow, globalRoleDetailReq, globalRoleDetailRes, globalRoleListReq, globalRoleRefusal, globalRoleRow, globalRoleSaveReq, globalRoleSaveRes, globalRoleTemplateReq, globalRoleTemplateRes, globalUserRoleSetReq, globalUserRoleSetRes, globalUserRolesReq, globalUserRolesRes, roleBuilderReq, roleBuilderRes, roleModuleReq, roleModuleRes, roleModuleResetReq, roleModuleUpdateReq, roleModuleUpdateRes, rolePermissionReq, roleStatusReq, roleStatusRes, teamCatalogueOverrideReq, teamCatalogueOverrideRes, teamCatalogueReq, teamCatalogueRow, teamModuleReq, teamOverrideReq, teamOverrideRes, userCatalogueOverrideReq, userCatalogueOverrideRes, userCatalogueReq, userCatalogueRow, userModuleReq, userModuleRes, userOverrideReq, userOverrideRes, userPermissionListReq, userPermissionReq, userQuotaReq, userQuotaRes, userStatusReq, userStatusRes } from '../../interfaces/permissions.interface';
+import { caseRoleCoverageReq, caseRoleDetailReq, caseRoleDetailRes, caseRoleResetReq, caseRoleResetRes, caseRoleSaveReq, caseRoleSaveRes, catalogueReq, catalogueRow, enforcementListReq, enforcementRow, enforcementSetReq, enforcementSetRes, globalRoleApplyCheckedReq, globalRoleApplyReq, globalRoleApplyRes, globalRoleBuilderReq, globalRoleBuilderRes, globalRoleCoverageReq, globalRoleCoverageRow, globalRoleDetailReq, globalRoleDetailRes, globalRoleListReq, globalRoleRefusal, globalRoleRow, globalRoleSaveReq, globalRoleSaveRes, globalRoleTemplateReq, globalRoleTemplateRes, globalUserRoleSetReq, globalUserRoleSetRes, globalUserRolesReq, globalUserRolesRes, roleBuilderReq, roleBuilderRes, roleModuleReq, roleModuleRes, roleModuleResetReq, roleModuleUpdateReq, roleModuleUpdateRes, rolePermissionReq, roleStatusReq, roleStatusRes, teamCatalogueOverrideReq, teamCatalogueOverrideRes, teamCatalogueReq, teamCatalogueRow, teamModuleReq, teamOverrideReq, teamOverrideRes, userCatalogueOverrideReq, userCatalogueOverrideRes, userCatalogueReq, userCatalogueRow, userModuleReq, userModuleRes, userOverrideReq, userOverrideRes, userPermissionListReq, userPermissionReq, userQuotaReq, userQuotaRes, userStatusReq, userStatusRes, myAdminReq, myAdminRes, myCatalogueReq, myCatalogueRes } from '../../interfaces/permissions.interface';
 import { LogInterceptor } from '@app/global/interceptor/log.interceptor';
 import { ApiId } from '@app/global/decorator/apiid';
 import { CallerIsAdmin } from '@app/global/case-access';
@@ -160,6 +160,27 @@ export class PermissionController {
     @UsePipes(new ValidationPipe({ transform: true }))
     async getTeamModules(@Query() query: teamModuleReq): Promise<any> {
         return await this.permissionService.getTeamModules(query);
+    }
+
+    /**
+     * Any signed-in user (excluded from CaseAdminMiddleware): the cases the CALLER administers, for the admin layout
+     * (2026-12-11a). Only the token user is read: JwtMiddleware writes nMasterid over the client's.
+     */
+    @Get('myadmin')
+    @UsePipes(strictPipe())
+    async getMyAdmin(@Query() query: myAdminReq): Promise<myAdminRes> {
+        return await this.permissionService.getMyAdmin(query);
+    }
+
+    /**
+     * Any signed-in user (excluded from CaseAdminMiddleware): the permission keys on for the CALLER in query.nCaseid
+     * (2026-12-11a). The case-access interceptor refuses a removed or ended member first; the function answers
+     * 'Not in case' for anyone else who is not a super admin.
+     */
+    @Get('mycatalogue')
+    @UsePipes(strictPipe())
+    async getMyCatalogue(@Query() query: myCatalogueReq): Promise<myCatalogueRes> {
+        return await this.permissionService.getMyCatalogue(query);
     }
 
     /** Case admin of query.nCaseid (CaseAdminMiddleware): the new permissions of one person of that case (2026-12-10f). */

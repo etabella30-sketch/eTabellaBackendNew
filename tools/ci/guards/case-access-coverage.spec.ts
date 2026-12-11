@@ -348,6 +348,7 @@ const NO_CASE: Record<string, string[]> = {
     // help-centre content, not case data
     'GET /helpcenter/getcommontopics', 'GET /helpcenter/getfaqlist', 'GET /helpcenter/getkeywords', 'GET /helpcenter/getmodulelist', 'GET /helpcenter/getsubmodulelist', 'GET /helpcenter/module_detail', 'GET /helpcenter/sub_module_detail', 'POST /helpcenter/insertfeedback', 'POST /helpcenter/module_iu', 'POST /helpcenter/search_key', 'POST /helpcenter/sub_module_iu',
     'GET /user-dashboard/activity', 'GET /notifications/inbox', // lists across the caller's cases; their SQL drops ended cases itself
+    'GET /permission/myadmin', // the cases the caller administers (2026-12-11a); et_my_admin_cases drops ended and archived cases itself
     // global role pages (Roles work): platform-wide role templates, no case named in the request
     'GET /permission/globalroles', 'POST /permission/globalrole', 'POST /permission/globalrole/template', 'GET /permission/globalrole/apply-preview', 'POST /permission/globalrole/apply',
     'GET /permission/catalogue', 'GET /permission/globalrole/detail', 'GET /permission/globalroles/coverage', 'POST /permission/globalrole/save', // role catalogue and role save (role creation flow)

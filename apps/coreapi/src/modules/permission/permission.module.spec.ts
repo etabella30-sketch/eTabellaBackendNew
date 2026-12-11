@@ -95,10 +95,13 @@ describe('PermissionModule middleware wiring', () => {
         expect(adminChain.exclude).toEqual([]);
     });
 
-    it("exempts from case admin only the two GET reads of the caller's own permissions and the super-admin routes", () => {
+    it("exempts from case admin only the four GET reads of the caller's own permissions and the super-admin routes", () => {
         expect(caseAdminChain.exclude).toEqual([
             { path: 'permission/casepermission', method: RequestMethod.GET },
             { path: 'permission/permissionlist', method: RequestMethod.GET },
+            // The caller's own admin scope (2026-12-11a): every signed-in user asks; the SQL keys on the token's nMasterid.
+            { path: 'permission/myadmin', method: RequestMethod.GET },
+            { path: 'permission/mycatalogue', method: RequestMethod.GET },
             ...SWITCH_ROUTES,
             ...GLOBAL_ROLE_ROUTES,
         ]);
@@ -167,13 +170,15 @@ describe('PermissionModule middleware wiring', () => {
         expect(adminChain.routes.some(sameRoute(userrole))).toBe(true);
     });
 
-    it('leaves no route of the controller with JWT only, except the two reads of the caller\'s own permissions', () => {
+    it('leaves no route of the controller with JWT only, except the four reads of the caller\'s own permissions', () => {
         const jwtOnly = controllerRoutes().filter((r) => !caseAdminCovers(r) && !adminChain.routes.some(sameRoute(r)));
         expect(jwtOnly).toEqual(expect.arrayContaining([
             { path: 'permission/casepermission', method: RequestMethod.GET },
             { path: 'permission/permissionlist', method: RequestMethod.GET },
+            { path: 'permission/myadmin', method: RequestMethod.GET },
+            { path: 'permission/mycatalogue', method: RequestMethod.GET },
         ]));
-        expect(jwtOnly).toHaveLength(2);
+        expect(jwtOnly).toHaveLength(4);
     });
 
     it('puts the four person / team routes of the new permissions (2026-12-10f) under case admin of nCaseid, never in the super-admin chain', () => {

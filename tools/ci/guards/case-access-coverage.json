@@ -152,6 +152,8 @@
     "GET /permission/globalrole/detail": "none",
     "GET /permission/globalroles": "none",
     "GET /permission/globalroles/coverage": "none",
+    "GET /permission/myadmin": "none",
+    "GET /permission/mycatalogue": "direct",
     "GET /permission/permissionlist": "direct",
     "GET /permission/rolemodules": "direct",
     "GET /permission/rolepermission": "direct",

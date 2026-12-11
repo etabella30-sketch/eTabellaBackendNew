@@ -153,6 +153,8 @@
     "GET /permission/globalrole/detail",
     "GET /permission/globalroles",
     "GET /permission/globalroles/coverage",
+    "GET /permission/myadmin",
+    "GET /permission/mycatalogue",
     "GET /permission/permissionlist",
     "GET /permission/rolemodules",
     "GET /permission/rolepermission",

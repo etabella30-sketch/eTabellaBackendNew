@@ -10,7 +10,7 @@ import { CASE_ADMINS_WITH_ROLE_SQL, caseAdminIds, caseAdminsOfCase, isSuperAdmin
 import { sameId } from '../../team/team-access';
 import { assertUserOverrideTarget, assertUserPermissionTargetInCase } from '../user-override-target';
 import { assertTeamInCase } from '../team-override-target';
-import { caseRoleCoverageReq, caseRoleDetailReq, caseRoleDetailRes, caseRoleResetReq, caseRoleResetRes, caseRoleSaveReq, caseRoleSaveRes, catalogueReq, catalogueRow, enforcementListReq, enforcementRow, enforcementSetReq, enforcementSetRes, globalRoleApplyCheckedReq, globalRoleApplyReq, globalRoleApplyRes, globalRoleBuilderReq, globalRoleBuilderRes, globalRoleCoverageReq, globalRoleCoverageRow, globalRoleDetailReq, globalRoleDetailRes, globalRoleListReq, globalRoleRefusal, globalRoleRow, globalRoleSaveReq, globalRoleSaveRes, globalRoleTemplateReq, globalRoleTemplateRes, globalUserRoleSetReq, globalUserRoleSetRes, globalUserRolesReq, globalUserRolesRes, roleBuilderReq, roleBuilderRes, roleModuleReq, roleModuleRes, roleModuleResetReq, roleModuleUpdateReq, roleModuleUpdateRes, rolePermissionReq, roleStatusReq, roleStatusRes, teamCatalogueOverrideReq, teamCatalogueOverrideRes, teamCatalogueReq, teamCatalogueRow, teamModuleReq, teamOverrideReq, teamOverrideRes, userCatalogueOverrideReq, userCatalogueOverrideRes, userCatalogueReq, userCatalogueRow, userModuleReq, userOverrideReq, userOverrideRes, userPermissionListReq, userPermissionReq, userQuotaReq, userQuotaRes, userStatusReq, userStatusRes } from 'apps/coreapi/src/interfaces/permissions.interface';
+import { caseRoleCoverageReq, caseRoleDetailReq, caseRoleDetailRes, caseRoleResetReq, caseRoleResetRes, caseRoleSaveReq, caseRoleSaveRes, catalogueReq, catalogueRow, enforcementListReq, enforcementRow, enforcementSetReq, enforcementSetRes, globalRoleApplyCheckedReq, globalRoleApplyReq, globalRoleApplyRes, globalRoleBuilderReq, globalRoleBuilderRes, globalRoleCoverageReq, globalRoleCoverageRow, globalRoleDetailReq, globalRoleDetailRes, globalRoleListReq, globalRoleRefusal, globalRoleRow, globalRoleSaveReq, globalRoleSaveRes, globalRoleTemplateReq, globalRoleTemplateRes, globalUserRoleSetReq, globalUserRoleSetRes, globalUserRolesReq, globalUserRolesRes, roleBuilderReq, roleBuilderRes, roleModuleReq, roleModuleRes, roleModuleResetReq, roleModuleUpdateReq, roleModuleUpdateRes, rolePermissionReq, roleStatusReq, roleStatusRes, teamCatalogueOverrideReq, teamCatalogueOverrideRes, teamCatalogueReq, teamCatalogueRow, teamModuleReq, teamOverrideReq, teamOverrideRes, userCatalogueOverrideReq, userCatalogueOverrideRes, userCatalogueReq, userCatalogueRow, userModuleReq, userOverrideReq, userOverrideRes, userPermissionListReq, userPermissionReq, userQuotaReq, userQuotaRes, userStatusReq, userStatusRes, myAdminReq, myAdminRes, myCatalogueReq, myCatalogueRes } from 'apps/coreapi/src/interfaces/permissions.interface';
 
 /** Global roles: what the client gets when the database call fails. Never the database's own text. */
 const GLOBAL_FAILED: globalRoleRefusal = { msg: -1, value: 'Failed' };
@@ -166,6 +166,24 @@ export class PermissionService {
     // ---- Person and team changes of the new permissions (2026-12-10f) -------------------------------------------------
     // The same target rules as permission/useroverride and permission/teamoverride; each et_pm_*_catalogue* function
     // checks the caller (et_case_role_allowed) and the target again and answers its own refusal row.
+
+    // ---- The caller's own admin scope (2026-12-11a) --------------------------------------------------------------------
+    // Both read the token user only (JwtMiddleware writes nMasterid over the client's); the functions decide super admin
+    // from "UserMaster"."isAdmin" themselves. A failure answers without database text.
+
+    /** The cases the caller administers (active Case Admin, View case on, not archived, access not ended). */
+    async getMyAdmin(query: myAdminReq): Promise<myAdminRes> {
+        const res = await this.db.executeRef('pm_my_admin', { nMasterid: query?.nMasterid });
+        const row = res.success ? res.data?.[0]?.[0] : undefined;
+        return row ?? { msg: -1, value: 'Failed to fetch' };
+    }
+
+    /** The permission keys on for the caller in one case, in the catalogue's order; a refusal row as it comes. */
+    async getMyCatalogue(query: myCatalogueReq): Promise<myCatalogueRes> {
+        const res = await this.db.executeRef('pm_my_catalogue', { nCaseid: query?.nCaseid, nMasterid: query?.nMasterid });
+        const row = res.success ? res.data?.[0]?.[0] : undefined;
+        return row ?? { msg: -1, value: 'Failed to fetch' };
+    }
 
     /** The new permissions of one person in one case: role value, team verdict, own change, value now. */
     async getUserCatalogue(query: userCatalogueReq): Promise<userCatalogueRow[] | { msg: number; value: string }> {
