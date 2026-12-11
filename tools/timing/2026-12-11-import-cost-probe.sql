@@ -35,7 +35,9 @@ SET LOCAL statement_timeout = '120s';
 SET LOCAL lock_timeout = '2s';
 
 \echo '== probe'
-SELECT current_database() AS database, now() AS at, version() AS server;
+SELECT current_database() AS database, now() AS at, version() AS server,
+       current_setting('transaction_read_only') AS read_only_tx,
+       current_setting('default_transaction_read_only') AS read_only_session;
 
 SELECT to_regprocedure('public.rt_entry_eligible(uuid,uuid)') IS NOT NULL AS has_rt,
        to_regprocedure('public.et_case_access_ended(uuid,uuid)') IS NOT NULL AS has_ended \gset
