@@ -15,7 +15,8 @@ import {
 // import { query } from 'express';
 import { UtilityService } from '../utility/utility.service';
 import { assertCanEditFact } from '../fact/fact-access';
-import { assertCanCreateTask, assertTaskAccess, requestedAssigneeIds, sameAssignees, taskAccess } from './task-access';
+import { assertCanCreateTask, assertTaskAccess, assertTaskAssigneesInTeam, requestedAssigneeIds, sameAssignees, taskAccess } from './task-access';
+import { isUuidText } from '@app/api-kernel';
 // import { TaskfgaService } from '../fga/taskfga/taskfga.service';
 
 @Injectable()
@@ -39,12 +40,27 @@ export class TaskService {
    * everyone. Returns whether the caller may run the assign step.
    */
   async authorizeTaskBuild(body: TaskCreateReq | TaskCreateReqV2, format: 'ids' | 'objects'): Promise<{ assign: boolean }> {
+    // Workspace card W1 (owner D5 (a)): when the build runs the assign step, a jUsers it cannot read is refused before
+    // anything is written, and the people it adds must be active members of the caller's team on the case.
+    const assigning = (): string[] => {
+      const named = body?.jUsers !== undefined && body?.jUsers !== null && body?.jUsers !== '';
+      const ids = named ? requestedAssigneeIds(body.jUsers, format) : [];
+      if (ids === null || ids.some((id) => !isUuidText(id))) {
+        throw new BadRequestException({ msg: -1, value: 'The assignee list is not valid' });
+      }
+      return ids;
+    };
     if (body?.permission === 'N') {
       await assertCanCreateTask(this.db, body.nMasterid, body.nCaseid);
+      await assertTaskAssigneesInTeam(this.db, body.nCaseid, body.nMasterid, assigning());
       return { assign: true };
     }
     const access = await assertTaskAccess(this.db, body?.nMasterid, body?.nTaskid, 'edit');
-    if (access.assign) return { assign: true };
+    if (access.assign) {
+      const stored = new Set(access.assignees);
+      await assertTaskAssigneesInTeam(this.db, access.nCaseid, body.nMasterid, assigning().filter((id) => !stored.has(id)));
+      return { assign: true };
+    }
     const asked = requestedAssigneeIds(body?.jUsers, format);
     if (!asked || !sameAssignees(asked, access.assignees)) {
       throw new ForbiddenException({ msg: -1, value: 'Only the task creator can change who is assigned' });

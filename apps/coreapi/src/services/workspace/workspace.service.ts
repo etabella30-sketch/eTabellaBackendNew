@@ -11,7 +11,7 @@ import {
   workspaceViewSaveMdl,
 } from '../../interfaces/workspace.interface';
 import { factPermission, LOOKUP_FAILED, MAX_FACT_IDS } from '../fact/fact-access';
-import { taskVisibility } from '../task/task-access';
+import { assignableTaskUsers, taskVisibility } from '../task/task-access';
 import { FACT_EXPORT_ACCESS_SQL } from '@app/global/utility/data-export/type-source';
 import { WORKSPACE_DOCLINKS_SQL } from './workspace-doclinks.query';
 
@@ -45,6 +45,15 @@ export class WorkspaceService {
     if (['workspace_task_list', 'workspace_fact_list', 'workspace_fact_issues', 'workspace_participant_list', 'workspace_participant_factlinks'].includes(fn_name)
       && (!res.success || !Array.isArray(res.data?.[0]))) {
       throw new InternalServerErrorException('Unable to load workspace data');
+    }
+    if (fn_name === 'workspace_task_users' && res.success) {
+      // Workspace card W1 (owner D5 (a)): the assignee picker lists only the people the caller may give a task to
+      // (TASK_ASSIGNABLE_SQL, the rule the task builders enforce), whatever the procedure answers.
+      const rows: any[] = Array.isArray(res.data?.[0]) ? res.data[0] : [];
+      const ids = rows.map(row => row?.nUserid).filter((id): id is string => typeof id === 'string');
+      const assignable = await assignableTaskUsers(this.db, query.nCaseid, (query as any).nMasterid, ids);
+      if (assignable === 'failed') throw new InternalServerErrorException('Unable to load workspace data');
+      return rows.filter(row => typeof row?.nUserid === 'string' && assignable.has(row.nUserid.toLowerCase()));
     }
     if (res.success) {
       try {
