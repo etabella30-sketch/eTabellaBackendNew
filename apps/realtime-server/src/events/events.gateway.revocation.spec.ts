@@ -4,6 +4,8 @@ import { EventsGateway } from './events.gateway';
 import { UsersService } from '../services/users/users.service';
 import { ACCESS_REVOKED_EVENT, ENDED_SESSIONS_SQL } from './realtime-access-sweep';
 import { SESSION_ACCESS_SQL } from './realtime-socket-access';
+import { FEED_SESSION_CASE_SQL } from './realtime-feed-rule';
+import { ACTIVE_MEMBER_SQL } from '@app/global/utility/module-permission/card-key-check';
 import { AuthEventsController } from '../controllers/auth-events/auth-events.controller';
 
 /*
@@ -23,7 +25,11 @@ const CASE = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
 function world() {
   const allowed = new Set<string>([A, B, C]);
   const ended = new Set<string>();
+  /** Realtime card: people whose old code RT is denied with its switch on in the case. */
+  const rtRefused = new Set<string>();
   const rowQuery = jest.fn(async (sql: string, params: any[]) => {
+    if (sql === FEED_SESSION_CASE_SQL) return { success: true, data: [{ nCaseid: CASE }] };
+    if (sql === ACTIVE_MEMBER_SQL) return { success: true, data: [{ ok: true }] };
     if (sql === SESSION_ACCESS_SQL) return { success: true, data: allowed.has(params[1]) && !ended.has(params[1]) ? [{ '?column?': 1 }] : [] };
     if (sql === SESSIONS_LIST_ACCESS_SQL || sql === SESSIONS_LIST_ACCESS_LIMIT_OFF_SQL) {
       // the limit-off text (CASE_ACCESS_ENFORCE off) has no ended test
@@ -32,6 +38,10 @@ function world() {
     }
     if (sql === ENDED_SESSIONS_SQL) return { success: true, data: ended.has(params[1]) ? (params[0] as string[]).map(nSesid => ({ nSesid, nCaseid: CASE })) : [] };
     throw new Error(`unexpected sql ${sql}`);
+  });
+  const executeRef = jest.fn(async (_name: string, p: { nMasterid: string }) => {
+    const codes = rtRefused.has(p.nMasterid) ? ['RT'] : [];
+    return { success: true, data: [[{ jPermission: codes, jEnforced: codes }]] };
   });
 
   const sockets = new Map<string, any>();
@@ -63,11 +73,11 @@ function world() {
   };
   const gateway = new EventsGateway(
     { stopDemoStream: jest.fn() } as any, {} as any, { joiningLog: jest.fn() } as any, new UsersService(), {} as any,
-    {} as any, feed as any, {} as any, { rowQuery } as any,
+    {} as any, feed as any, {} as any, { rowQuery, executeRef } as any,
   );
   gateway.server = server;
   (gateway as any).logger = { log: jest.fn(), warn: jest.fn(), error: jest.fn(), fatal: jest.fn(), verbose: jest.fn() };
-  return { gateway, server, sockets, make, allowed, ended, rowQuery };
+  return { gateway, server, sockets, make, allowed, ended, rtRefused, rowQuery };
 }
 
 const lines = (s: any) => s.inbox.filter((m: any) => m.event === 'message').map((m: any) => m.payload.p);
@@ -111,7 +121,26 @@ describe('realtime-server: revocation of open session rooms (Task 24)', () => {
     expect(h.service.leave).not.toHaveBeenCalled();
     expect(h.a.disconnect).not.toHaveBeenCalled(); // its own U room stays: notifications keep working
     // only A was asked about: the event names one user
-    expect(h.rowQuery.mock.calls.filter(c => c[0] !== SESSION_ACCESS_SQL).map(c => c[1][1])).toEqual([A]);
+    // (the join-time reads are left out: the access rule and the Realtime card's live feed rule)
+    const joinReads = [SESSION_ACCESS_SQL, FEED_SESSION_CASE_SQL, ACTIVE_MEMBER_SQL];
+    expect(h.rowQuery.mock.calls.filter(c => !joinReads.includes(c[0])).map(c => c[1][1])).toEqual([A]);
+  });
+
+  it('Realtime card: Open the live feed refused while in the room (RT denied, switch on): the next pass evicts with reason permission; the others get every line', async () => {
+    const h = await hearing();
+    h.rtRefused.add(B);
+    await h.gateway.recheckAccess([B]);
+    expect(h.b.rooms.has(`S${SES}`)).toBe(false);
+    expect(revoked(h.b)).toEqual([{ room: `S${SES}`, nSesid: SES, nCaseid: CASE, reason: 'permission' }]);
+    for (let p = 4; p <= 6; p++) await line(h.gateway, p);
+    expect(lines(h.b)).toEqual([1, 2, 3]);
+    for (const s of [h.a, h.c, h.admin]) expect(lines(s)).toEqual([1, 2, 3, 4, 5, 6]);
+    // and a new join is refused while it lasts; a super admin is never asked
+    await h.gateway.handleJoinRoom({ room: `S${SES}`, nSesid: SES }, h.b);
+    expect(h.b.rooms.has(`S${SES}`)).toBe(false);
+    h.rtRefused.delete(B);
+    await h.gateway.handleJoinRoom({ room: `S${SES}`, nSesid: SES }, h.b);
+    expect(h.b.rooms.has(`S${SES}`)).toBe(true);
   });
 
   it('access limit passes while joined: the 60 s backstop evicts with reason ended; the others are not interrupted', async () => {

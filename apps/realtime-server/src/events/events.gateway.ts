@@ -15,6 +15,7 @@ import { AnnotTransferService } from '../services/annot-transfer/annot-transfer.
 import { MARK_EVENTS_SINK, MarkEventsServerSink } from '../services/marks/mark-events.port';
 import { isUuid } from '../services/utility/safe-path';
 import { RealtimeSessionAccess, REALTIME_ACCESS_RECHECK_MS, canonicalRoomName, parseRealtimeRoom, roomNameOf, sameId } from './realtime-socket-access';
+import { realtimeFeedRule } from './realtime-feed-rule';
 import { RealtimeAccessSweep } from './realtime-access-sweep';
 import { cloudEdgeStatus, EDGE_VIEWER_PORT, EdgeVenueState, EdgeViewerAlert, EdgeViewerPort, EdgeViewerStatus, lastContactMs, venueOf } from './edge-viewer.port';
 import * as fs from 'fs';
@@ -128,8 +129,10 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
     // this server (by token, see mark-events.port.ts). Absent without MarkEventsModule: no notices, nothing
     // else differs.
     @Optional() @Inject(MARK_EVENTS_SINK) private readonly markEvents?: MarkEventsServerSink) {
-    this.access = new RealtimeSessionAccess(this.db);
-    this.accessSweep = new RealtimeAccessSweep(this.db, undefined, this.logger);
+    // Realtime card (D1 + D3 (a)): Open the live feed (RT, switch rule) on joins, feed reads and the 60 s pass.
+    const feedRule = realtimeFeedRule(this.db);
+    this.access = new RealtimeSessionAccess(this.db, undefined, feedRule);
+    this.accessSweep = new RealtimeAccessSweep(this.db, undefined, this.logger, feedRule);
     // setInterval(() => {
     //   try {
 

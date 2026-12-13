@@ -1,11 +1,13 @@
 import { isCaseAccessEnforced } from '@app/global/case-access';
 import { SESSIONS_LIST_ACCESS_LIMIT_OFF_SQL, SESSIONS_LIST_ACCESS_SQL } from '@app/permissions';
 import { isUuid } from '../services/utility/safe-path';
+import type { RealtimeFeedRule } from './realtime-feed-rule';
 import { parseRealtimeRoom, RowQueryDb, RT_SESSIONS_CACHE_KEY } from './realtime-socket-access';
 
 /**
  * Sent to one socket only, after it was removed from a room because its access ended or was taken away (Task 24).
- * Payload: { room, nSesid, nCaseid ('' when not known), reason: 'ended' (the access limit passed) | 'revoked' }.
+ * Payload: { room, nSesid, nCaseid ('' when not known), reason: 'ended' (the access limit passed) | 'revoked' |
+ * 'permission' (Realtime card: Open the live feed is refused in the session's case) }.
  */
 export const ACCESS_REVOKED_EVENT = 'access-revoked';
 
@@ -47,6 +49,8 @@ export class RealtimeAccessSweep {
     private readonly db: RowQueryDb,
     private readonly enforced: () => boolean = isCaseAccessEnforced,
     private readonly log?: { warn(msg: string): void },
+    /** Realtime card (D1 + D3 (a)): Open the live feed, asked for every held session the access rule still allows. */
+    private readonly feedRule?: RealtimeFeedRule,
   ) { }
 
   /** Resolves when no pass is running or waiting (tests, shutdown). */
@@ -126,6 +130,8 @@ export class RealtimeAccessSweep {
 
     const ids = Array.from(held.keys());
     const revoked: string[] = [];
+    /** Held sessions left because Open the live feed is refused: session id to its case. */
+    const refused = new Map<string, string>();
     let failed = false;
     const sql = enforced ? SESSIONS_LIST_ACCESS_SQL : SESSIONS_LIST_ACCESS_LIMIT_OFF_SQL;
     for (let i = 0; i < ids.length; i += BATCH) {
@@ -144,10 +150,22 @@ export class RealtimeAccessSweep {
       }
       const still = new Set(rows.map(r => (typeof r?.nSesid === 'string' ? r.nSesid.toLowerCase() : '')).filter(Boolean));
       for (const id of batch) if (!still.has(id)) revoked.push(id);
+      if (this.feedRule) {
+        for (const id of batch) {
+          if (!still.has(id)) continue;
+          const verdict = await this.feedRule(id, data.userId);
+          // unknown is not revoked: the room stays until the next pass
+          if (verdict.answer === 'no') {
+            revoked.push(id);
+            refused.set(id, verdict.nCaseid ?? '');
+          }
+        }
+      }
     }
     if (!revoked.length) return 0;
 
-    const endedCase = enforced ? await this.endedCases(revoked, data.userId) : new Map<string, string>();
+    const noLongerAllowed = revoked.filter(id => !refused.has(id));
+    const endedCase = enforced && noLongerAllowed.length ? await this.endedCases(noLongerAllowed, data.userId) : new Map<string, string>();
     let left = 0;
     for (const key of revoked) {
       const rooms = held.get(key) ?? [];
@@ -164,8 +182,11 @@ export class RealtimeAccessSweep {
       }
       if (!leftOne) continue;
       const nCaseid = endedCase.get(key);
+      const notice = refused.has(key)
+        ? { room: `S${key}`, nSesid: key, nCaseid: refused.get(key) ?? '', reason: 'permission' }
+        : { room: `S${key}`, nSesid: key, nCaseid: nCaseid ?? '', reason: nCaseid ? 'ended' : 'revoked' };
       try {
-        socket.emit(ACCESS_REVOKED_EVENT, { room: `S${key}`, nSesid: key, nCaseid: nCaseid ?? '', reason: nCaseid ? 'ended' : 'revoked' });
+        socket.emit(ACCESS_REVOKED_EVENT, notice);
         left++;
       } catch (err: any) {
         this.warn(err);

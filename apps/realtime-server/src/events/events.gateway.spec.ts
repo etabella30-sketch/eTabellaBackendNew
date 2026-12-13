@@ -2,6 +2,7 @@ import { setImmediate as realSetImmediate } from 'timers';
 import { EventsGateway } from './events.gateway';
 import { UsersService } from '../services/users/users.service';
 import { SESSION_ACCESS_SQL } from './realtime-socket-access';
+import { FEED_SESSION_CASE_SQL } from './realtime-feed-rule';
 
 const ME = '11111111-1111-4111-8111-111111111111';
 const OTHER = '22222222-2222-4222-8222-222222222222';
@@ -268,7 +269,10 @@ describe('EventsGateway — join-room', () => {
     await gateway.handleJoinRoom({ room: `S${SES}`, nSesid: SES }, client);
     await gateway.handleJoinRoom({ room: `S${SES}`, nSesid: SES }, client);
     await gateway.fetchData(client, { nSesid: SES, nCaseid: CASE, tab: 1 });
-    expect(db.rowQuery).toHaveBeenCalledTimes(1);
+    // one access read and one Open the live feed read (Realtime card), both cached for the socket
+    expect(db.rowQuery.mock.calls.filter((c: any[]) => c[0] === SESSION_ACCESS_SQL)).toHaveLength(1);
+    expect(db.rowQuery.mock.calls.filter((c: any[]) => c[0] === FEED_SESSION_CASE_SQL)).toHaveLength(1);
+    expect(db.rowQuery).toHaveBeenCalledTimes(2);
   });
 
   it('ignores a session room the user cannot see', async () => {

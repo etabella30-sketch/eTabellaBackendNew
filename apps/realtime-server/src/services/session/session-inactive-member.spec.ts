@@ -3,6 +3,8 @@ import { FeedController } from '../../controllers/feed/feed.controller';
 import { SessionController } from '../../controllers/session/session.controller';
 import { TranscriptController } from '../../controllers/transcript/transcript.controller';
 import { EventsGateway } from '../../events/events.gateway';
+import { FEED_SESSION_CASE_SQL } from '../../events/realtime-feed-rule';
+import { ACTIVE_MEMBER_SQL } from '@app/global/utility/module-permission/card-key-check';
 import { assertCallerCanDownloadExport, EXPORT_CALLER_ACCOUNT_SQL, EXPORT_FILE_SCOPE_SQL } from '../export/export-file-access';
 import { callerCanReadTranscriptFile, TRANSCRIPT_SESSION_BY_ID_SQL, TRANSCRIPT_SESSIONS_BY_PATH_SQL } from '../transcript/transcript-access';
 import { UsersService } from '../users/users.service';
@@ -184,6 +186,18 @@ describe('F1 socket join: join-room S<nSesid> and fetch-data on a verified user 
   beforeAll(() => quiet.mockImplementation(() => { }));
   afterAll(() => quiet.mockRestore());
 
+  /** The Realtime card's live feed reads (realtime-feed-rule.ts): the session's case, then an active team row there. */
+  function feedReads(text: string, params: any[]) {
+    const lc = (v: unknown) => String(v).toLowerCase();
+    if (text === FEED_SESSION_CASE_SQL) {
+      const s = WORLD.sessions[lc(params[0])];
+      return { success: true, data: s ? [{ nCaseid: s.nCaseid }] : [] };
+    }
+    if (text === ACTIVE_MEMBER_SQL) {
+      return { success: true, data: [{ ok: WORLD.team.some((r) => lc(r.nCaseid) === lc(params[0]) && lc(r.nUserid) === lc(params[1]) && r.cStatus === 'A') }] };
+    }
+    return { success: false, error: 'unknown query' };
+  }
   function gateway() {
     const deps = {
       streamData: { stopDemoStream: jest.fn(), streamData: jest.fn().mockResolvedValue(undefined), streamDataByPage: jest.fn(), streamDemoData: jest.fn() },
@@ -191,7 +205,8 @@ describe('F1 socket join: join-room S<nSesid> and fetch-data on a verified user 
       session: { joiningLog: jest.fn().mockResolvedValue({}), getSessiondata: jest.fn().mockResolvedValue([{ nSesid: S2 }]) },
       issue: { getAnnotationOfPages: jest.fn().mockResolvedValue([[], []]) },
       feed: { sanitizeLineCodes: jest.fn((c: any) => c), feedReceive: jest.fn(), refreshReceive: jest.fn(), checkSessionExists: jest.fn().mockReturnValue(true), streamSessionData: jest.fn() },
-      db: { rowQuery: sessionRuleRowQuery(WORLD) },
+      // Realtime card: Open the live feed (RT, switch rule) is asked after the session rule; nobody here has it refused.
+      db: { rowQuery: sessionRuleRowQuery(WORLD, feedReads), executeRef: jest.fn(async () => ({ success: true, data: [[{ jPermission: [], jEnforced: [] }]] })) },
     };
     const gw = new EventsGateway(
       deps.streamData as any, deps.savedata as any, deps.session as any, new UsersService(), deps.issue as any,
@@ -223,7 +238,7 @@ describe('F1 socket join: join-room S<nSesid> and fetch-data on a verified user 
     }
     // the socket rule is the active-only text; an admin is never looked up
     if (u.isAdmin) expect(deps.db.rowQuery).not.toHaveBeenCalled();
-    for (const [text, params] of deps.db.rowQuery.mock.calls) {
+    for (const [text, params] of deps.db.rowQuery.mock.calls.filter(([t]) => t !== FEED_SESSION_CASE_SQL && t !== ACTIVE_MEMBER_SQL)) {
       expect(isActiveOnlyRule(text)).toBe(true);
       expect(params).toEqual([S2, u.userId]);
     }

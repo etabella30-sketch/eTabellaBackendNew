@@ -1,4 +1,5 @@
 import { isUuid } from '../services/utility/safe-path';
+import type { RealtimeFeedRule } from './realtime-feed-rule';
 
 /**
  * Room and session-membership rules for realtime-server's socket.io gateway.
@@ -89,7 +90,11 @@ const CACHE_KEY = RT_SESSIONS_CACHE_KEY;
 const PENDING_KEY = 'rtSessionsPending';
 
 export class RealtimeSessionAccess {
-  constructor(private readonly db: RowQueryDb, private readonly now: () => number = Date.now) { }
+  /**
+   * `feedRule` (Realtime card, D1 + D3 (a)): the socket gateway passes realtimeFeedRule, so Open the live feed (RT,
+   * switch rule) is asked after the access rule. The HTTP session gate passes none and is unchanged.
+   */
+  constructor(private readonly db: RowQueryDb, private readonly now: () => number = Date.now, private readonly feedRule?: RealtimeFeedRule) { }
 
   /**
    * True when the verified user on `client` may see session `nSesid`. Fails closed: a non-UUID id,
@@ -129,7 +134,9 @@ export class RealtimeSessionAccess {
   private async lookup(nSesid: string, userId: string): Promise<boolean> {
     try {
       const res: any = await this.db.rowQuery(SESSION_ACCESS_SQL, [nSesid, userId]);
-      return !!(res?.success && Array.isArray(res.data) && res.data.length);
+      if (!(res?.success && Array.isArray(res.data) && res.data.length)) return false;
+      if (!this.feedRule) return true;
+      return (await this.feedRule(nSesid, userId)).answer === 'yes';
     } catch {
       return false;
     }
