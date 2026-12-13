@@ -128,7 +128,7 @@ const lookups = async (sql: string, p: any[]) => {
     }
     if (sql === DATA_EXPORT_READ_ACCESS_SQL) {
         const [u, id] = p;
-        return row(dataExportsTable.some((e) => e.id === id && (admins.has(u) || member(u, e.c))),
+        return row(dataExportsTable.some((e) => e.id === id && e.creator === u && (admins.has(u) || member(u, e.c))),
             { bAdmin: admins.has(u), nCaseid: dataExportsTable.find((e) => e.id === id)?.c ?? null });
     }
     // the access limit's look-up of a case-data export's case (only asked while CASE_ACCESS_ENFORCE is on)
@@ -444,16 +444,22 @@ describe('export app: sign-in and gates', () => {
             expect(dataExportService.regenerate).not.toHaveBeenCalled();
         });
 
-        it('data/url: hands a member of the export\'s case (or an admin) a URL; refuses anyone else and mints none', async () => {
+        it('data/url: hands only the export\'s creator (still a member of its case, or an admin) a URL; refuses anyone else and mints none (X8)', async () => {
             expect((await http().get('/data/url').query({ nExportid: DX_A }).set(bearer(MEMBER))).status).toBe(200);
             expect((await http().get('/data/url').query({ nExportid: DX_ADMIN }).set(bearer(ADMIN))).status).toBe(200);
             expect(dataExportService.getUrl).toHaveBeenCalledWith(expect.objectContaining({ nExportid: DX_A, nMasterid: MEMBER }));
             dataExportService.getUrl.mockClear();
-            for (const [user, nExportid] of [[MEMBER, DX_LEFT], [STRANGER, DX_A], [MEMBER, 'dddddddd-dddd-4ddd-8ddd-dddddddddddd']]) {
+            // COLLEAGUE is on DX_A's case and ADMIN may read every case, but neither made DX_A: a 403 here, not the
+            // service's 500 "Export not found" (et_output_data_export_get matches the creator only).
+            for (const [user, nExportid] of [[MEMBER, DX_LEFT], [STRANGER, DX_A], [COLLEAGUE, DX_A], [ADMIN, DX_A], [MEMBER, 'dddddddd-dddd-4ddd-8ddd-dddddddddddd']]) {
                 const res = await http().get('/data/url').query({ nExportid }).set(bearer(user));
                 expect({ user, nExportid, status: res.status }).toEqual({ user, nExportid, status: 403 });
             }
             expect(dataExportService.getUrl).not.toHaveBeenCalled();
+        });
+
+        it('DATA_EXPORT_READ_ACCESS_SQL asks for the creator, as the re-run rule does (X8)', () => {
+            expect(DATA_EXPORT_READ_ACCESS_SQL).toMatch(/o\."nCreateId" = \$1::uuid/);
         });
     });
 

@@ -58,7 +58,8 @@ export class DataExportController {
 
   @Get('url')
   async url(@Query() query: DataExportUrlReq, @CallerIsAdmin() isAdmin?: boolean): Promise<{ cUrl: string }> {
-    // A URL is an export: only a member of the export's case (or an admin), and only with Export / Download allowed.
+    // A URL is an export: only its creator, still a member of the export's case (or an admin), and only with
+    // Export / Download allowed (X8: never another member's data export).
     const edScope = await assertCanReadDataExport(this.db, query.nMasterid, query.nExportid);
     await assertDataExportWithinLimit(this.gate, this.db, query.nMasterid, query.nExportid, isAdmin);
     // Export / Download (ED) last: after membership and the access limit.

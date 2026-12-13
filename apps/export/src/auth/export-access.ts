@@ -107,15 +107,18 @@ EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin
 `;
 
 /**
- * Read rule for a case-data export's download URL ($1 caller, $2 OutputDataExport.nExportid): the caller is a
- * global admin or a TeamRelation member of the export's case. et_output_data_export_get only checks the creator, so
- * without this a creator taken off the case kept getting URLs. "nCaseid": the export's case, for the ED check.
+ * Read rule for a case-data export's download URL ($1 caller, $2 OutputDataExport.nExportid): the caller created it
+ * and is still a global admin or a TeamRelation member of the export's case. et_output_data_export_get only checks the
+ * creator, so without the case part a creator taken off the case kept getting URLs; the creator part is here too (X8,
+ * 2026-12-13) so the rule does not rest on the function's body alone, and anyone else gets a 403, not its 500.
+ * "nCaseid": the export's case, for the ED check.
  */
 export const DATA_EXPORT_READ_ACCESS_SQL = `
 SELECT EXISTS (
     SELECT 1
     FROM "OutputDataExport" o
     WHERE o."nExportid" = $2::uuid
+      AND o."nCreateId" = $1::uuid
       AND (
         EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true AND u."cStatus" = 'A')
         OR EXISTS (SELECT 1 FROM "TeamRelation" tr JOIN "UserMaster" um ON um."nUserid" = tr."nUserid" AND um."cStatus" = 'A' WHERE tr."nCaseid" = o."nCaseid" AND tr."nUserid" = $1::uuid AND tr."cStatus" = 'A')
@@ -216,8 +219,8 @@ export async function assertCanRerunDataExport(db: RowDb, nMasterid: unknown, nE
 
 /**
  * Gate for data/url (it had none: et_output_data_export_get checks the creator only): 403 unless
- * DATA_EXPORT_READ_ACCESS_SQL allows (nMasterid, nExportid), i.e. the caller is a member of the export's case or a
- * global admin; 500 when the lookup failed. Returns the scope for the Export / Download check run after the
+ * DATA_EXPORT_READ_ACCESS_SQL allows (nMasterid, nExportid), i.e. the caller made the export and is still a member of
+ * its case or a global admin; 500 when the lookup failed. Returns the scope for the Export / Download check run after the
  * access limit.
  */
 export async function assertCanReadDataExport(db: RowDb, nMasterid: unknown, nExportid: unknown): Promise<ModuleScope> {
