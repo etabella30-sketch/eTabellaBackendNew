@@ -27,6 +27,7 @@ import { StreamDataService } from '@app/global/utility/stream-data/stream-data.s
 import { FirebaseService } from './services/firebase/firebase.service';
 import { IssueController } from './controllers/issue/issue.controller';
 import { ReaderCardMiddleware } from './middleware/reader-card.middleware';
+import { RealtimeCardMiddleware } from './middleware/realtime-card.middleware';
 import { WorkspaceCardMiddleware } from './middleware/workspace-card.middleware';
 import { IssueService } from './services/issue/issue.service';
 import { UsersService } from './services/users/users.service';
@@ -181,6 +182,9 @@ export class RealtimeServerModule implements NestModule {
     // Workspace card (plan 2026-12-13): switching to Advanced mode needs Use Advanced mode. After the sign-in above;
     // wired here only, so the venue box keeps today's rules.
     consumer.apply(WorkspaceCardMiddleware).forRoutes(CaseModeController);
+    // Realtime card (plan 2026-12-13): Quick Mark on the issue quick mark routes, Open the live feed on the live feed
+    // reads. After the sign-in above; wired here only, so the venue box keeps today's rules.
+    consumer.apply(RealtimeCardMiddleware).forRoutes(IssueController, FeedController, SessionController);
     consumer.apply(RealtimeAdminMiddleware).forRoutes(...SESSION_ADMIN_ROUTES, ...UPLOAD_ADMIN_ROUTES);
     consumer.apply(RealtimeVenueAuthMiddleware).forRoutes(SyncController, ...VENUE_SESSION_ROUTES);
     consumer.apply(RealtimeServiceOrAdminMiddleware).forRoutes(...SERVICE_OR_ADMIN_ROUTES);

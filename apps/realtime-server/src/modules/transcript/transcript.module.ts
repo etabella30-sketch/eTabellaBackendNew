@@ -28,6 +28,7 @@ import { FeedDataService } from '../../services/feed-data/feed-data.service';
 import { AnnotTransferService } from '../../services/annot-transfer/annot-transfer.service';
 import { FactController } from '../../controllers/fact/fact.controller';
 import { ReaderCardMiddleware } from '../../middleware/reader-card.middleware';
+import { RealtimeCardMiddleware } from '../../middleware/realtime-card.middleware';
 import { WorkspaceCardMiddleware } from '../../middleware/workspace-card.middleware';
 import { FactService } from '../../services/fact/fact.service';
 import { DoclinkService } from '../../services/doclink/doclink.service';
@@ -102,5 +103,8 @@ export class TranscriptModule implements NestModule {
     consumer.apply(ReaderCardMiddleware).forRoutes(FactController, FactsheetController, DocLinkController);
     // Workspace card (plan 2026-12-13): the task reads of a fact need View tasks, after the sign-in above.
     consumer.apply(WorkspaceCardMiddleware).forRoutes(FactController, FactsheetController);
+    // Realtime card (plan 2026-12-13): Quick Mark and Mark in Realtime on the fact and DocLink writes of a live
+    // session, after the sign-in above.
+    consumer.apply(RealtimeCardMiddleware).forRoutes(FactController, DocLinkController);
   }
 }
