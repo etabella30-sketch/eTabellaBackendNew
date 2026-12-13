@@ -24,8 +24,8 @@
 -- Safety
 -- ------
 --   * One transaction; runs only in etabella_tech_uuid, or in the database named by etabella.expected_database.
---   * Drift guard: the function must exist with the body of the 2026-09-30 dump (sp-audit/sp/public/et_task_delete.sql,
---     md5(prosrc) 850bb47ab0e5911398c3cc8db9f2a5a0); when it already carries this change (md5 9dbc7bc5de15442eafe768f9462cf46c) nothing is
+--   * Drift guard (md5 of the body with carriage returns removed, so a CRLF checkout of this file is recognised): the
+--     function must exist with the body of the 2026-09-30 dump (sp-audit/sp/public/et_task_delete.sql, md5 850bb47ab0e5911398c3cc8db9f2a5a0); when it already carries this change (md5 9dbc7bc5de15442eafe768f9462cf46c) nothing is
 --     written; any other body is refused (nothing changed).
 --   * Test: 2026-12-13c_task_delete_links.test.sql (etabella_scratch_* database only).
 --   * Rollback: 2026-12-13c_task_delete_links.down.sql (puts the 2026-09-30 body back).
@@ -49,8 +49,8 @@ BEGIN
   IF src IS NULL THEN
     RAISE EXCEPTION 'Drift: public.et_task_delete(json, refcursor) does not exist. Nothing was changed.';
   END IF;
-  IF md5(src) NOT IN ('850bb47ab0e5911398c3cc8db9f2a5a0', '9dbc7bc5de15442eafe768f9462cf46c') THEN
-    RAISE EXCEPTION 'Drift: et_task_delete has an unexpected body (md5 %). Nothing was changed.', md5(src);
+  IF md5(replace(src, chr(13), '')) NOT IN ('850bb47ab0e5911398c3cc8db9f2a5a0', '9dbc7bc5de15442eafe768f9462cf46c') THEN
+    RAISE EXCEPTION 'Drift: et_task_delete has an unexpected body (md5 %). Nothing was changed.', md5(replace(src, chr(13), ''));
   END IF;
 END $$;
 

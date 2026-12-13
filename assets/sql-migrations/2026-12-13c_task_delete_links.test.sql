@@ -89,7 +89,7 @@ nMasterid := NULLIF(parameter ->>'nMasterid','')::uuid;
  -- Return the cursor to the caller
     END;
 $function$;
-SELECT pg_temp.expect((SELECT md5(prosrc) FROM pg_proc WHERE oid = to_regprocedure('public.et_task_delete(json, refcursor)')),
+SELECT pg_temp.expect((SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.et_task_delete(json, refcursor)')),
   '850bb47ab0e5911398c3cc8db9f2a5a0', 'PRE0 the current body, verbatim');
 
 -- PRE: the current body leaves the deleted task's fact and document links behind (finding W6).
@@ -113,16 +113,16 @@ SELECT pg_temp.expect(pg_temp.del('40000000-0000-4000-8000-0000000000ff','100000
 SELECT pg_temp.expect((SELECT count(*)::text FROM "FMTasks") || ',' || (SELECT count(*)::text FROM "BDTasks"), '2,2', 'U9 nothing else removed');
 
 -- U10: a second run writes nothing new (the body already carries the change).
-SELECT md5(prosrc) AS after_up FROM pg_proc WHERE oid = to_regprocedure('public.et_task_delete(json, refcursor)') \gset
+SELECT md5(replace(prosrc, chr(13), '')) AS after_up FROM pg_proc WHERE oid = to_regprocedure('public.et_task_delete(json, refcursor)') \gset
 \ir 2026-12-13c_task_delete_links.up.sql
-SELECT pg_temp.expect((SELECT md5(prosrc) FROM pg_proc WHERE oid = to_regprocedure('public.et_task_delete(json, refcursor)')), :'after_up', 'U10 second run same body');
+SELECT pg_temp.expect((SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.et_task_delete(json, refcursor)')), :'after_up', 'U10 second run same body');
 
 -- D1: rollback puts the current body back (and a second rollback changes nothing).
 \ir 2026-12-13c_task_delete_links.down.sql
-SELECT pg_temp.expect((SELECT md5(prosrc) FROM pg_proc WHERE oid = to_regprocedure('public.et_task_delete(json, refcursor)')),
+SELECT pg_temp.expect((SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.et_task_delete(json, refcursor)')),
   '850bb47ab0e5911398c3cc8db9f2a5a0', 'D1 rollback restores the current body');
 \ir 2026-12-13c_task_delete_links.down.sql
-SELECT pg_temp.expect((SELECT md5(prosrc) FROM pg_proc WHERE oid = to_regprocedure('public.et_task_delete(json, refcursor)')),
+SELECT pg_temp.expect((SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.et_task_delete(json, refcursor)')),
   '850bb47ab0e5911398c3cc8db9f2a5a0', 'D2 second rollback same body');
 SELECT pg_temp.seed();
 SELECT pg_temp.del('40000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000001');
@@ -131,12 +131,12 @@ SELECT pg_temp.expect(pg_temp.left_of('40000000-0000-4000-8000-000000000001'), '
 -- G1: any other body is refused by up and by down, and nothing changes.
 CREATE OR REPLACE FUNCTION public.et_task_delete(parameter json, ref refcursor) RETURNS refcursor LANGUAGE plpgsql AS $f$
 BEGIN OPEN ref FOR SELECT 1 msg, 'drifted' value; RETURN ref; END $f$;
-SELECT md5(prosrc) AS drift FROM pg_proc WHERE oid = to_regprocedure('public.et_task_delete(json, refcursor)') \gset
+SELECT md5(replace(prosrc, chr(13), '')) AS drift FROM pg_proc WHERE oid = to_regprocedure('public.et_task_delete(json, refcursor)') \gset
 \set ON_ERROR_STOP off
 \ir 2026-12-13c_task_delete_links.up.sql
 \ir 2026-12-13c_task_delete_links.down.sql
 \set ON_ERROR_STOP on
-SELECT pg_temp.expect((SELECT md5(prosrc) FROM pg_proc WHERE oid = to_regprocedure('public.et_task_delete(json, refcursor)')), :'drift', 'G1 unexpected body refused by up and down, unchanged');
+SELECT pg_temp.expect((SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.et_task_delete(json, refcursor)')), :'drift', 'G1 unexpected body refused by up and down, unchanged');
 
 -- G2: the wrong database is refused.
 SELECT set_config('etabella.expected_database', 'some_other_database', false);
@@ -145,7 +145,7 @@ BEGIN OPEN ref FOR SELECT 1 msg, 'drifted' value; RETURN ref; END $f$;
 \set ON_ERROR_STOP off
 \ir 2026-12-13c_task_delete_links.up.sql
 \set ON_ERROR_STOP on
-SELECT pg_temp.expect((SELECT md5(prosrc) FROM pg_proc WHERE oid = to_regprocedure('public.et_task_delete(json, refcursor)')), :'drift', 'G2 wrong database refused, unchanged');
+SELECT pg_temp.expect((SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.et_task_delete(json, refcursor)')), :'drift', 'G2 wrong database refused, unchanged');
 SELECT set_config('etabella.expected_database', current_database(), false);
 
 -- leave the scratch database with the current body

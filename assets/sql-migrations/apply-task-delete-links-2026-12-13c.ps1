@@ -77,13 +77,13 @@ function Get-SqlValue([string]$Sql) {
 $VerdictSql = @'
 SELECT CASE
   WHEN to_regprocedure('public.et_task_delete(json, refcursor)') IS NULL THEN 'refuse'
-  WHEN (SELECT md5(prosrc) FROM pg_proc WHERE oid = to_regprocedure('public.et_task_delete(json, refcursor)')) = '9dbc7bc5de15442eafe768f9462cf46c' THEN 'applied'
-  WHEN (SELECT md5(prosrc) FROM pg_proc WHERE oid = to_regprocedure('public.et_task_delete(json, refcursor)')) = '850bb47ab0e5911398c3cc8db9f2a5a0' THEN 'ready'
+  WHEN (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.et_task_delete(json, refcursor)')) = '9dbc7bc5de15442eafe768f9462cf46c' THEN 'applied'
+  WHEN (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.et_task_delete(json, refcursor)')) = '850bb47ab0e5911398c3cc8db9f2a5a0' THEN 'ready'
   ELSE 'refuse'
 END;
 '@
 $ShowSql = @'
-SELECT p.oid::regprocedure AS procedure, md5(p.prosrc) AS body_md5, p.prosrc LIKE '%2026-12-13c%' AS has_change,
+SELECT p.oid::regprocedure AS procedure, md5(replace(p.prosrc, chr(13), '')) AS body_md5, p.prosrc LIKE '%2026-12-13c%' AS has_change,
        p.prosrc ILIKE '%delete from "FMTasks"%' AS deletes_fact_links, p.prosrc ILIKE '%delete from "BDTasks"%' AS deletes_document_links
   FROM pg_proc p WHERE p.oid = to_regprocedure('public.et_task_delete(json, refcursor)');
 '@
