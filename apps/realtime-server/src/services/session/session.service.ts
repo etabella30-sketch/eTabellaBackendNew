@@ -1,5 +1,6 @@
 import { DbService } from '@app/global/db/pg/db.service';
-import { Inject, Injectable, OnApplicationBootstrap, Optional } from '@nestjs/common';
+import { Inject, Injectable, OnApplicationBootstrap, Optional, Logger } from '@nestjs/common';
+import { dbFailureReply } from '@app/global/utility/db-failure-reply';
 import { ActiveSessionDetailReq, ActiveSessionReq, CaseListReq, DocInfoReq, DocInfoRes, DocinfoReq, RTLogsReq, RTLogsSessionUserReq, RTLogsUserLGReq, SearchedUserListReq, ServerBuilderReq, SessionBuilderReq, SessionByCaseIdReq, SessionsByCaseIdsReq, SessionDataReq, SessionDataV2Req, SessionDeleteReq, SessionListReq, TranscriptFileReq, assignMentReq, bundleDetailSEC, caseDetailSEC, createUserInterfaceReq, filedataReq, filedataRes, logJoinReq, publishSEC, sectionDetailSEC, sessionDertailReq, setServerReq, synsSessionsMDL, updateTransStatusMDL, userListReq, userSesionData } from '../../interfaces/session.interface';
 import { DateTimeService } from '@app/global/utility/date-time/date-time.service';
 import { SchedulerService } from '@app/global/utility/scheduler/scheduler.service';
@@ -39,6 +40,8 @@ export const SESSION_VENUE_FIELDS_SQL = `SELECT "nSesid", "cFeedSource", "nEdgei
 
 @Injectable()
 export class SessionService implements OnApplicationBootstrap {
+    /** Failed database calls are logged here, never sent back (Realtime card R2). */
+    private readonly failureLog = new Logger(SessionService.name);
 
     public tempFilePath = './assets/export-excel';
     private readFileAsync = promisify(fs.readFile);
@@ -70,7 +73,7 @@ export class SessionService implements OnApplicationBootstrap {
             // }
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_upcomming_sessions', 'Failed to fetch', res)
         }
     }
 
@@ -121,7 +124,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_sessionlist', 'Failed to fetch', res)
         }
     }
 
@@ -130,7 +133,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_sessiondata', 'Failed to fetch', res)
         }
     }
 
@@ -155,7 +158,7 @@ export class SessionService implements OnApplicationBootstrap {
 
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_sessiondata', 'Failed to fetch', res)
         }
     }
 
@@ -268,7 +271,7 @@ export class SessionService implements OnApplicationBootstrap {
             // lists only the sessions they are assigned to; members and platform admins are unchanged.
             return await this.withVenueFields(await scopeCasesSessionRows(this.db, user, res.data[0]));
         }
-        return { msg: -1, value: 'Failed to fetch realtime_combo_sessionlist_bycases', error: res.error };
+        return dbFailureReply(this.failureLog, 'realtime_combo_sessionlist_bycases', 'Failed to fetch realtime_combo_sessionlist_bycases', res);
     }
 
     async getSessionByCaseId(body: SessionByCaseIdReq): Promise<any> {
@@ -276,7 +279,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return await this.withVenueFields(res.data[0]);
         } else {
-            return { msg: -1, value: 'Failed to fetch realtime_combo_sessionlist', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_combo_sessionlist', 'Failed to fetch realtime_combo_sessionlist', res)
         }
     }
 
@@ -322,7 +325,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch realtime_combo_sessionlist', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_livesession_bycaseid', 'Failed to fetch realtime_combo_sessionlist', res)
         }
     }
 
@@ -335,7 +338,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_assignedusers', 'Failed to fetch', res)
         }
     }
 
@@ -357,7 +360,7 @@ export class SessionService implements OnApplicationBootstrap {
             }
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_insertupdate_session', 'Failed to fetch', res)
         }
     }
 
@@ -405,7 +408,7 @@ export class SessionService implements OnApplicationBootstrap {
             // }
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_insertupdate_session', 'Failed to fetch', res)
         }
     }
 
@@ -419,7 +422,7 @@ export class SessionService implements OnApplicationBootstrap {
         // steps unchanged and in today's order. A failed read ends nothing, like a failed SP 'C'.
         const provenance = await this.completeness.provenance(body.nSesid);
         if (provenance.error) {
-            return { msg: -1, value: 'Failed to fetch', error: provenance.error };
+            return dbFailureReply(this.failureLog, 'session end provenance', 'Failed to fetch', provenance);
         }
         if (provenance.gated) {
             const requested = await this.requestGatedSessionEnd(body);
@@ -462,7 +465,7 @@ export class SessionService implements OnApplicationBootstrap {
             if (!dumped) return { msg: -1, value: 'The session has ended, but its draft could not be persisted. Keep this view open and retry the end operation.', cCode: 'DRAFT_PERSIST_FAILED', sessionEnded: true, dumped: false };
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_insertupdate_session', 'Failed to fetch', res)
         }
     }
 
@@ -477,7 +480,7 @@ export class SessionService implements OnApplicationBootstrap {
     private async requestGatedSessionEnd(body: SessionDeleteReq): Promise<any | null> {
         const end = await this.completeness.requestEnd(body.nSesid);
         if ('error' in end) {
-            return { msg: -1, value: 'Failed to fetch', error: end.error };
+            return dbFailureReply(this.failureLog, 'et_rtedge_session_end', 'Failed to fetch', end);
         }
         const row = end.row;
         if (Number(row.msg) !== 1) {
@@ -518,12 +521,13 @@ export class SessionService implements OnApplicationBootstrap {
     async completeGatedSessionEnd(nSesid: string, nCaseid?: string): Promise<any> {
         const sealed = await this.completeness.isSealed(nSesid);
         if (!sealed.sealed) {
+            // A failed read is logged, never sent back (Realtime card R2).
+            const failed = sealed.error ? dbFailureReply(this.failureLog, 'session seal read', 'Failed to fetch', sealed) : null;
             return {
                 msg: -1,
-                value: sealed.error ? 'Failed to fetch' : 'The session is not sealed yet',
-                cCode: sealed.error ? 'UNVERIFIED' : 'NOT_SEALED',
+                value: failed ? failed.value : 'The session is not sealed yet',
+                cCode: failed ? 'UNVERIFIED' : 'NOT_SEALED',
                 cSyncState: sealed.cSyncState ?? null,
-                ...(sealed.error ? { error: sealed.error } : {}),
             };
         }
         try {
@@ -572,7 +576,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_setserver', 'Failed to fetch', res)
         }
     }
 
@@ -595,7 +599,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_serverslist', 'Failed to fetch', res)
         }
     }
 
@@ -606,7 +610,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_insertupdate_servers', 'Failed to fetch', res)
         }
     }
 
@@ -615,7 +619,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch insert_rtusers', error: res.error }
+            return dbFailureReply(this.failureLog, 'insert_rtusers', 'Failed to fetch insert_rtusers', res)
         }
     }
 
@@ -626,7 +630,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_userlist', 'Failed to fetch', res)
         }
     }
 
@@ -638,7 +642,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_users_search', 'Failed to fetch', res)
         }
     }
 
@@ -659,7 +663,7 @@ export class SessionService implements OnApplicationBootstrap {
 
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_assignment', 'Failed to fetch', res)
         }
     }
 
@@ -701,7 +705,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_todays_sessions', 'Failed to fetch', res)
         }
     }
 
@@ -710,7 +714,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_connection_servers', 'Failed to fetch', res)
         }
     }
 
@@ -719,7 +723,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_insertupdate_rtconnectivitylogs', 'Failed to fetch', res)
         }
     }
     async deleteConnectivityLog(body: any): Promise<any> {
@@ -727,7 +731,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_insertupdate_rtconnectivitylogs', 'Failed to fetch', res)
         }
     }
 
@@ -744,7 +748,7 @@ export class SessionService implements OnApplicationBootstrap {
             }
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_update_running_session', 'Failed to fetch', res)
         }
     }
 
@@ -754,7 +758,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_get_connectivityLogs', 'Failed to fetch', res)
         }
     }
 
@@ -783,7 +787,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_caselist', 'Failed to fetch', res)
         }
     }
 
@@ -794,7 +798,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_transcriptfiles', 'Failed to fetch', res)
         }
     }
 
@@ -867,7 +871,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Creation failed', error: res.error }
+            return dbFailureReply(this.failureLog, 'upload_getcasedetail', 'Creation failed', res)
         }
     }
 
@@ -876,7 +880,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Creation failed', error: res.error }
+            return dbFailureReply(this.failureLog, 'upload_getsectiondetail', 'Creation failed', res)
         }
     }
 
@@ -885,7 +889,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Creation failed', error: res.error }
+            return dbFailureReply(this.failureLog, 'upload_getbundledetail', 'Creation failed', res)
         }
     }
 
@@ -894,7 +898,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0][0];
         } else {
-            return { msg: -1, value: 'Creation failed', error: res.error }
+            return dbFailureReply(this.failureLog, 'upload_checkduplicacy', 'Creation failed', res)
         }
     }
 
@@ -903,7 +907,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0][0];
         } else {
-            return { msg: -1, value: 'Creation failed', error: res.error }
+            return dbFailureReply(this.failureLog, 'upload_filestatus', 'Creation failed', res)
         }
     }
 
@@ -1098,7 +1102,7 @@ export class SessionService implements OnApplicationBootstrap {
 
             } catch (error) {
                 console.log('Error-', error);
-                return { msg: -1, value: 'File Not found', error: error }
+                return dbFailureReply(this.failureLog, 'updateTranscriptStatus', 'File Not found', error)
             }
 
         }
@@ -1106,7 +1110,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return gate?.gated ? { ...res.data[0][0], completeness: completenessSummary(gate) } : res.data[0][0];
         } else {
-            return { msg: -1, value: 'Creation failed', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_transcript_upload_status', 'Creation failed', res)
         }
     }
 
@@ -1115,7 +1119,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0][0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_docinfo_by_tab', 'Failed to fetch', res)
         }
     }
 
@@ -1170,7 +1174,7 @@ export class SessionService implements OnApplicationBootstrap {
                 value: 'The session has ended, but its draft could not be persisted. Keep this view open and retry the end operation.', failedSessionIds: failedDumps };
             return res.data[0][0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_sync_sessions', 'Failed to fetch', res)
         }
     }
 
@@ -1180,7 +1184,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_sync_allusers', 'Failed to fetch', res)
         }
     }
 
@@ -1222,7 +1226,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch insert_rtusers', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_insertlog', 'Failed to fetch insert_rtusers', res)
         }
     }
 
@@ -1247,7 +1251,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch ', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_sessions_bycaseid', 'Failed to fetch ', res)
         }
     }
 
@@ -1257,7 +1261,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch ', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_sessions_users_bycaseid', 'Failed to fetch ', res)
         }
     }
 
@@ -1266,7 +1270,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch ', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_logs_list', 'Failed to fetch ', res)
         }
     }
 
@@ -1300,7 +1304,7 @@ export class SessionService implements OnApplicationBootstrap {
             }
             return { msg: -1, value: 'Log not found for export' };
         } else {
-            return { msg: -1, value: 'Failed to export ', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_export_logs', 'Failed to export ', res)
         }
     }
 
@@ -1312,7 +1316,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'get_filedata', 'Failed to fetch', res)
         }
     }
 
@@ -1323,10 +1327,10 @@ export class SessionService implements OnApplicationBootstrap {
             try {
                 return res.data[0][0];
             } catch (error) {
-                return { msg: -1, value: 'Failed ', error: res.error }
+                return dbFailureReply(this.failureLog, 'individual_doc_info', 'Failed ', res)
             }
         } else {
-            return { msg: -1, value: 'Failed ', error: res.error }
+            return dbFailureReply(this.failureLog, 'individual_doc_info', 'Failed ', res)
         }
     }
 
@@ -1337,10 +1341,10 @@ export class SessionService implements OnApplicationBootstrap {
             try {
                 return res.data[0][0];
             } catch (error) {
-                return { msg: -1, value: 'Failed ', error: res.error }
+                return dbFailureReply(this.failureLog, 'realtime_get_active_session', 'Failed ', res)
             }
         } else {
-            return { msg: -1, value: 'Failed ', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_get_active_session', 'Failed ', res)
         }
     }
 
@@ -1372,7 +1376,7 @@ export class SessionService implements OnApplicationBootstrap {
 
             return res.data[0][0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_sessiondata', 'Failed to fetch', res)
         }
 
     }

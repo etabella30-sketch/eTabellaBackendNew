@@ -202,9 +202,9 @@ describe('SessionService.syncSessionData: the second session-end path (character
     expect(reads).toEqual([]);
   });
 
-  it('when the SP fails nothing else runs and the failure shape comes back', async () => {
+  it('when the SP fails nothing else runs and the failure shape comes back (Realtime card R2: the database\'s words are logged, not sent)', async () => {
     const { calls, reads, svc } = build([], { success: false, error: 'db down' });
-    await expect(svc.syncSessionData(syncBody())).resolves.toEqual({ msg: -1, value: 'Failed to fetch', error: 'db down' });
+    await expect(svc.syncSessionData(syncBody())).resolves.toEqual({ msg: -1, value: 'Failed to fetch' });
     expect(calls).toEqual([['db.executeRef', 'realtime_sync_sessions', syncBody()]]);
     expect(reads).toEqual([]);
   });

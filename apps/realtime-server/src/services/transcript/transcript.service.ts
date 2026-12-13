@@ -1,6 +1,7 @@
 import { DbService } from '@app/global/db/pg/db.service';
 import { LogService } from '@app/global/utility/log/log.service';
-import { Body, Inject, Injectable } from '@nestjs/common';
+import { Body, Inject, Injectable, Logger } from '@nestjs/common';
+import { dbFailureReply } from '@app/global/utility/db-failure-reply';
 import { CaseComboRequest, DeleteTranscript, fileJSONRequest, SessionComboRequest, ThemeBuilder, ThemeCreationResonce, ThemeDetailRequest, ThemeRequest, ThemeResonce, TranscriptBuilder, TranscriptCreationResonce, TranscriptDetailRequest, TranscriptFieldRequest, TranscriptPublishReq, TranscriptRequest } from '../../interfaces/Transcript.interface';
 import { ConfigService } from '@nestjs/config';
 import * as fs from 'fs';
@@ -12,6 +13,8 @@ import { resolveInside } from '../utility/safe-path';
 
 @Injectable()
 export class TranscriptService {
+    /** Failed database calls are logged here, never sent back (Realtime card R2). */
+    private readonly failureLog = new Logger(TranscriptService.name);
 
     private readonly logApplication: string = 'realtime/transcript';
     constructor(
@@ -28,11 +31,11 @@ export class TranscriptService {
                 return res.data[0][0];
             } else {
                 this.logService.error(`Transcript creation failed: ${res.error}`, this.logApplication);
-                return { msg: -1, value: 'Creation failed', error: res.error }
+                return dbFailureReply(this.failureLog, 'transcripts_builder', 'Creation failed', res)
             }
         } catch (error) {
             this.logService.error(`Exception in transcriptbuilder: ${error}`, this.logApplication);
-            return { msg: -1, value: 'Error creating transcript', error: error.message };
+            return dbFailureReply(this.failureLog, 'transcripts_builder', 'Error creating transcript', error);
         }
     }
 
@@ -45,11 +48,11 @@ export class TranscriptService {
                 return res.data[0][0];
             } else {
                 this.logService.error(`Theme creation failed: ${res.error}`, this.logApplication);
-                return { msg: -1, value: 'Creation failed', error: res.error }
+                return dbFailureReply(this.failureLog, 'theme_builder', 'Creation failed', res)
             }
         } catch (error) {
             this.logService.error(`Exception in themebuilder: ${error}`, this.logApplication);
-            return { msg: -1, value: 'Error creating theme', error: error.message };
+            return dbFailureReply(this.failureLog, 'theme_builder', 'Error creating theme', error);
         }
     }
 
@@ -63,11 +66,11 @@ export class TranscriptService {
                 return res.data[0];
             } else {
                 this.logService.error(`Failed to fetch transcript list: ${res.error}`, this.logApplication);
-                return { msg: -1, value: 'Failed to fetch', error: res.error }
+                return dbFailureReply(this.failureLog, 'list_transcripts', 'Failed to fetch', res)
             }
         } catch (error) {
             this.logService.error(`Exception in getTranscripts: ${error}`, this.logApplication);
-            return { msg: -1, value: 'Error fetching transcripts', error: error.message };
+            return dbFailureReply(this.failureLog, 'list_transcripts', 'Error fetching transcripts', error);
         }
     }
 
@@ -80,11 +83,11 @@ export class TranscriptService {
                 return res.data[0][0];
             } else {
                 this.logService.error(`Failed to fetch transcript details: ${res.error}`, this.logApplication);
-                return { msg: -1, value: 'Failed to fetch', error: res.error }
+                return dbFailureReply(this.failureLog, 'get_transcript_detail', 'Failed to fetch', res)
             }
         } catch (error) {
             this.logService.error(`Exception in gettranscriptDetail: ${error}`, this.logApplication);
-            return { msg: -1, value: 'Error fetching transcript details', error: error.message };
+            return dbFailureReply(this.failureLog, 'get_transcript_detail', 'Error fetching transcript details', error);
         }
     }
 
@@ -97,11 +100,11 @@ export class TranscriptService {
                 return res.data[0];
             } else {
                 this.logService.error(`Failed to fetch theme list: ${res.error}`, this.logApplication);
-                return { msg: -1, value: 'Failed to fetch', error: res.error }
+                return dbFailureReply(this.failureLog, 'get_theme_list', 'Failed to fetch', res)
             }
         } catch (error) {
             this.logService.error(`Exception in getTheme: ${error}`, this.logApplication);
-            return { msg: -1, value: 'Error fetching themes', error: error.message };
+            return dbFailureReply(this.failureLog, 'get_theme_list', 'Error fetching themes', error);
         }
     }
 
@@ -116,11 +119,11 @@ export class TranscriptService {
                 return res.data[0][0];
             } else {
                 this.logService.error(`Failed to fetch theme details: ${res.error}`, this.logApplication);
-                return { msg: -1, value: 'Failed to fetch', error: res.error }
+                return dbFailureReply(this.failureLog, 'get_theme_detail', 'Failed to fetch', res)
             }
         } catch (error) {
             this.logService.error(`Exception in getThemeDetail: ${error}`, this.logApplication);
-            return { msg: -1, value: 'Error fetching theme details', error: error.message };
+            return dbFailureReply(this.failureLog, 'get_theme_detail', 'Error fetching theme details', error);
         }
     }
 
@@ -134,11 +137,11 @@ export class TranscriptService {
                 return res.data[0];
             } else {
                 this.logService.error(`Failed to fetch case combination: ${res.error}`, this.logApplication);
-                return { msg: -1, value: 'Failed to fetch', error: res.error }
+                return dbFailureReply(this.failureLog, 'get_case_combo', 'Failed to fetch', res)
             }
         } catch (error) {
             this.logService.error(`Exception in case_combo: ${error}`, this.logApplication);
-            return { msg: -1, value: 'Error fetching case combinations', error: error.message };
+            return dbFailureReply(this.failureLog, 'get_case_combo', 'Error fetching case combinations', error);
         }
     }
 
@@ -152,11 +155,11 @@ export class TranscriptService {
                 return res.data[0];
             } else {
                 this.logService.error(`Failed to fetch session data: ${res.error}`, this.logApplication);
-                return { msg: -1, value: 'Failed to fetch', error: res.error }
+                return dbFailureReply(this.failureLog, 'get_session', 'Failed to fetch', res)
             }
         } catch (error) {
             this.logService.error(`Exception in sessionCombo: ${error}`, this.logApplication);
-            return { msg: -1, value: 'Error fetching session data', error: error.message };
+            return dbFailureReply(this.failureLog, 'get_session', 'Error fetching session data', error);
         }
     }
 
@@ -176,7 +179,7 @@ export class TranscriptService {
             return { msg: 1, status: 'success', path: JSONfilePath };
 
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'ConvertTextToJosn', 'Failed to fetch', res)
         }
     }
 
@@ -209,7 +212,7 @@ export class TranscriptService {
             return new Promise((resolve, reject) => {
                 pythonProcess.on('error', (err) => {
                     this.logService.error(`Python process execution error: ${err}`, this.logApplication);
-                    resolve({ msg: -1, value: 'Failed to fetch', error: err });
+                    resolve(dbFailureReply(this.failureLog, 'exportJsonFile', 'Failed to fetch', err));
                 });
 
                 pythonProcess.on('close', (code) => {
@@ -224,7 +227,7 @@ export class TranscriptService {
             });
         } catch (error) {
             this.logService.error(`Exception in exportJsonFile: ${error}`, this.logApplication);
-            return { msg: -1, value: 'Failed to fetch', error: error }
+            return dbFailureReply(this.failureLog, 'exportJsonFile', 'Failed to fetch', error)
         }
 
     }
@@ -337,7 +340,8 @@ export class TranscriptService {
             return { msg: 1, base64, html };
         } catch (error) {
             this.logService.error(`Exception in getHTMLfile: ${error}`, this.logApplication);
-            return { msg: -1, value: 'Failed to generate HTML', error: error.message };
+            // No html on a failure (the export's savehtmlToFile then reports it), as before.
+            return { ...dbFailureReply(this.failureLog, 'getHTMLfile', 'Failed to generate HTML', error), base64: undefined as string | undefined, html: undefined as string | undefined };
         }
     }
 
@@ -356,7 +360,7 @@ export class TranscriptService {
         }
         catch (err) {
             this.logService.error(`Error saving HTML to file: ${err}`, this.logApplication);
-            return { msg: -1, value: 'Failed to save HTML file', error: err };
+            return dbFailureReply(this.failureLog, 'savehtmlToFile', 'Failed to save HTML file', err);
         }
     }
 
@@ -368,7 +372,7 @@ export class TranscriptService {
         if (res.success) {
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'update_htmlpath', 'Failed to fetch', res)
         }
     }
 
@@ -473,11 +477,11 @@ export class TranscriptService {
                 return res.data[0];
             } else {
                 this.logService.error(`Failed to fetch field data: ${res.error}`, this.logApplication);
-                return { msg: -1, value: 'Failed to fetch', error: res.error }
+                return dbFailureReply(this.failureLog, 'get_field_data', 'Failed to fetch', res)
             }
         } catch (error) {
             this.logService.error(`Exception in get_field_data: ${error}`, this.logApplication);
-            return { msg: -1, value: 'Error processing request', error: error.message };
+            return dbFailureReply(this.failureLog, 'get_field_data', 'Error processing request', error);
         }
     }
 
@@ -505,7 +509,7 @@ export class TranscriptService {
             return resData;
         } catch (error) {
             this.logService.error(`Exception in deleteTranscript: ${error.message}`, this.logApplication);
-            return { msg: -1, error: error.message };
+            return dbFailureReply(this.failureLog, 'delete_transcript', 'Failed', error);
         }
     }
 

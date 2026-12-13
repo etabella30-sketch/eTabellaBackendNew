@@ -221,10 +221,10 @@ describe('SessionService.sessionEnd on a non-venue session (characterization, R-
     expect(calls).toEqual(todaysSequence({ nSesid: SES, nCaseid: CASE, permission: 'C' }));
   });
 
-  it('when the SP fails nothing else runs and the failure shape comes back', async () => {
+  it('when the SP fails nothing else runs and the failure shape comes back (Realtime card R2: the database\'s words are logged, not sent)', async () => {
     const { calls, reads, svc } = build({ success: false, error: 'db down' });
 
-    await expect(svc.sessionEnd({ nSesid: SES, nCaseid: CASE } as any)).resolves.toEqual({ msg: -1, value: 'Failed to fetch', error: 'db down' });
+    await expect(svc.sessionEnd({ nSesid: SES, nCaseid: CASE } as any)).resolves.toEqual({ msg: -1, value: 'Failed to fetch' });
 
     expect(calls).toEqual([['db.executeRef', 'realtime_insertupdate_session', { nSesid: SES, nCaseid: CASE, permission: 'C' }]]);
     expect(strayReads(reads, SES)).toEqual([]);

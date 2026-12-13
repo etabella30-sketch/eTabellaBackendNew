@@ -126,9 +126,9 @@ describe('GET session/activesession/detail: the by-id session rule before et_rea
     for (const [text] of db.rowQuery.mock.calls) expect(isActiveOnlyRule(text)).toBe(true);
   });
 
-  it('a failed SP keeps its failure body (unchanged)', async () => {
+  it('a failed SP answers its failure body without the database\'s words (Realtime card R2)', async () => {
     const { db, ctrl } = build();
     db.executeRef.mockResolvedValueOnce({ success: false, error: 'sp failed' } as any);
-    await expect(ctrl.getActiveSessionDetail(query(S1, ACTIVE), req(user(ACTIVE)))).resolves.toEqual({ ...FAILED, error: 'sp failed' });
+    await expect(ctrl.getActiveSessionDetail(query(S1, ACTIVE), req(user(ACTIVE)))).resolves.toEqual(FAILED);
   });
 });
