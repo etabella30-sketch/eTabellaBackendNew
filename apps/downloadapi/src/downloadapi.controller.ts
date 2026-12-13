@@ -8,11 +8,18 @@ import { assertCaseAccess } from 'apps/download/src/auth/download-access';
 import { assertJobAccess } from './auth/job-access';
 import { CallerIsAdmin, CaseAccessGateService } from '@app/global/case-access';
 import { assertExportAllowed } from '@app/global/utility/module-permission/module-permission';
+import { EXP, assertExpKeysInScope } from '@app/global/utility/module-permission/exports-keys';
+import { packageCreateKeys, packageRerunKeys } from './auth/package-keys';
 
 // JwtMiddleware (downloadapi.module.ts) puts the caller's id in nMasterid. A package is built from
 // the case and section the caller names, and get/url mints a URL for any nDPid, so those routes also
 // check the caller is a member of that case (or a global admin): without it any signed-in user could
 // package another case's documents and download them.
+// Exports and outputs card (front-end plan 2026-12-13, owner D1/D3/D4/D5/D8 (a)): every route then asks its key, after
+// Export / Download where that is asked, in the case it reaches (the stored package's for an id): a new package
+// Prepare a case package (Export a linked bundle for a linked bundle) and each include's data key; getdownload Open
+// Outputs; get/url Download outputs; startjob / retryjob Regenerate outputs and what a new build would need;
+// deletejob / delete Delete outputs. Package actions follow the holder rule (auth/job-access.ts).
 @ApiBearerAuth('JWT')
 @ApiTags()
 @Controller()
@@ -39,6 +46,7 @@ export class DownloadapiController {
     // on a missing python binary. Lets local/un-provisioned envs work.
     // Export / Download (ED) last: after membership and the access limit.
     await assertExportAllowed(this.db, body.nMasterid, edScope);
+    await assertExpKeysInScope(this.db, body.nMasterid, edScope, packageCreateKeys(body));
     return body?.isHyperlink && this.s3FileService.isRewriteConfigured()
       ? await this.s3FileService.insertDownloadJob(body)
       : await this.downloadapiService.insertDownloadJob(body);
@@ -53,12 +61,14 @@ export class DownloadapiController {
     const edScope = await assertJobAccess(this.db, body.nMasterid, body.jobId, { gate: this.gate, isAdmin });
     // Export / Download (ED) last: after membership and the access limit.
     await assertExportAllowed(this.db, body.nMasterid, edScope);
+    await assertExpKeysInScope(this.db, body.nMasterid, edScope, packageRerunKeys(edScope));
     return await this.downloadapiService.startDownloadJob(body);
   }
 
   @Post('deletejob')
   async deleteDownloadJob(@Body() body: StopJobReq, @CallerIsAdmin() isAdmin?: boolean): Promise<{ msg: number, error?: any }> {
-    await assertJobAccess(this.db, body.nMasterid, body.nDPid, { gate: this.gate, isAdmin });
+    const scope = await assertJobAccess(this.db, body.nMasterid, body.nDPid, { gate: this.gate, isAdmin });
+    await assertExpKeysInScope(this.db, body.nMasterid, scope, [EXP.DELETE]);
     return await this.downloadapiService.stopAndRemoveJob(body);
   }
 
@@ -67,17 +77,20 @@ export class DownloadapiController {
     const edScope = await assertJobAccess(this.db, body.nMasterid, body.nDPid, { gate: this.gate, isAdmin });
     // Export / Download (ED) last: after membership and the access limit.
     await assertExportAllowed(this.db, body.nMasterid, edScope);
+    await assertExpKeysInScope(this.db, body.nMasterid, edScope, packageRerunKeys(edScope));
     return await this.downloadapiService.retryFailedJob(body);
   }
 
   @Post('delete')
   async deleteJob(@Body() body: deleteJobReq, @CallerIsAdmin() isAdmin?: boolean): Promise<{ msg: number, value?: string, error?: any }> {
-    await assertJobAccess(this.db, body.nMasterid, body.nDPid, { gate: this.gate, isAdmin });
+    const scope = await assertJobAccess(this.db, body.nMasterid, body.nDPid, { gate: this.gate, isAdmin });
+    await assertExpKeysInScope(this.db, body.nMasterid, scope, [EXP.DELETE]);
     return await this.downloadapiService.deleteJob(body);
   }
 
   @Get('getdownload')
-  async getDownload(@Query() query: downloadJobsListReq): Promise<any[]> {
+  async getDownload(@Query() query: downloadJobsListReq, @CallerIsAdmin() isAdmin?: boolean): Promise<any[]> {
+    await assertExpKeysInScope(this.db, query.nMasterid, { bAdmin: isAdmin === true, nCaseids: [query.nCaseid] }, [EXP.OPEN]);
     return await this.downloadapiService.getDownloadJobs(query);
   }
 
@@ -86,6 +99,7 @@ export class DownloadapiController {
     const edScope = await assertJobAccess(this.db, query.nMasterid, query.nDPid, { gate: this.gate, isAdmin });
     // Export / Download (ED) last: after membership and the access limit.
     await assertExportAllowed(this.db, query.nMasterid, edScope);
+    await assertExpKeysInScope(this.db, query.nMasterid, edScope, [EXP.DOWNLOAD]);
     return await this.downloadapiService.getDownloadUrl(query);
   }
 
@@ -95,6 +109,7 @@ export class DownloadapiController {
     const edScope = await assertCaseAccess(this.db, body.nMasterid, body.nCaseid, body.nSectionid);
     // Export / Download (ED) last: after membership and the access limit.
     await assertExportAllowed(this.db, body.nMasterid, edScope);
+    await assertExpKeysInScope(this.db, body.nMasterid, edScope, packageCreateKeys(body, true));
     return await this.s3FileService.insertDownloadJob(body);
   }
 

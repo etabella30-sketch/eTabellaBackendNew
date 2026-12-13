@@ -8,6 +8,7 @@ import { PresentReportService } from '../../services/present-report/present-repo
 import { DbService } from '@app/global/db/pg/db.service';
 import { CallerIsAdmin, CaseAccessGateService } from '@app/global/case-access';
 import { assertExportAllowed } from '@app/global/utility/module-permission/module-permission';
+import { EXP, assertExpKeysInScope } from '@app/global/utility/module-permission/exports-keys';
 import { assertCanReadObject, assertCaseAccess, assertCaseWithinLimit, assertFilesInCase, assertKeyWithinLimit, presentReportCase } from '../../auth/download-access';
 
 // Every route here runs behind DownloadAuthMiddleware (download.module.ts), which puts the caller's
@@ -67,6 +68,8 @@ export class DownloadfileController {
         await assertCaseWithinLimit(this.gate, this.db, query.nMasterid, query.nCaseid, isAdmin);
         // Export / Download (ED) last: after membership and the access limit.
         await assertExportAllowed(this.db, query.nMasterid, edScope);
+        // Exports and outputs card (owner D5 (a)): a streamed linked bundle is Export a linked bundle, in the case named.
+        await assertExpKeysInScope(this.db, query.nMasterid, edScope, [EXP.LINKED_BUNDLE]);
         return await this.downloadfileService.downloadfilesWithHyperLink(query, res);
     }
 

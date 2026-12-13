@@ -17,6 +17,9 @@ import { DownloadService } from '../../download.service';
 import { DownloadfileService } from '../../services/downloadfile/downloadfile.service';
 import { PresentReportService } from '../../services/present-report/present-report.service';
 import { withActiveAccountCache } from '@app/global/middleware/account-status.testing';
+import { ACTIVE_MEMBER_SQL } from '@app/global/utility/module-permission/card-key-check';
+import { CASE_KEY_SQL } from '@app/global/utility/module-permission/case-keys';
+import { EXP, EXP_DENIED } from '@app/global/utility/module-permission/exports-keys';
 
 // A real Nest HTTP app built from the download app's own controller list and its own
 // DownloadModule.configure() (the middleware wiring), with the global pipe and filter main.ts
@@ -61,6 +64,9 @@ const edSwitch = { on: false };
 const permissionRow = (u: string, c: string) => ({
     msg: 1, jPermission: admins.has(u) ? null : (edDenied.has(`${u}|${c}`) ? ['ED'] : null), jEnforced: edSwitch.on ? ['ED'] : [],
 });
+// Exports and outputs keys (card 9), as et_my_case_allows answers them: on unless listed (`${user}|${case}|${key}`).
+const keysOff = new Set<string>();
+const keyDown = { on: false };
 const executeRef = jest.fn(async (fn: string, p: any) => (fn === 'pm_get_user_permission'
     ? { success: true, data: [[permissionRow(p.nMasterid, p.nCaseid)]] }
     : { success: true, data: [] }));
@@ -89,6 +95,12 @@ const rowQuery = jest.fn(async (sql: string, p: any[]) => {
     }
     // the access limit's look-up of the key's own case (only asked while CASE_ACCESS_ENFORCE is on)
     if (/bMember/.test(sql)) return { success: true, data: [{ nCaseid: CASE_A, bMember: true }] };
+    if (sql === ACTIVE_MEMBER_SQL) return { success: true, data: [{ ok: member(p[1], p[0]) }] };
+    if (sql === CASE_KEY_SQL) {
+        const [c, u, k] = p;
+        if (keyDown.on) return { success: false, error: 'db down' };
+        return { success: true, data: [{ ok: admins.has(u) || !keysOff.has(`${u}|${c}|${k}`) }] };
+    }
     return { success: false, error: 'unexpected SQL' };
 });
 const gate = { check: jest.fn(async (..._args: unknown[]): Promise<any> => ({ kind: 'pass' })) };
@@ -425,6 +437,32 @@ describe('download app: sign-in, tickets and read gates', () => {
                 expect({ url, status: res.status }).toEqual({ url, status: 200 });
             }
             expect(files.downloadfilesWithHyperLink).toHaveBeenCalledTimes(4);
+        });
+
+        describe('Exports and outputs card (D5 a): the streamed linked bundle asks Export a linked bundle', () => {
+            afterEach(() => { keysOff.clear(); keyDown.on = false; });
+
+            it('refuses MEMBER with the sentence when the key is off in the case, and streams nothing', async () => {
+                keysOff.add(`${MEMBER}|${CASE_A}|${EXP.LINKED_BUNDLE}`);
+                const res = await http().get(hyperlink(JSON.stringify([DOC_A]), SEC_A)).set(bearer(MEMBER));
+                expect(res.status).toBe(403);
+                const sentence = EXP_DENIED[EXP.LINKED_BUNDLE];
+                expect(JSON.parse(res.body.detailedError)).toEqual({ msg: -1, value: sentence, message: sentence, cCode: 'permission_denied', cKey: EXP.LINKED_BUNDLE });
+                expect(files.downloadfilesWithHyperLink).not.toHaveBeenCalled();
+            });
+
+            it('a plain selection download is not this key (Documents card), and a global admin is never refused', async () => {
+                keysOff.add(`${MEMBER}|${CASE_A}|${EXP.LINKED_BUNDLE}`);
+                for (const key of Object.values(EXP)) keysOff.add(`${ADMIN}|${CASE_A}|${key}`);
+                expect((await http().get(`/download/downloadfile?${selection(CASE_A, SEC_A)}`).set(bearer(MEMBER))).status).toBe(200);
+                expect((await http().get(hyperlink(JSON.stringify([DOC_A]), SEC_A)).set(bearer(ADMIN))).status).toBe(200);
+            });
+
+            it('a key read that fails is 503 and streams nothing', async () => {
+                keyDown.on = true;
+                expect((await http().get(hyperlink(JSON.stringify([DOC_A]), SEC_A)).set(bearer(MEMBER))).status).toBe(503);
+                expect(files.downloadfilesWithHyperLink).not.toHaveBeenCalled();
+            });
         });
     });
 

@@ -13,6 +13,9 @@ import { DownloadapiModule } from './downloadapi.module';
 import { DownloadapiService } from './downloadapi.service';
 import { S3FileService } from './services/s3-file.service';
 import { withActiveAccountCache } from '@app/global/middleware/account-status.testing';
+import { ACTIVE_MEMBER_SQL } from '@app/global/utility/module-permission/card-key-check';
+import { CASE_KEY_SQL } from '@app/global/utility/module-permission/case-keys';
+import { EXP, EXP_DENIED } from '@app/global/utility/module-permission/exports-keys';
 
 // A real Nest HTTP app built from DownloadapiModule's own controller list and configure() (the
 // JwtMiddleware wiring), with main.ts's global ValidationPipe. The database, Redis, config and the
@@ -22,6 +25,7 @@ import { withActiveAccountCache } from '@app/global/middleware/account-status.te
 const SECRET = 'downloadapi-authz-secret';
 const MEMBER = '11111111-1111-4111-8111-111111111111'; // team member of CASE_A
 const ADMIN = '22222222-2222-4222-8222-222222222222'; // global admin, on no team
+const COLLEAGUE = '44444444-4444-4444-8444-444444444444'; // team member of CASE_A who holds none of its packages
 const CASE_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const CASE_B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 const SEC_A = 'a5a5a5a5-a5a5-4a5a-8a5a-a5a5a5a5a5a5';
@@ -32,11 +36,21 @@ const JOB_B = 'c0c0b0b0-b0b0-4b0b-8b0b-b0b0b0b0b0b0'; // a package of CASE_B
 const BROWSERS: Record<string, { id: string; a: boolean }> = {
     [MEMBER]: { id: 'browser-member', a: false },
     [ADMIN]: { id: 'browser-admin', a: true },
+    [COLLEAGUE]: { id: 'browser-colleague', a: false },
 };
 const sections: Record<string, string> = { [SEC_A]: CASE_A, [SEC_B]: CASE_B };
 const jobs: Record<string, string> = { [JOB_A]: CASE_A, [JOB_B]: CASE_B };
 const isAdmin = (u: string) => u === ADMIN;
-const member = (u: string, c: string) => u === MEMBER && c === CASE_A;
+const member = (u: string, c: string) => (u === MEMBER || u === COLLEAGUE) && c === CASE_A;
+// Who holds each package (download."Users"; owner D8 (a): package actions follow the holder rule), and what was stored.
+const holders: Record<string, string[]> = { [JOB_A]: [MEMBER], [JOB_B]: [] };
+const stored: Record<string, { isHyperlink: boolean; jInclude: unknown }> = {
+    [JOB_A]: { isHyperlink: false, jInclude: { includes: ['evidence', 'annotate'], sections: ['A'] } },
+    [JOB_B]: { isHyperlink: true, jInclude: null },
+};
+// Exports and outputs keys (card 9), as et_my_case_allows answers them: on unless listed (`${user}|${case}|${key}`).
+const keysOff = new Set<string>();
+const keyDown = { on: false };
 const row = (bAllowed: boolean, extra: Record<string, unknown> = {}) => ({ success: true, data: [{ bAllowed, ...extra }] });
 
 // Export / Download (ED) per user and case, as et_pm_get_user_permission answers it (null jPermission = global admin).
@@ -54,7 +68,14 @@ const rowQuery = jest.fn(async (sql: string, p: any[]) => {
     }
     if (sql === JOB_ACCESS_SQL) {
         const [u, j] = p;
-        return row(isAdmin(u) || (j in jobs && member(u, jobs[j])), { bAdmin: isAdmin(u), nCaseid: jobs[j] ?? null });
+        return row(isAdmin(u) || (j in jobs && member(u, jobs[j]) && holders[j].includes(u)),
+            { bAdmin: isAdmin(u), nCaseid: jobs[j] ?? null, isHyperlink: stored[j]?.isHyperlink ?? null, jInclude: stored[j]?.jInclude ?? null });
+    }
+    if (sql === ACTIVE_MEMBER_SQL) return { success: true, data: [{ ok: member(p[1], p[0]) }] };
+    if (sql === CASE_KEY_SQL) {
+        const [c, u, k] = p;
+        if (keyDown.on) return { success: false, error: 'db down' };
+        return { success: true, data: [{ ok: isAdmin(u) || !keysOff.has(`${u}|${c}|${k}`) }] };
     }
     // the access limit's look-up of a job's case (only asked while CASE_ACCESS_ENFORCE is on)
     if (sql === JOB_CASE_SQL) return { success: true, data: p[0] in jobs ? [{ nCaseid: jobs[p[0]] }] : [] };
@@ -73,6 +94,7 @@ const jobsService = {
     stopAndRemoveJob: jest.fn(async (body: any) => ({ msg: 1, by: body.nMasterid })),
     retryFailedJob: jest.fn(async (body: any) => ({ msg: 1, value: 'retried', by: body.nMasterid })),
     deleteJob: jest.fn(async (body: any) => ({ msg: 1, value: 'Deleted!', by: body.nMasterid })),
+    getDownloadJobs: jest.fn(async () => []),
 };
 /** The job-id routes: path, the service method behind it, and the body field naming the package. */
 const JOB_ROUTES = [
@@ -105,8 +127,8 @@ class HarnessModule implements NestModule {
 }
 
 const bearer = (userId: string) => ({ Authorization: `Bearer ${jwt.sign({ userId, broweserId: BROWSERS[userId].id }, SECRET)}` });
-const pick = (nCaseid: string, nSectionid?: string) => ({
-    nCaseid, ...(nSectionid === undefined ? {} : { nSectionid }), jFolders: '[]', jFiles: '[]', isHyperlink: false,
+const pick = (nCaseid: string, nSectionid?: string, extra: Record<string, unknown> = {}) => ({
+    nCaseid, ...(nSectionid === undefined ? {} : { nSectionid }), jFolders: '[]', jFiles: '[]', isHyperlink: false, ...extra,
 });
 
 describe('downloadapi: packages and their URLs need a member of the case', () => {
@@ -192,7 +214,7 @@ describe('downloadapi: packages and their URLs need a member of the case', () =>
                 const res = await http().post(route).set(bearer(user)).send({ [field]: id, nMasterid: MEMBER });
                 expect({ route, user, status: res.status }).toEqual({ route, user, status: 201 });
                 expect(res.body.by).toBe(user); // JwtMiddleware's user, not the body's nMasterid
-                expect(rowQuery).toHaveBeenLastCalledWith(JOB_ACCESS_SQL, [user, id]);
+                expect(rowQuery).toHaveBeenCalledWith(JOB_ACCESS_SQL, [user, id]); // then the card's key reads
             }
             expect(jobsService[fn]).toHaveBeenCalledTimes(2);
         }
@@ -309,6 +331,127 @@ describe('downloadapi: packages and their URLs need a member of the case', () =>
                 expect({ name, status: res.status }).toEqual({ name, status: 503 });
             }
             expect(work()).toBe(0);
+        });
+    });
+    describe('Exports and outputs card (card 9): the holder rule (D8) and the keys', () => {
+        const off = (user: string, c: string, key: string) => keysOff.add(`${user}|${c}|${key}`);
+        const refusedWith = (res: request.Response, key: string, what: string) => {
+            expect({ what, status: res.status }).toEqual({ what, status: 403 });
+            const sentence = EXP_DENIED[key as keyof typeof EXP_DENIED];
+            expect({ what, body: res.body }).toEqual({ what, body: { msg: -1, value: sentence, message: sentence, cCode: 'permission_denied', cKey: key } });
+        };
+        const inc = (...includes: string[]) => ({ jInclude: JSON.stringify({ includes: ['evidence', ...includes], sections: ['A'] }) });
+        const prepare = (extra: Record<string, unknown> = {}, route = '/startdownload') =>
+            http().post(route).set(bearer(MEMBER)).send(pick(CASE_A, SEC_A, extra));
+        const work = () => started() + jobCalls() + jobsService.getDownloadUrl.mock.calls.length + jobsService.getDownloadJobs.mock.calls.length;
+
+        afterEach(() => {
+            keysOff.clear();
+            keyDown.on = false;
+            edDenied.clear();
+            edSwitch.on = false;
+        });
+
+        it('the package gate reads the holder table (download."Users"), not only the case', () => {
+            expect(JOB_ACCESS_SQL).toContain('download."Users"');
+        });
+
+        it('D8 (X3): a member of the case who does not hold the package gets no URL and cannot start, stop, retry or delete it', async () => {
+            expect((await http().get('/get/url').query({ nDPid: JOB_A }).set(bearer(COLLEAGUE))).status).toBe(403);
+            for (const [route, , field] of JOB_ROUTES) {
+                const res = await http().post(route).set(bearer(COLLEAGUE)).send({ [field]: JOB_A });
+                expect({ route, status: res.status }).toEqual({ route, status: 403 });
+            }
+            expect(work()).toBe(0);
+        });
+
+        it('startdownload asks Prepare a case package, or Export a linked bundle when isHyperlink; nothing is queued when off', async () => {
+            off(MEMBER, CASE_A, EXP.PREPARE);
+            refusedWith(await prepare(), EXP.PREPARE, 'plain');
+            expect((await prepare({ isHyperlink: true })).status).toBe(201);
+            keysOff.clear();
+            off(MEMBER, CASE_A, EXP.LINKED_BUNDLE);
+            refusedWith(await prepare({ isHyperlink: true }), EXP.LINKED_BUNDLE, 'startdownload isHyperlink');
+            refusedWith(await prepare({}, '/startdownloadhyperlink'), EXP.LINKED_BUNDLE, 'startdownloadhyperlink');
+            expect((await prepare()).status).toBe(201);
+            expect(started()).toBe(2);
+        });
+
+        it('each package include also needs its data key (D4): annotate burn marks, facts / doclinks facts, tags tags', async () => {
+            off(MEMBER, CASE_A, EXP.BURN_MARKS);
+            refusedWith(await prepare(inc('annotate')), EXP.BURN_MARKS, 'annotate');
+            refusedWith(await prepare({ isHyperlink: true, ...inc('annotate') }), EXP.BURN_MARKS, 'annotate linked');
+            expect((await prepare(inc('facts'))).status).toBe(201);
+            keysOff.clear();
+            off(MEMBER, CASE_A, EXP.FACTS);
+            refusedWith(await prepare(inc('facts')), EXP.FACTS, 'facts');
+            refusedWith(await prepare(inc('doclinks')), EXP.FACTS, 'doclinks');
+            keysOff.clear();
+            off(MEMBER, CASE_A, EXP.TAGS_TASKS);
+            refusedWith(await prepare(inc('tags')), EXP.TAGS_TASKS, 'tags');
+            expect((await prepare(inc('transcripts', 'meta'))).status).toBe(201);
+            expect(started()).toBe(2);
+        });
+
+        it('includes that are not JSON are refused (400) and nothing is queued', async () => {
+            expect((await prepare({ jInclude: '{"includes":["annotate"]' })).status).toBe(400);
+            expect(started()).toBe(0);
+        });
+
+        it('getdownload asks Open Outputs in the case it names', async () => {
+            off(MEMBER, CASE_A, EXP.OPEN);
+            const list = { nCaseid: CASE_A, PageNumber: 1, cSortBy: 'N' };
+            refusedWith(await http().get('/getdownload').query(list).set(bearer(MEMBER)), EXP.OPEN, 'list');
+            expect((await http().get('/getdownload').query(list).set(bearer(COLLEAGUE))).status).toBe(200);
+            expect(jobsService.getDownloadJobs).toHaveBeenCalledTimes(1);
+        });
+
+        it("get/url asks Download outputs in the package's stored case", async () => {
+            off(MEMBER, CASE_A, EXP.DOWNLOAD);
+            // get/url names only the package: its stored case is the one asked (a case in the query is refused by the DTO).
+            refusedWith(await http().get('/get/url').query({ nDPid: JOB_A }).set(bearer(MEMBER)), EXP.DOWNLOAD, 'url');
+            expect((await http().get('/get/url').query({ nDPid: JOB_A, nCaseid: CASE_B }).set(bearer(MEMBER))).status).toBe(400);
+            expect(jobsService.getDownloadUrl).not.toHaveBeenCalled();
+        });
+
+        it('retryjob and startjob ask Regenerate outputs and what a new build would need (the stored includes)', async () => {
+            off(MEMBER, CASE_A, EXP.REGENERATE);
+            refusedWith(await http().post('/retryjob').set(bearer(MEMBER)).send({ nDPid: JOB_A }), EXP.REGENERATE, 'retry');
+            refusedWith(await http().post('/startjob').set(bearer(MEMBER)).send({ jobId: JOB_A }), EXP.REGENERATE, 'start');
+            keysOff.clear();
+            off(MEMBER, CASE_A, EXP.BURN_MARKS); // JOB_A was built with annotate
+            refusedWith(await http().post('/retryjob').set(bearer(MEMBER)).send({ nDPid: JOB_A }), EXP.BURN_MARKS, 'retry annotate');
+            expect(work()).toBe(0);
+        });
+
+        it('deletejob and delete ask Delete outputs (and still no Export / Download, as today)', async () => {
+            off(MEMBER, CASE_A, EXP.DELETE);
+            refusedWith(await http().post('/deletejob').set(bearer(MEMBER)).send({ nDPid: JOB_A }), EXP.DELETE, 'deletejob');
+            refusedWith(await http().post('/delete').set(bearer(MEMBER)).send({ nDPid: JOB_A }), EXP.DELETE, 'delete');
+            expect(work()).toBe(0);
+            expect(executeRef).not.toHaveBeenCalled();
+        });
+
+        it('ED is asked first (its sentence); a key read that fails is 503 and starts no work', async () => {
+            edDenied.add(`${MEMBER}|${CASE_A}`);
+            edSwitch.on = true;
+            off(MEMBER, CASE_A, EXP.PREPARE);
+            const ed = await prepare();
+            expect(ed.status).toBe(403);
+            expect(JSON.stringify(ed.body)).toContain('You do not have permission to export or download from this case.');
+            edDenied.clear();
+            keyDown.on = true;
+            expect((await prepare()).status).toBe(503);
+            expect((await http().get('/get/url').query({ nDPid: JOB_A }).set(bearer(MEMBER))).status).toBe(503);
+            expect((await http().post('/delete').set(bearer(MEMBER)).send({ nDPid: JOB_A })).status).toBe(503);
+            expect(work()).toBe(0);
+        });
+
+        it('a global admin is never refused by a key or the holder rule', async () => {
+            for (const key of Object.values(EXP)) { off(ADMIN, CASE_A, key); off(ADMIN, CASE_B, key); }
+            expect((await http().post('/startdownload').set(bearer(ADMIN)).send(pick(CASE_B, SEC_B, inc('annotate')))).status).toBe(201);
+            expect((await http().get('/get/url').query({ nDPid: JOB_A }).set(bearer(ADMIN))).status).toBe(200);
+            expect((await http().post('/retryjob').set(bearer(ADMIN)).send({ nDPid: JOB_B })).status).toBe(201);
         });
     });
 });

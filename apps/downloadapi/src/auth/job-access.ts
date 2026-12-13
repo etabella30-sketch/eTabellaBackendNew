@@ -2,6 +2,7 @@ import { ForbiddenException, InternalServerErrorException, Logger } from '@nestj
 import { DbService } from '@app/global/db/pg/db.service';
 import { assertCaseAccessLimit, CaseAccessGateService, caseAccessException, isCaseAccessEnforced, lookupIsAdmin } from '@app/global/case-access';
 import { ModuleScope } from '@app/global/utility/module-permission/module-permission';
+import { StoredPackage } from './package-keys';
 
 const logger = new Logger('JobAccess');
 
@@ -10,11 +11,15 @@ type RowDb = Pick<DbService, 'rowQuery'>;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
- * Case rule for a download job ($1 caller, $2 nDPid): a global admin, or a TeamRelation member of the
- * job's case. Packages are shared between the members of a case (insert_download_process hands an
- * existing package to the next member who asks for it), so this is the case rule and not "the user
- * who made it". Same membership rule as the download app's CASE_ACCESS_SQL. For the Export / Download check:
- * "bAdmin" (the caller is a global admin) and "nCaseid" (the job's case, null for an unknown job).
+ * Holder rule for a download job ($1 caller, $2 nDPid): a global admin, or a TeamRelation member of the
+ * job's case who holds the package (a download."Users" row; any, as et_delete reads it). A package is
+ * built for the member who asked for it (their marks, facts, QFacts and tags), so another member of the
+ * case may not get its URL, re-run, stop or delete it (Exports and outputs card, owner D8 (a), finding
+ * X3; migration 2026-12-13g stops new shared builds). Same membership rule as the download app's
+ * CASE_ACCESS_SQL. For the Export / Download and key checks: "bAdmin" (the caller is a global admin),
+ * "nCaseid" (the job's case, null for an unknown job), and what was stored for a re-run's keys:
+ * "isHyperlink" and "jInclude" (read through to_jsonb, so a database from before the jInclude column
+ * answers null instead of failing).
  */
 export const JOB_ACCESS_SQL = `
 SELECT (
@@ -25,10 +30,13 @@ SELECT (
         JOIN "TeamRelation" tr ON tr."nCaseid" = p."nCaseid" AND tr."nUserid" = $1::uuid AND tr."cStatus" = 'A'
         JOIN "UserMaster" um ON um."nUserid" = tr."nUserid" AND um."cStatus" = 'A'
         WHERE p."nDPid" = $2::uuid
+          AND EXISTS (SELECT 1 FROM download."Users" h WHERE h."nDPid" = p."nDPid" AND h."nUserid" = $1::uuid)
     )
 ) AS "bAllowed",
 EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true AND u."cStatus" = 'A') AS "bAdmin",
-(SELECT p."nCaseid"::text FROM download."ProcessMaster" p WHERE p."nDPid" = $2::uuid) AS "nCaseid"
+(SELECT p."nCaseid"::text FROM download."ProcessMaster" p WHERE p."nDPid" = $2::uuid) AS "nCaseid",
+(SELECT p."isHyperlink" FROM download."ProcessMaster" p WHERE p."nDPid" = $2::uuid) AS "isHyperlink",
+(SELECT to_jsonb(p) -> 'jInclude' FROM download."ProcessMaster" p WHERE p."nDPid" = $2::uuid) AS "jInclude"
 `;
 
 /**
@@ -36,9 +44,10 @@ EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin
  * et_get_download_presigned_url answers for any nDPid, so without this any signed-in user could mint
  * a URL for another case's package.
  * Then the access limit (`limit`). Returns the scope for the Export / Download check the export routes
- * (get/url, startjob, retryjob; not deletejob / delete) run after this call, so after the limit.
+ * (get/url, startjob, retryjob; not deletejob / delete) run after this call, so after the limit, and for the
+ * Exports and outputs keys every job route asks; with what was stored (a re-run's keys).
  */
-export async function assertJobAccess(db: RowDb, nMasterid: unknown, nDPid: unknown, limit?: JobLimit): Promise<ModuleScope> {
+export async function assertJobAccess(db: RowDb, nMasterid: unknown, nDPid: unknown, limit?: JobLimit): Promise<ModuleScope & StoredPackage> {
     if (typeof nMasterid !== 'string' || !UUID_RE.test(nMasterid) || typeof nDPid !== 'string' || !UUID_RE.test(nDPid)) {
         throw new ForbiddenException({ msg: -1, value: 'You are not permitted to download this package' });
     }
@@ -56,8 +65,8 @@ export async function assertJobAccess(db: RowDb, nMasterid: unknown, nDPid: unkn
         throw new ForbiddenException({ msg: -1, value: 'You are not permitted to download this package' });
     }
     if (limit) await assertJobWithinLimit(limit.gate, db, nMasterid, nDPid, limit.isAdmin);
-    const { bAdmin, nCaseid } = res.data[0];
-    return { bAdmin: bAdmin === true, nCaseids: typeof nCaseid === 'string' ? [nCaseid] : [] };
+    const { bAdmin, nCaseid, isHyperlink, jInclude } = res.data[0];
+    return { bAdmin: bAdmin === true, nCaseids: typeof nCaseid === 'string' ? [nCaseid] : [], isHyperlink, jInclude };
 }
 
 /** The case a download job belongs to ($1 nDPid), for the access limit. */
