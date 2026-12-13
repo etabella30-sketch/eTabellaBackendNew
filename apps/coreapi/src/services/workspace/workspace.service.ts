@@ -1,5 +1,5 @@
 import { DbService } from '@app/global/db/pg/db.service';
-import { BadRequestException, ForbiddenException, Injectable, InternalServerErrorException, Optional } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, InternalServerErrorException, Logger, Optional } from '@nestjs/common';
 import { KafkaGlobalService } from '@app/global/utility/kafka/kafka.shared.service';
 import { normalizeColorHex, unsafeFilteredListQuery } from '@app/api-kernel';
 import {
@@ -11,9 +11,18 @@ import {
   workspaceViewSaveMdl,
 } from '../../interfaces/workspace.interface';
 import { factPermission, LOOKUP_FAILED, MAX_FACT_IDS } from '../fact/fact-access';
-import { assignableTaskUsers, taskVisibility } from '../task/task-access';
+import { assignableTaskUsers, taskAccess } from '../task/task-access';
 import { FACT_EXPORT_ACCESS_SQL } from '@app/global/utility/data-export/type-source';
 import { WORKSPACE_DOCLINKS_SQL } from './workspace-doclinks.query';
+
+/**
+ * The stored case of each fact a task link names ($1 = the fact ids). Workspace card W3 (2026-12-13): a task is linked
+ * only to facts of its own case, the rule fact create / update apply to jTasks (Task 31).
+ */
+export const TASK_FACT_CASES_SQL = `SELECT f."nFSid"::text AS "nFSid", f."nCaseid"::text AS "nCaseid" FROM "FactMaster" f WHERE f."nFSid" = ANY($1::uuid[])`;
+
+/** The refusal of a fact of another case (or a fact that does not exist). */
+export const TASK_FACT_OTHER_CASE = 'You can only link a task to facts of its own case';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // import { ContactFgaService } from '../contact-fga/contact-fga.service';
@@ -82,12 +91,13 @@ export class WorkspaceService {
 
   /**
    * `POST workspace/tasks/factlink`: et_workspace_task_factlink appends FMTasks rows for any task and
-   * fact ids it is given. The caller must see the task (created it or is assigned to it, the
-   * et_workspace_task_list rule) and be able to edit every fact (et_fact_permissions bCanEdit, the
-   * authority et_fact_update has over a fact's task links). All or nothing: 400 for a malformed
-   * jFactids, 403 when the task or any fact is refused (a missing fact included, so the New-task
-   * dialog does not read it as an old server), 500 when a lookup failed. Nothing is linked unless
-   * every check passes.
+   * fact ids it is given. The caller must be able to edit the task (task-access.ts `edit`: a platform
+   * admin, or an active member of the task's case who created it or is assigned to it), every fact
+   * must be of the task's case (Workspace card W3, the rule fact create / update apply to jTasks), and
+   * the caller must be able to edit every fact (et_fact_permissions bCanEdit, the authority
+   * et_fact_update has over a fact's task links). All or nothing: 400 for a malformed jFactids, 403
+   * when the task or any fact is refused (a missing fact included, so the New-task dialog does not
+   * read it as an old server), 500 when a lookup failed. Nothing is linked unless every check passes.
    */
   async linkTaskFacts(body: workspaceTaskFactlinkMdl): Promise<any[]> {
     const factIds = this.factIdList(body.jFactids);
@@ -99,10 +109,17 @@ export class WorkspaceService {
     }
     const failed = () => new InternalServerErrorException({ msg: -1, value: 'Could not check access to this task' });
 
-    const task = await taskVisibility(this.db, body.nMasterid, body.nTaskid);
+    const task = await taskAccess(this.db, body.nMasterid, body.nTaskid);
     if (task === 'failed') throw failed();
-    if (task !== 'visible') {
+    if (!task.edit) {
       throw new ForbiddenException({ msg: -1, value: 'You are not permitted to link facts to this task' });
+    }
+    if (factIds.length) {
+      const cases = await this.factCases(factIds);
+      if (cases === 'failed') throw failed();
+      if (!task.nCaseid || factIds.some((nFSid) => cases.get(nFSid.toLowerCase()) !== task.nCaseid)) {
+        throw new ForbiddenException({ msg: -1, value: TASK_FACT_OTHER_CASE });
+      }
     }
 
     const rows = await Promise.all(factIds.map((nFSid) => factPermission(this.db, body.nMasterid, nFSid)));
@@ -112,6 +129,25 @@ export class WorkspaceService {
     }
 
     return this.getDataByFunction({ ...body, jFactids: JSON.stringify(factIds) } as unknown as workspacefactmdl, 'workspace_task_factlink');
+  }
+
+  /** Each fact's stored case (both lower case) by fact id; a fact that does not exist has no entry. */
+  private async factCases(factIds: string[]): Promise<Map<string, string> | 'failed'> {
+    let res: any;
+    try {
+      res = await this.db.rowQuery(TASK_FACT_CASES_SQL, [factIds]);
+    } catch (error) {
+      res = { success: false, error };
+    }
+    if (!res?.success || !Array.isArray(res.data)) {
+      new Logger('WorkspaceService').error(`fact case lookup failed: ${res?.error?.message ?? res?.error}`);
+      return 'failed';
+    }
+    const cases = new Map<string, string>();
+    for (const row of res.data) {
+      if (typeof row?.nFSid === 'string' && typeof row?.nCaseid === 'string') cases.set(row.nFSid.toLowerCase(), row.nCaseid.toLowerCase());
+    }
+    return cases;
   }
 
   /** Distinct fact ids from a JSON array string, or null when it is not an array of UUIDs. */
