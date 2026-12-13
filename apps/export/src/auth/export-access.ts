@@ -1,8 +1,9 @@
-import { ForbiddenException, InternalServerErrorException, Logger } from '@nestjs/common';
+import { ForbiddenException, InternalServerErrorException, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { DbService } from '@app/global/db/pg/db.service';
 import { assertFilesInCase, caseIdsOf } from 'apps/download/src/auth/download-access';
 import { assertCaseAccessLimit, CaseAccessGateService, isCaseAccessEnforced, lookupIsAdmin } from '@app/global/case-access';
 import { ModuleScope } from '@app/global/utility/module-permission/module-permission';
+import { cardNotChecked } from '@app/global/utility/module-permission/card-key-check';
 
 const logger = new Logger('ExportAccess');
 
@@ -30,16 +31,18 @@ export function isExportKey(key: unknown): key is string {
 /**
  * Read rule for an export file ($1 caller, $2 key): the key is a path an export recorded as its
  * output (ExportMaster.cExppath, or ExportDetail.cPath for a per-document export), and the caller
- * is a global admin or a TeamRelation member of that export's case. Same membership rule as the
- * download app's KEY_CASE_ACCESS_SQL. For the Export / Download check after the access limit: "bAdmin" (the
- * caller is a global admin) and "aCases" (the cases of those exports the caller is a member of). Both tables are
- * small and the path columns have no index, so this is two sequential scans (dev: 772 + 4,958 rows).
+ * is a global admin, or made that export (ExportMaster.nUserid) and is a TeamRelation member of its case. A marked
+ * PDF carries its creator's private marks and QFacts, so another member of the case does not get it (Exports and
+ * outputs card, owner D9 (a), finding X4); the export history lists only the caller's own exports (et_export_grid).
+ * For the Export / Download and key checks after the access limit: "bAdmin" (the caller is a global admin) and
+ * "aCases" (the cases of the caller's own exports that recorded the key, where the caller is a member). Both tables
+ * are small and the path columns have no index, so this is two sequential scans (dev: 772 + 4,958 rows).
  */
 export const EXPORT_KEY_ACCESS_SQL = `
 WITH x AS (
-    SELECT em."nCaseid" FROM "ExportMaster" em WHERE em."cExppath" = $2
+    SELECT em."nCaseid", em."nUserid" FROM "ExportMaster" em WHERE em."cExppath" = $2
     UNION ALL
-    SELECT em."nCaseid"
+    SELECT em."nCaseid", em."nUserid"
     FROM "ExportDetail" ed
     JOIN "ExportMaster" em ON em."nExportid" = ed."nExportid"
     WHERE ed."cPath" = $2
@@ -48,13 +51,15 @@ SELECT EXISTS (
     SELECT 1
     FROM x
     WHERE EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true AND u."cStatus" = 'A')
-       OR EXISTS (SELECT 1 FROM "TeamRelation" tr JOIN "UserMaster" um ON um."nUserid" = tr."nUserid" AND um."cStatus" = 'A' WHERE tr."nCaseid" = x."nCaseid" AND tr."nUserid" = $1::uuid AND tr."cStatus" = 'A')
+       OR (x."nUserid" = $1::uuid
+           AND EXISTS (SELECT 1 FROM "TeamRelation" tr JOIN "UserMaster" um ON um."nUserid" = tr."nUserid" AND um."cStatus" = 'A' WHERE tr."nCaseid" = x."nCaseid" AND tr."nUserid" = $1::uuid AND tr."cStatus" = 'A'))
 ) AS "bAllowed",
 EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true AND u."cStatus" = 'A') AS "bAdmin",
 ARRAY(
     SELECT DISTINCT x."nCaseid"::text
     FROM x
-    WHERE EXISTS (SELECT 1 FROM "TeamRelation" tr JOIN "UserMaster" um ON um."nUserid" = tr."nUserid" AND um."cStatus" = 'A' WHERE tr."nCaseid" = x."nCaseid" AND tr."nUserid" = $1::uuid AND tr."cStatus" = 'A')
+    WHERE x."nUserid" = $1::uuid
+      AND EXISTS (SELECT 1 FROM "TeamRelation" tr JOIN "UserMaster" um ON um."nUserid" = tr."nUserid" AND um."cStatus" = 'A' WHERE tr."nCaseid" = x."nCaseid" AND tr."nUserid" = $1::uuid AND tr."cStatus" = 'A')
 ) AS "aCases"
 `;
 
@@ -97,7 +102,8 @@ SELECT EXISTS (
       )
 ) AS "bAllowed",
 EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $1::uuid AND u."isAdmin" = true AND u."cStatus" = 'A') AS "bAdmin",
-(SELECT o."nCaseid"::text FROM "OutputDataExport" o WHERE o."nExportid" = $2::uuid) AS "nCaseid"
+(SELECT o."nCaseid"::text FROM "OutputDataExport" o WHERE o."nExportid" = $2::uuid) AS "nCaseid",
+(SELECT o."cType" FROM "OutputDataExport" o WHERE o."nExportid" = $2::uuid) AS "cType"
 `;
 
 /**
@@ -196,15 +202,16 @@ export async function assertCanRerunExport(db: RowDb, nMasterid: unknown, nExpor
 
 /**
  * Gate for data/regenerate: 403 unless DATA_EXPORT_RERUN_ACCESS_SQL allows (nMasterid, nExportid);
- * 500 when the lookup failed. Returns the scope for the Export / Download check run after the access limit.
+ * 500 when the lookup failed. Returns the scope for the Export / Download check run after the access limit, and the
+ * stored export's type (its key is asked too: a re-run reads the case's data afresh).
  */
-export async function assertCanRerunDataExport(db: RowDb, nMasterid: unknown, nExportid: unknown): Promise<ModuleScope> {
+export async function assertCanRerunDataExport(db: RowDb, nMasterid: unknown, nExportid: unknown): Promise<ModuleScope & { cType: string | null }> {
     if (typeof nMasterid !== 'string' || !UUID_RE.test(nMasterid) || typeof nExportid !== 'string' || !UUID_RE.test(nExportid)) {
         throw exportRefused();
     }
     const row = await lookup(db, DATA_EXPORT_RERUN_ACCESS_SQL, [nMasterid, nExportid], 'data export');
     if (row?.bAllowed !== true) throw exportRefused();
-    return scopeOfRow(row);
+    return { ...scopeOfRow(row), cType: typeof row?.cType === 'string' ? row.cType : null };
 }
 
 /**
@@ -234,6 +241,27 @@ WHERE ed."cPath" = $1
 
 /** The case of a case-data export ($1 OutputDataExport.nExportid; its ids are not ExportMaster ids). */
 export const DATA_EXPORT_CASE_SQL = `SELECT o."nCaseid"::text AS "nCaseid" FROM "OutputDataExport" o WHERE o."nExportid" = $1::uuid`;
+
+/**
+ * The scope data/delete asks its key in (Exports and outputs card): the stored export's case, never the body's.
+ * null when the id names no export (nothing to delete; the service answers as today); 503 when the read fails.
+ */
+export async function dataExportKeyScope(db: RowDb, nExportid: unknown, isAdmin?: boolean): Promise<ModuleScope | null> {
+    if (typeof nExportid !== 'string' || !UUID_RE.test(nExportid)) return null;
+    let res: any;
+    try {
+        res = await db.rowQuery(DATA_EXPORT_CASE_SQL, [nExportid]);
+    } catch (error) {
+        res = { success: false, error };
+    }
+    if (!res?.success) {
+        logger.error(`data export case lookup failed: ${res?.error?.message ?? res?.error}`);
+        const refusal = cardNotChecked();
+        throw new ServiceUnavailableException(refusal.body);
+    }
+    const nCaseids = (res.data ?? []).map((r: any) => r?.nCaseid).filter((c: unknown): c is string => typeof c === 'string');
+    return nCaseids.length ? { bAdmin: isAdmin === true, nCaseids } : null;
+}
 
 type Gate = Pick<CaseAccessGateService, 'check'>;
 

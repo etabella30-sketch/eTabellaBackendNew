@@ -7,11 +7,13 @@ import { assertCaseAccess, assertCaseWithinLimit } from 'apps/download/src/auth/
 import { CallerIsAdmin, CaseAccessGateService } from '@app/global/case-access';
 import { assertExportAllowed } from '@app/global/utility/module-permission/module-permission';
 import { assertCanRerunExport, assertExportFilesInCase, assertExportRerunWithinLimit } from '../../auth/export-access';
+import { EXP, assertExpKeysInScope } from '@app/global/utility/module-permission/exports-keys';
 
 // Every route here runs behind JwtMiddleware (export.module.ts), which puts the caller's id in
 // nMasterid. The export's case (ExportMaster.nCaseid) is what GET /download checks later, so an
 // export may only be made of the caller's case and of documents in it, and only its creator may
-// re-run it.
+// re-run it. Exports and outputs card keys (owner D1/D3 (a)), after Export / Download in the same case: a new export ->
+// Export PDFs with marks; a re-run -> Regenerate outputs and Export PDFs with marks (it renders the caller's marks afresh).
 @ApiBearerAuth('JWT')
 @ApiTags('export')
 @Controller('export-file')
@@ -28,6 +30,7 @@ export class ExportFileController {
         await assertExportRerunWithinLimit(this.gate, this.db, query.nMasterid, query.nExportid, isAdmin);
         // Export / Download (ED) last: after membership and the access limit.
         await assertExportAllowed(this.db, query.nMasterid, edScope);
+        await assertExpKeysInScope(this.db, query.nMasterid, edScope, [EXP.REGENERATE, EXP.MARKED_PDF]);
         return await this.exportFileService.startExportProcess(query);
     }
 
@@ -45,6 +48,7 @@ export class ExportFileController {
         await assertCaseWithinLimit(this.gate, this.db, body.nMasterid, body.nCaseid, isAdmin);
         // Export / Download (ED) last: after membership and the access limit.
         await assertExportAllowed(this.db, body.nMasterid, edScope);
+        await assertExpKeysInScope(this.db, body.nMasterid, edScope, [EXP.MARKED_PDF]);
         let res: ExportResponse = await this.exportFileService.exportWithannot(body);
         try {
             this.exportFileService.startExportProcess({ nExportid: res.nExportid, nMasterid: body.nMasterid });
@@ -62,6 +66,7 @@ export class ExportFileController {
         await assertExportRerunWithinLimit(this.gate, this.db, body.nMasterid, body.nExportid, isAdmin);
         // Export / Download (ED) last: after membership and the access limit.
         await assertExportAllowed(this.db, body.nMasterid, edScope);
+        await assertExpKeysInScope(this.db, body.nMasterid, edScope, [EXP.REGENERATE, EXP.MARKED_PDF]);
         try {
             this.exportFileService.startExportProcess({ bIsRetry: true, nExportid: body.nExportid, nMasterid: body.nMasterid });
         } catch (e) {
