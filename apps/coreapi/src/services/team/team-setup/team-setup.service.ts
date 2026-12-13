@@ -19,7 +19,8 @@ import {
 } from '../../../modules/team/people-card.middleware';
 import { RoleGrantRefusal, roleGrantRefusal } from '../../../modules/permission/role-grant-guard';
 import { caseUserRow, sameId } from '../team-access';
-import { CASE_ADMIN_ROLE_ID } from '@app/permissions';
+import { CASE_ADMIN_ROLE_ID, effectiveCaseMode } from '@app/permissions';
+import { PgRowQuery } from '@app/platform-cloud';
 import { CASE_ADMINS_ON_TEAM_SQL, CASE_ADMIN_TARGET_REFUSAL, caseAdminIds, caseAdminsOfCase, isSuperAdminRequest, refuseCaseAdminTargets } from '../case-admin-target';
 import { caseOfTeam, refuseTeam, teamInCase, teamsOfCase } from '../team-case-scope';
 import { isDeadlock, rolesBusy } from '../../permission/roles-busy';
@@ -486,8 +487,18 @@ export class TeamSetupService {
 
     async getUiMode(query: UiModeQuery): Promise<UiModeRes> {
         const res = await this.db.executeRef('user_case_uimode_get', query);
-        if (res.success) return res.data[0][0];
-        return { msg: -1, value: 'Could not read the current case mode', error: res.error };
+        if (!res.success) return { msg: -1, value: 'Could not read the current case mode', error: res.error };
+        const row = res.data[0][0];
+        // Workspace card D4 (plan 2026-12-13): a stored Advanced without Use Advanced mode is told as Essential.
+        if (row?.msg === 1 && row.cUIMode === 'A') {
+            try {
+                row.cUIMode = await effectiveCaseMode(new PgRowQuery(this.db), query.nMasterid, query.nCaseid, 'A');
+            } catch (error) {
+                this.logger.error(`uimode key read failed: ${(error as Error)?.message ?? error}`);
+                return { msg: -1, value: 'Could not read the current case mode' };
+            }
+        }
+        return row;
     }
 
     /** The caller's own highlight colour preferences for a case (the defaults with bExists false when none are stored).

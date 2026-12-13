@@ -1,65 +1,29 @@
-import { isUuidText } from '@app/api-kernel';
 import { matchReaderRoute } from '@app/global/utility/module-permission/reader-card-plans';
+import {
+    WORK_UIMODE_ROUTE, WorkLookups, WorkPlanResult, WorkRefKind, WorkRoute, StoredTask, workFactTasksRoute, workId,
+    workIdList, workIds, workInCase, workPlan,
+} from '@app/global/utility/module-permission/workspace-card-check';
 import { WORK, WorkKey } from '@app/global/utility/module-permission/workspace-keys';
 import { requestedAssigneeIds, sameAssignees } from '../../services/task/task-access';
+
+export type { StoredTask, WorkLookups, WorkPlan, WorkPlanResult, WorkRefKind, WorkRoute } from '@app/global/utility/module-permission/workspace-card-check';
 
 /**
  * Workspace card (front-end plan 2026-12-13-workspace-card, owner D1 (a)): the coreapi routes of the card and the keys
  * each asks. The writes ask the key of what the body changes; the task reads ask View tasks (TS, switch rule, D3 a).
  * A route naming only an object (nTaskid, nWVid, nFSid, a document) takes the case from the stored row, never from the
  * body; a route naming both is checked in both cases. The legacy task routes ask the same keys as their new twins.
+ * Types, plan helpers and the check itself are shared with realtime-server (@app/global workspace-card-check).
  */
 
-/** Objects whose case the middleware reads from the stored row. */
-export type WorkRefKind = 'task' | 'view' | 'fact' | 'document';
-
-export interface WorkPlan {
-    readonly cases: readonly string[];
-    readonly refs: readonly { kind: WorkRefKind; ids: readonly string[] }[];
-    readonly keys: readonly WorkKey[];
-}
-
-/** A stored task, for the task builder's edit: its case, the status and progress of its detail rows, its assignees. */
-export interface StoredTask {
-    nCaseid: string | null;
-    statuses: (number | null)[];
-    progress: (number | null)[];
-    assignees: string[];
-}
-
-export interface WorkLookups {
-    task(nTaskid: string): Promise<StoredTask | null | 'down'>;
-}
-
-/** 'none' = not this card's concern (let it through); 'down' = a stored row could not be read (503). */
-export type WorkPlanResult = WorkPlan | 'none' | 'down';
-
-export interface WorkRoute {
-    readonly method: 'GET' | 'POST' | 'PUT' | 'DELETE';
-    /** Controller path and handler path, as Nest routes them (matched case-blind at the end of the URL path). */
-    readonly path: string;
-    /** The key the route is about (the refusal names it when the caller is not identified). */
-    readonly base: WorkKey;
-    readonly plan: (src: Record<string, unknown>, lookups: WorkLookups, user: string) => Promise<WorkPlanResult>;
-}
-
-const id = (v: unknown): string | null => (isUuidText(v) ? (v as string).toLowerCase() : null);
-const ids = (...values: unknown[]): string[] => values.map(id).filter((v): v is string => v !== null);
+const id = workId;
+const ids = workIds;
+const plan = workPlan;
+const inCase = workInCase;
 
 /** A JSON array string (or an array) of ids, lower case; anything else gives none. */
-export function idList(value: unknown): string[] {
-    let parsed: unknown = value;
-    if (typeof value === 'string') {
-        try { parsed = JSON.parse(value); } catch { return []; }
-    }
-    return Array.isArray(parsed) ? ids(...parsed) : [];
-}
+export const idList = workIdList;
 
-const plan = (keys: WorkKey[], cases: unknown[] = [], refs: { kind: WorkRefKind; ids: string[] }[] = []): WorkPlan =>
-    ({ keys, cases: ids(...cases), refs: refs.filter((r) => r.ids.length) });
-
-/** A route that names its case and asks `keys`. */
-const inCase = (keys: WorkKey[]) => async (s: Record<string, unknown>) => plan(keys, [s['nCaseid']]);
 /** A route that names a task (and maybe other objects) and asks `keys` in their cases. */
 const onTask = (keys: WorkKey[], more: (s: Record<string, unknown>) => { kind: WorkRefKind; ids: string[] }[] = () => []) =>
     async (s: Record<string, unknown>) => plan(keys, [], [{ kind: 'task', ids: ids(s['nTaskid']) }, ...more(s)]);
@@ -107,10 +71,7 @@ export const WORKSPACE_CORE_ROUTES: readonly WorkRoute[] = Object.freeze([
     },
     { method: 'DELETE', path: 'workspace/views', base: T.DELETE_VIEWS, plan: async (s) => plan([T.DELETE_VIEWS], [], [{ kind: 'view', ids: ids(s['nWVid']) }]) },
     // Advanced mode: switching to Advanced needs the key, back to Essential never (D4).
-    {
-        method: 'POST', path: 'team-setup/uimode', base: T.ADVANCED,
-        plan: async (s) => (s['cUIMode'] === 'A' ? plan([T.ADVANCED], [s['nCaseid']]) : 'none'),
-    },
+    WORK_UIMODE_ROUTE,
     // Task writes (TaskController, the Workspace task link, AssignController, the legacy side navigation).
     { method: 'POST', path: 'task/taskBuilder', base: T.CREATE_TASK, plan: taskBuilder('ids') },
     { method: 'POST', path: 'task/taskBuilder/v2', base: T.CREATE_TASK, plan: taskBuilder('objects') },
@@ -146,7 +107,7 @@ export const WORKSPACE_CORE_ROUTES: readonly WorkRoute[] = Object.freeze([
         method: 'GET', path: 'navigation/filetasks', base: T.VIEW_TASKS,
         plan: async (s) => plan([T.VIEW_TASKS], [], [{ kind: 'document', ids: ids(s['nBundledetailid']) }]),
     },
-    { method: 'GET', path: 'fact/facttask', base: T.VIEW_TASKS, plan: async (s) => plan([T.VIEW_TASKS], [], [{ kind: 'fact', ids: ids(s['nFSid']) }]) },
+    workFactTasksRoute('fact/facttask'),
     { method: 'GET', path: 'assign/viewTask', base: T.VIEW_TASKS, plan: async (s) => plan([T.VIEW_TASKS], [], [{ kind: 'document', ids: idList(s['jBDids']) }]) },
 ] as WorkRoute[]);
 

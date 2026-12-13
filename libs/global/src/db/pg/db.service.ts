@@ -5,7 +5,7 @@ import { ConfigService } from '@nestjs/config';
 import { promises as fs } from 'fs';
 import * as path from 'path';
 import { schemaType } from '@app/global/interfaces/db.interface';
-import { assertCaseModeWrite, assertQfactDelete, assertQfactShareWrite, qfactPermissionRow, privateQfactListRows, modeRestrictedWrite } from '@app/permissions';
+import { assertCaseModeWrite, assertQfactDelete, assertQfactShareWrite, assertStoredModeKey, qfactPermissionRow, privateQfactListRows, modeRestrictedWrite, storedModeWrite } from '@app/permissions';
 import { isDomainError } from '@app/api-kernel';
 import { currentSaveTransaction, failedSaveRow, saveTransaction, SaveTransaction } from './save-transaction';
 import { registerWallClockTimestamps } from './db-timestamp';
@@ -127,6 +127,12 @@ export class DbService {
           (await client.query(sql, [...values])).rows }, fun_name, params);
         await assertCaseModeWrite({ rows: async (sql, values) =>
           (await client.query(sql, [...values])).rows }, fun_name, params);
+      }
+      if (storedModeWrite(fun_name)) {
+        // Workspace card D4: a stored Advanced without Use Advanced mode counts as Essential in the procedures that read
+        // the stored mode themselves. Inside the caller's save transaction when there is one.
+        await assertStoredModeKey({ rows: async (sql, values) =>
+          (await (client ?? this.pool).query(sql, [...values])).rows }, fun_name, params);
       }
       let refs = params.ref ? params.ref : 1;
       delete params.ref;

@@ -1,4 +1,7 @@
-import { ADVANCED_VIEW_ONLY, CASE_MODE_SQL, assertCaseModeWrite, modeRestrictedWrite } from './case-ui-mode';
+import {
+  ADVANCED_ALLOWED_SQL, ADVANCED_MODE_KEY, ADVANCED_NOT_ALLOWED, ADVANCED_VIEW_ONLY, CASE_MODE_SQL, assertCaseModeWrite,
+  assertStoredModeKey, effectiveCaseMode, modeRestrictedWrite, storedModeWrite,
+} from './case-ui-mode';
 import { RowQuery } from '@app/api-kernel';
 
 const USER = '10000000-0000-4000-8000-000000000001';
@@ -125,5 +128,87 @@ describe('Workspace alternate bulk task/fact relationship route', () => {
     const query = db('A');
     await assertCaseModeWrite(query.port, 'workspace_task_factlink', { nMasterid: USER, nTaskid: SECOND, jFactids: JSON.stringify([FACT]) });
     expect(query.rows.mock.calls.map(c => c[0])).toEqual([expect.stringContaining('FactMaster'), CASE_MODE_SQL, expect.stringContaining('TaskMaster'), CASE_MODE_SQL]);
+  });
+});
+
+describe('Use Advanced mode key (Workspace card D4: a stored Advanced counts as Essential without the key)', () => {
+  const GROUP = '40000000-0000-4000-8000-000000000001';
+  it('names the key and reads it for members only (no active team row keeps today\'s rule)', () => {
+    expect(ADVANCED_MODE_KEY).toBe('work.use_advanced_mode');
+    expect(ADVANCED_NOT_ALLOWED).toBe('You do not have permission to use Advanced mode in this case.');
+    for (const sql of [CASE_MODE_SQL, ADVANCED_ALLOWED_SQL]) {
+      expect(sql).toContain(`public.et_my_case_allows($2::uuid, $1::uuid, '${ADVANCED_MODE_KEY}')`);
+      expect(sql).toMatch(/NOT EXISTS \(SELECT 1 FROM "TeamRelation"[^)]*"cStatus" = 'A'\)/);
+    }
+    expect(CASE_MODE_SQL).toContain('FOR SHARE');
+    expect(CASE_MODE_SQL).toContain('"bAdvancedDenied"');
+  });
+  it('refuses with the key sentence (not "Switch to Advanced") when Advanced is stored but not allowed', async () => {
+    const rows = jest.fn(async (sql: string) => sql === CASE_MODE_SQL ? [{ cUIMode: 'E', bAdvancedDenied: true }] : [{ nCaseid: CASE }]);
+    const refused = assertCaseModeWrite({ rows } as RowQuery, 'task_update_status', { nMasterid: USER, nTaskid: FACT });
+    await expect(refused).rejects.toThrow(ADVANCED_NOT_ALLOWED);
+    await expect(refused).rejects.toMatchObject({ code: 'forbidden', detail: { cKey: ADVANCED_MODE_KEY } });
+  });
+  it('a stored Essential still answers "Switch to Advanced"; an allowed Advanced passes', async () => {
+    const rows = jest.fn(async () => [{ cUIMode: 'E', bAdvancedDenied: false }]);
+    await expect(assertCaseModeWrite({ rows } as RowQuery, 'task_insert', { nMasterid: USER, nCaseid: CASE, permission: 'N' })).rejects.toThrow(ADVANCED_VIEW_ONLY);
+    rows.mockResolvedValue([{ cUIMode: 'A', bAdvancedDenied: false }]);
+    await expect(assertCaseModeWrite({ rows } as RowQuery, 'task_insert', { nMasterid: USER, nCaseid: CASE, permission: 'N' })).resolves.toBeUndefined();
+  });
+
+  describe('effectiveCaseMode (the mode the screens are told)', () => {
+    it('a stored Essential is Essential, without a read', async () => {
+      const rows = jest.fn();
+      await expect(effectiveCaseMode({ rows } as RowQuery, USER, CASE, 'E')).resolves.toBe('E');
+      expect(rows).not.toHaveBeenCalled();
+    });
+    it('a stored Advanced stays Advanced with the key, and is Essential without it', async () => {
+      const rows = jest.fn(async () => [{ ok: true }]);
+      await expect(effectiveCaseMode({ rows } as RowQuery, USER, CASE, 'A')).resolves.toBe('A');
+      expect(rows).toHaveBeenCalledWith(ADVANCED_ALLOWED_SQL, [USER, CASE]);
+      rows.mockResolvedValue([{ ok: false }]);
+      await expect(effectiveCaseMode({ rows } as RowQuery, USER, CASE, 'A')).resolves.toBe('E');
+    });
+    it('malformed ids are Essential; a failed read is not hidden', async () => {
+      const rows = jest.fn(async () => { throw new Error('Database unavailable'); });
+      await expect(effectiveCaseMode({ rows } as RowQuery, 'x', CASE, 'A')).resolves.toBe('E');
+      await expect(effectiveCaseMode({ rows } as RowQuery, USER, CASE, 'A')).rejects.toThrow('Database unavailable');
+    });
+  });
+
+  describe('assertStoredModeKey (procedures that read the stored mode themselves: the Private Analysis Group writes)', () => {
+    it('covers the group assignment and the group writes, not the group list or other procedures', () => {
+      expect(storedModeWrite('private_group_assign')).toBe(true);
+      expect(storedModeWrite('WORKSPACE_PRIVATE_GROUPS')).toBe(true);
+      expect(storedModeWrite('fact_insert')).toBe(false);
+    });
+    it('a group list (or no operation) is not checked', async () => {
+      const rows = jest.fn();
+      for (const operation of [undefined, 'list']) await assertStoredModeKey({ rows } as RowQuery, 'workspace_private_groups', { nMasterid: USER, nCaseid: CASE, operation });
+      expect(rows).not.toHaveBeenCalled();
+    });
+    it('a group write with Advanced stored but not allowed is refused in the case it names', async () => {
+      const rows = jest.fn(async () => [{ cUIMode: 'E', bAdvancedDenied: true }]);
+      await expect(assertStoredModeKey({ rows } as RowQuery, 'workspace_private_groups', { nMasterid: USER, nCaseid: CASE, operation: 'create' }))
+        .rejects.toThrow(ADVANCED_NOT_ALLOWED);
+      expect(rows).toHaveBeenCalledWith(CASE_MODE_SQL, [USER, CASE]);
+    });
+    it('otherwise the procedure answers as before (a stored Essential included)', async () => {
+      const rows = jest.fn(async () => [{ cUIMode: 'E', bAdvancedDenied: false }]);
+      await expect(assertStoredModeKey({ rows } as RowQuery, 'workspace_private_groups', { nMasterid: USER, nCaseid: CASE, operation: 'rename', nGroupid: GROUP })).resolves.toBeUndefined();
+    });
+    it('a group assignment is checked in the stored case of its fact, never a body case', async () => {
+      const rows = jest.fn(async (sql: string) => sql === CASE_MODE_SQL ? [{ cUIMode: 'E', bAdvancedDenied: true }] : [{ nCaseid: CASE }]);
+      await expect(assertStoredModeKey({ rows } as RowQuery, 'private_group_assign', { nMasterid: USER, nFSid: FACT, nCaseid: OTHER, nGroupid: GROUP }))
+        .rejects.toThrow(ADVANCED_NOT_ALLOWED);
+      expect(rows).toHaveBeenCalledWith(expect.stringContaining('"FactMaster"'), [FACT]);
+      expect(rows).toHaveBeenLastCalledWith(CASE_MODE_SQL, [USER, CASE]);
+    });
+    it('an unknown fact or case is left to the procedure; an unidentified caller is refused', async () => {
+      const rows = jest.fn(async () => []);
+      await expect(assertStoredModeKey({ rows } as RowQuery, 'private_group_assign', { nMasterid: USER, nFSid: FACT })).resolves.toBeUndefined();
+      await expect(assertStoredModeKey({ rows } as RowQuery, 'workspace_private_groups', { nMasterid: USER, nCaseid: 'x', operation: 'delete' })).resolves.toBeUndefined();
+      await expect(assertStoredModeKey({ rows } as RowQuery, 'private_group_assign', { nFSid: FACT })).rejects.toMatchObject({ code: 'unauthenticated' });
+    });
   });
 });

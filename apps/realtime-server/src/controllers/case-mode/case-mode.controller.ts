@@ -2,7 +2,8 @@ import { Body, Controller, Get, Post, Query, UseFilters, UseGuards, UsePipes, Va
 import { IsIn, IsOptional, IsString, IsUUID } from 'class-validator';
 import { Caller, CallerGuard, CaseScoped, CaseScopeGuard, DomainErrorFilter, RouteId, SHARED_VALIDATION } from '@app/api-kernel';
 import { DbService } from '@app/global/db/pg/db.service';
-import { CaseAccessSessionRoute } from '@app/permissions';
+import { CaseAccessSessionRoute, effectiveCaseMode } from '@app/permissions';
+import { PgRowQuery } from '@app/platform-cloud';
 
 export class CaseModeQuery {
   @IsUUID() nCaseid: string;
@@ -26,7 +27,14 @@ export class CaseModeController {
   @RouteId('core.uimode.get')
   @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
   async get(@Caller() caller: Caller, @Query() query: CaseModeQuery): Promise<unknown> {
-    return this.execute('user_case_uimode_get', caller, { nCaseid: query.nCaseid });
+    const row = (await this.execute('user_case_uimode_get', caller, { nCaseid: query.nCaseid })) as Record<string, unknown>;
+    // Workspace card D4 (plan 2026-12-13): a stored Advanced without Use Advanced mode is told as Essential.
+    if (row?.msg !== 1 || row.cUIMode !== 'A') return row;
+    try {
+      return { ...row, cUIMode: await effectiveCaseMode(new PgRowQuery(this.db), caller.userId, query.nCaseid, 'A') };
+    } catch {
+      return { msg: -1, value: 'Could not confirm the current case mode' };
+    }
   }
 
   @Post('uimode')

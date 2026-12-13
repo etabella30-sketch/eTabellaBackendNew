@@ -28,6 +28,7 @@ import { FeedDataService } from '../../services/feed-data/feed-data.service';
 import { AnnotTransferService } from '../../services/annot-transfer/annot-transfer.service';
 import { FactController } from '../../controllers/fact/fact.controller';
 import { ReaderCardMiddleware } from '../../middleware/reader-card.middleware';
+import { WorkspaceCardMiddleware } from '../../middleware/workspace-card.middleware';
 import { FactService } from '../../services/fact/fact.service';
 import { DoclinkService } from '../../services/doclink/doclink.service';
 import { DocLinkController, DocLinkHttpModule, DocLinkLiveController } from '@app/rt-features/doclink';
@@ -99,5 +100,7 @@ export class TranscriptModule implements NestModule {
     // Reader and analysis card (plan 2026-12-11): the card keys of the fact, factsheet and DocLink routes, after the
     // sign-in above (req.user).
     consumer.apply(ReaderCardMiddleware).forRoutes(FactController, FactsheetController, DocLinkController);
+    // Workspace card (plan 2026-12-13): the task reads of a fact need View tasks, after the sign-in above.
+    consumer.apply(WorkspaceCardMiddleware).forRoutes(FactController, FactsheetController);
   }
 }
