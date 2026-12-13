@@ -10,6 +10,7 @@ import { EventLogService } from '@app/global/utility/event-log/event-log.service
 import {
     ADMIN, bearer, CASE_A, CASE_B, caseObjectWorld, ENDED, INACTIVE, jwtConfig, MEMBER, STRANGER,
 } from '@app/global/testing/case-object-world';
+import { passPresentationCard } from '@app/global/testing/presentation-card-pass';
 import { ContactModule } from '../../modules/contact/contact.module';
 import { ContactService } from '../../services/contact/contact.service';
 import { ContactController } from './contact.controller';
@@ -30,7 +31,8 @@ const C_UNKNOWN = 'c0000000-0000-4000-8000-00000000000f';
 
 const world = caseObjectWorld({ contact: { [C_A]: CASE_A, [C_B]: CASE_B, [C_NONE]: null } });
 const DETAIL = { nContactid: C_A, cFname: 'Ann', cLname: 'Lee', cEmail: 'ann@example.org' };
-const db = { rowQuery: world.rowQuery, executeRef: jest.fn(async (..._args: any[]) => ({ success: true, data: [[DETAIL]] })) };
+// The Presentation card (ContactModule's wiring since 2026-12-13) lets every request through here: this spec tests V7.
+const db = { rowQuery: passPresentationCard(world.rowQuery), executeRef: jest.fn(async (..._args: any[]) => ({ success: true, data: [[DETAIL]] })) };
 const eventLog = { insertLog: jest.fn(async (..._args: any[]) => undefined) };
 
 @Module({

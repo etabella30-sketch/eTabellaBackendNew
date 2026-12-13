@@ -7,6 +7,7 @@ import { SidenavController } from '../../controllers/sidenav/sidenav.controller'
 import { SidenavService } from '../../services/sidenav/sidenav.service';
 import { ReaderPrivateGroupsMiddleware } from '../reader-card/reader-card.middleware';
 import { WorkspaceCardMiddleware } from '../workspace-card/workspace-card.middleware';
+import { PresentationCardMiddleware } from '../presentation-card/presentation-card.middleware';
 // import { ContactFgaService } from '../../services/contact-fga/contact-fga.service';
 // import { TaskfgaService } from '../../services/fga/taskfga/taskfga.service';
 
@@ -28,5 +29,7 @@ export class WorkspaceModule implements NestModule {
     consumer.apply(ReaderPrivateGroupsMiddleware).forRoutes({ path: 'workspace/private-groups', method: RequestMethod.POST });
     // Workspace card (plan 2026-12-13-workspace-card): the key of each Workspace write or task read, after the sign-in.
     consumer.apply(WorkspaceCardMiddleware).forRoutes(WorkspaceController, SidenavController);
+    // Presentation card (plan 2026-12-13-presentation-card): View participants on the participant reads, after the sign-in.
+    consumer.apply(PresentationCardMiddleware).forRoutes(WorkspaceController);
   }
 }
