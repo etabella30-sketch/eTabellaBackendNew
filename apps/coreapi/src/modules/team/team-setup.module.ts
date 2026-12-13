@@ -14,6 +14,7 @@ import {
     PeopleTeamMiddleware,
 } from './people-card.middleware';
 import { ReaderHighlightPrefsMiddleware } from '../reader-card/reader-card.middleware';
+import { WorkspaceCardMiddleware } from '../workspace-card/workspace-card.middleware';
 
 @Module({
     imports: [SharedModule, CaseAccessModule],
@@ -63,5 +64,7 @@ export class TeamSetupModule implements NestModule {
         );
         // Reader and analysis card (2026-12-11): saving the Highlight ranking needs Set highlight ranking.
         consumer.apply(ReaderHighlightPrefsMiddleware).forRoutes({ path: 'team-setup/highlight-prefs', method: RequestMethod.POST });
+        // Workspace card (plan 2026-12-13-workspace-card, D4): switching to Advanced mode needs Use Advanced mode.
+        consumer.apply(WorkspaceCardMiddleware).forRoutes({ path: 'team-setup/uimode', method: RequestMethod.POST });
     }
 }

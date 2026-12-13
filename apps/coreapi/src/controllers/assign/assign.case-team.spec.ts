@@ -8,6 +8,8 @@ import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
 import { HttpErrorFilter } from '@app/global/middleware/exception';
 import { EventLogService } from '@app/global/utility/event-log/event-log.service';
 import { CASE_OBJECTS_ACCESS_SQL, DOCUMENT_SESSION_ASSIGNED_SQL, TASKS_OWNED_SQL } from '@app/permissions';
+import { ACTIVE_MEMBER_SQL } from '@app/global/utility/module-permission/card-key-check';
+import { WORK } from '@app/global/utility/module-permission/workspace-keys';
 import {
     ADMIN, bearer, CASE_A, CASE_ADMIN_B, CASE_B, caseObjectWorld, ENDED, INACTIVE, jwtConfig, MEMBER, STRANGER,
 } from '@app/global/testing/case-object-world';
@@ -47,7 +49,14 @@ const FAILED = { msg: -1, value: 'Fatch failed' };
 const world = caseObjectWorld({ document: DOC_CASE });
 let failNextOwn = false;
 let failOwnedTasks = false;
+/** Workspace card (2026-12-13): the old codes denied and switched on for the caller (View tasks = TS). */
+let deniedCodes: string[] = [];
 const rowQuery = jest.fn(async (sql: string, params: any[]): Promise<any> => {
+    // Workspace card key check (WorkspaceCardMiddleware on AssignController): the document's case, membership.
+    if (sql.includes('unnest($1::uuid[])') && sql.includes('"BundleDetail"')) {
+        return { success: true, data: [...new Set((params[0] as string[]).map((id) => DOC_CASE[id]).filter(Boolean))].map((nCaseid) => ({ nCaseid })) };
+    }
+    if (sql === ACTIVE_MEMBER_SQL) return { success: true, data: [{ ok: true }] };
     if (sql === DOCUMENT_SESSION_ASSIGNED_SQL || sql === TASKS_OWNED_SQL) {
         if (failNextOwn) { failNextOwn = false; throw new Error('connect ECONNREFUSED 10.0.0.9:5432 select * from secret_table'); }
         const [user, ids] = params as [string, string[]];
@@ -61,6 +70,7 @@ const rowQuery = jest.fn(async (sql: string, params: any[]): Promise<any> => {
     return world.rowQuery(sql, params);
 });
 const executeRef = jest.fn(async (name: string, params: any): Promise<any> => {
+    if (name === 'pm_get_user_permission') return { success: true, data: [[{ jPermission: deniedCodes, jEnforced: deniedCodes }]] };
     if (name === 'assign_task_list') {
         const docs: string[] = JSON.parse(params.jBDids);
         return { success: true, data: [docs.flatMap((d) => (TASKS_OF[d] ?? []).map((nTaskid) => ({ nTaskid, cSubject: `task ${nTaskid}` })))] };
@@ -133,6 +143,7 @@ describe('coreapi assign/* reads and writes follow the documents\' case team (Ta
         world.gate.check.mockClear();
         failNextOwn = false;
         failOwnedTasks = false;
+        deniedCodes = [];
         process.env.CASE_ACCESS_ENFORCE = 'true';
     });
     afterEach(() => {
@@ -224,6 +235,14 @@ describe('coreapi assign/* reads and writes follow the documents\' case team (Ta
             expect((await read('viewTask', ENDED, [D_A])).status).toBe(403);
             failOwnedTasks = true;
             expect((await read('viewTask', CASE_ADMIN_B, [D_A])).body).toEqual(FAILED);
+        });
+
+        it('Workspace card: View tasks (TS) denied and switched on refuses with its key before the SP; denied alone does not', async () => {
+            deniedCodes = ['TS'];
+            const res = await read('viewTask', MEMBER, [D_A]);
+            expect(res.status).toBe(403);
+            expect(JSON.stringify(res.body)).toContain(WORK.VIEW_TASKS);
+            expect(spCalls('assign_task_list')).toEqual([]);
         });
     });
 

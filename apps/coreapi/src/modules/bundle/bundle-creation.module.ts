@@ -4,6 +4,7 @@ import { BundleCreationService } from '../../services/bundle/bundle-creation.ser
 import { SharedModule } from '../../shared/shared.module';
 import { JwtMiddleware } from '@app/global/middleware/jwt.middleware';
 import { AdminMiddleware } from '@app/global/middleware/admin.middleware';
+import { WorkspaceCardMiddleware } from '../workspace-card/workspace-card.middleware';
 import { RequestMethod } from '@nestjs/common';
 import {
     DocsColumnsMiddleware, DocsCopyMiddleware, DocsEditDetailsMiddleware, DocsFolderMiddleware, DocsImportTabsMiddleware,
@@ -107,5 +108,7 @@ export class BundleCreationModule implements NestModule {
         consumer.apply(DocsMoveMiddleware).forRoutes(post('movefiles'));
         consumer.apply(DocsCopyMiddleware).forRoutes(post('copyfiles'));
         consumer.apply(DocsImportTabsMiddleware).forRoutes(post('updatetabs'));
+        // Workspace card (plan 2026-12-13-workspace-card): the key of each Workspace write or task read, after the sign-in.
+        consumer.apply(WorkspaceCardMiddleware).forRoutes(AssignController);
     }
 }

@@ -17,6 +17,7 @@ import { TagController } from '../../controllers/tag/tag.controller';
 import { TagService } from '../../services/tag/tag.service';
 import { CaseAccessModule } from '@app/global/case-access';
 import { ReaderCardMiddleware } from '../reader-card/reader-card.middleware';
+import { WorkspaceCardMiddleware } from '../workspace-card/workspace-card.middleware';
 // import { TaskfgaService } from '../../services/fga/taskfga/taskfga.service';
 // import { FactFgaService } from '../../services/fact-fga/fact-fga.service';
 
@@ -45,6 +46,8 @@ export class IndividualModule implements NestModule {
         consumer
             .apply(ReaderCardMiddleware)
             .forRoutes(FactController, DocLinkController, { path: 'individual/gethyperlinkfile', method: RequestMethod.GET });
+        // Workspace card (plan 2026-12-13-workspace-card): the key of each Workspace write or task read, after the sign-in.
+        consumer.apply(WorkspaceCardMiddleware).forRoutes(TaskController, { path: 'fact/facttask', method: RequestMethod.GET });
 
     }
 }

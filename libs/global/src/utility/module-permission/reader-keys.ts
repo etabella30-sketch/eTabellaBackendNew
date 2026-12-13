@@ -1,7 +1,7 @@
-import { Logger } from '@nestjs/common';
-import { isModuleBlocked, ModulePermissionRow } from '@app/permissions';
-import { DbService } from '../../db/pg/db.service';
-import { CASE_KEY_SQL } from './case-keys';
+import {
+    ACTIVE_MEMBER_SQL, CARD_NOT_CHECKED, CardKeyDb, CardKeyRefusal, CardKeyRules, cardKeyRefused, cardKeyRefusal,
+    cardMemberKeyRefusal, cardNotChecked,
+} from './card-key-check';
 
 /**
  * Reader and analysis card (plan docs/superpowers/plans/2026-12-11-reader-and-analysis-card.md in the front-end repo,
@@ -14,9 +14,8 @@ import { CASE_KEY_SQL } from './case-keys';
  *    when the code is denied for the person AND its switch is on (@app/permissions isModuleBlocked). The Fact, QFact and
  *    DocLink writes FDW covers today also need FDW by that rule, on top of their own key.
  *  - A check that cannot be read refuses (503 "Try again").
+ * The check itself is shared with the other cards (card-key-check.ts).
  */
-const logger = new Logger('ReaderKeys');
-
 export const READER = Object.freeze({
     OPEN_DOCUMENTS: 'reader.open_documents_in_the_reader',
     FIND: 'reader.find_in_document',
@@ -111,99 +110,39 @@ const OLD_CODE_OF: Readonly<Record<string, 'AM' | 'FDW'>> = Object.freeze({
     [R.CAPTURE_QFACT]: 'FDW',
 });
 
-export const READER_NOT_CHECKED = 'Your permissions could not be checked. Try again.';
+/** The Reader card's rules for the shared check (card-key-check.ts). */
+export const READER_RULES: CardKeyRules = Object.freeze({
+    denied: READER_DENIED,
+    oldCodeOf: OLD_CODE_OF,
+    alsoNeeds: (key: string) => (READER_FDW_KEYS.has(key) ? 'FDW' : undefined),
+});
 
-export interface ReaderRefusal {
-    status: 403 | 503;
-    body: { msg: -1; value: string; message: string; cCode?: 'permission_denied'; cKey?: string };
-}
+export const READER_NOT_CHECKED = CARD_NOT_CHECKED;
+
+export type ReaderRefusal = CardKeyRefusal;
 
 /** The database port the check needs (DbService.rowQuery and executeRef). */
-export type ReaderKeyDb = Pick<DbService, 'rowQuery' | 'executeRef'>;
+export type ReaderKeyDb = CardKeyDb;
 
-const UUID_TEXT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const isId = (v: unknown): v is string => typeof v === 'string' && UUID_TEXT.test(v);
-
-export const readerKeyRefused = (key: string): ReaderRefusal => {
-    const sentence = (READER_DENIED as Record<string, string>)[key] ?? 'You do not have permission to do this in this case.';
-    return { status: 403, body: { msg: -1, value: sentence, message: sentence, cCode: 'permission_denied', cKey: key } };
-};
-export const readerNotChecked = (): ReaderRefusal =>
-    ({ status: 503, body: { msg: -1, value: 'Try again', message: READER_NOT_CHECKED } });
+export const readerKeyRefused = (key: string): ReaderRefusal => cardKeyRefused(READER_RULES, key);
+export const readerNotChecked = (): ReaderRefusal => cardNotChecked();
 
 /**
  * null when every one of `keys` is allowed for the person in the case; else the refusal of the first key that is not
  * (403 with its key and sentence), or 503 when a check cannot be read. Call it after the person is known (the token
  * user) and before any work; a super admin is let through by the caller.
  */
-export async function readerKeyRefusal(db: ReaderKeyDb, nCaseid: unknown, nUserid: unknown, keys: readonly string[]): Promise<ReaderRefusal | null> {
-    if (!keys.length) return null;
-    if (!isId(nCaseid) || !isId(nUserid)) return readerKeyRefused(keys[0]);
-
-    let row: ModulePermissionRow | null | undefined;
-    const moduleRow = async (): Promise<ModulePermissionRow | null | 'down'> => {
-        if (row !== undefined) return row;
-        try {
-            const res: any = await db.executeRef('pm_get_user_permission', { nCaseid, nMasterid: nUserid });
-            if (!res?.success) throw new Error(String(res?.error?.message ?? res?.error ?? 'no result'));
-            const r = res.data?.[0]?.[0];
-            row = r ? { jPermission: r.jPermission ?? null, jEnforced: r.jEnforced ?? [] } : null;
-            return row;
-        } catch (error) {
-            logger.error(`old-code read failed: ${(error as Error)?.message ?? error}`);
-            return 'down';
-        }
-    };
-    const keyOn = async (key: string): Promise<boolean | 'down'> => {
-        try {
-            const res: any = await db.rowQuery(CASE_KEY_SQL, [nCaseid, nUserid, key]);
-            if (!res?.success) throw new Error(String(res?.error?.message ?? res?.error ?? 'no result'));
-            return res.data?.[0]?.ok === true;
-        } catch (error) {
-            logger.error(`key check failed (${key}): ${(error as Error)?.message ?? error}`);
-            return 'down';
-        }
-    };
-
-    for (const key of keys) {
-        const code = OLD_CODE_OF[key];
-        if (code) {
-            const r = await moduleRow();
-            if (r === 'down') return readerNotChecked();
-            if (isModuleBlocked(r, code)) return readerKeyRefused(key);
-            continue;
-        }
-        const on = await keyOn(key);
-        if (on === 'down') return readerNotChecked();
-        if (!on) return readerKeyRefused(key);
-        if (READER_FDW_KEYS.has(key)) {
-            const r = await moduleRow();
-            if (r === 'down') return readerNotChecked();
-            if (isModuleBlocked(r, 'FDW')) return readerKeyRefused(key);
-        }
-    }
-    return null;
+export function readerKeyRefusal(db: ReaderKeyDb, nCaseid: unknown, nUserid: unknown, keys: readonly string[]): Promise<ReaderRefusal | null> {
+    return cardKeyRefusal(db, READER_RULES, nCaseid, nUserid, keys);
 }
 
-/** $1 case, $2 person: one row { ok } = the person holds an ACTIVE team row in the case (a member). */
-export const ACTIVE_MEMBER_SQL =
-    `SELECT EXISTS (SELECT 1 FROM "TeamRelation" WHERE "nCaseid" = $1::uuid AND "nUserid" = $2::uuid AND "cStatus" = 'A') AS ok`;
+export { ACTIVE_MEMBER_SQL };
 
 /**
  * readerKeyRefusal for a member of the case. A person with no active team row (a session assignee, whom the routes'
  * session rule lets do their own work) has no catalogue: they keep today's rule (plan: assignees unchanged), so null.
  * 503 when membership cannot be read.
  */
-export async function readerMemberKeyRefusal(db: ReaderKeyDb, nCaseid: unknown, nUserid: unknown, keys: readonly string[]): Promise<ReaderRefusal | null> {
-    if (!keys.length) return null;
-    if (!isId(nCaseid) || !isId(nUserid)) return readerKeyRefused(keys[0]);
-    try {
-        const res: any = await db.rowQuery(ACTIVE_MEMBER_SQL, [nCaseid, nUserid]);
-        if (!res?.success) throw new Error(String(res?.error?.message ?? res?.error ?? 'no result'));
-        if (res.data?.[0]?.ok !== true) return null;
-    } catch (error) {
-        logger.error(`membership read failed: ${(error as Error)?.message ?? error}`);
-        return readerNotChecked();
-    }
-    return readerKeyRefusal(db, nCaseid, nUserid, keys);
+export function readerMemberKeyRefusal(db: ReaderKeyDb, nCaseid: unknown, nUserid: unknown, keys: readonly string[]): Promise<ReaderRefusal | null> {
+    return cardMemberKeyRefusal(db, READER_RULES, nCaseid, nUserid, keys);
 }

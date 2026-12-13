@@ -351,8 +351,8 @@ function normalisedPath(url: string): string {
     return ('/' + path.split('/').filter(Boolean).join('/')).toLowerCase();
 }
 
-/** The route of `routes` a request is (METHOD and the end of its URL path, case-blind), or undefined. */
-export function matchReaderRoute(routes: readonly ReaderRoute[], method: string, url: string): ReaderRoute | undefined {
+/** The route of `routes` a request is (METHOD and the end of its URL path, case-blind), or undefined. Any card's table. */
+export function matchReaderRoute<T extends Pick<ReaderRoute, 'method' | 'path'>>(routes: readonly T[], method: string, url: string): T | undefined {
     const m = String(method ?? '').toUpperCase();
     const path = normalisedPath(url);
     return routes.find((r) => r.method === m && path.endsWith('/' + r.path.toLowerCase()));

@@ -6,6 +6,7 @@ import { WorkspaceService } from '../../services/workspace/workspace.service';
 import { SidenavController } from '../../controllers/sidenav/sidenav.controller';
 import { SidenavService } from '../../services/sidenav/sidenav.service';
 import { ReaderPrivateGroupsMiddleware } from '../reader-card/reader-card.middleware';
+import { WorkspaceCardMiddleware } from '../workspace-card/workspace-card.middleware';
 // import { ContactFgaService } from '../../services/contact-fga/contact-fga.service';
 // import { TaskfgaService } from '../../services/fga/taskfga/taskfga.service';
 
@@ -25,5 +26,7 @@ export class WorkspaceModule implements NestModule {
     // Reader and analysis card (2026-12-11): create / rename / delete a Private Analysis Group needs its key. After
     // JwtMiddleware, which sets the token user and req.isAdmin.
     consumer.apply(ReaderPrivateGroupsMiddleware).forRoutes({ path: 'workspace/private-groups', method: RequestMethod.POST });
+    // Workspace card (plan 2026-12-13-workspace-card): the key of each Workspace write or task read, after the sign-in.
+    consumer.apply(WorkspaceCardMiddleware).forRoutes(WorkspaceController, SidenavController);
   }
 }
