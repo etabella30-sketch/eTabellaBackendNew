@@ -1,0 +1,15 @@
+# Isolated-stack TEST image of realtime-server for the Realtime card (D8 a, 2026-12-13). Not a release build.
+# monorepo-base + main.js of `nest build realtime-server` from the worktree D:\etabella tech\be-iso-rtcard-2026-12-13
+# (commit 9683d0d79 = S0-S3). etabella-firebase.json was a stub {} at build time: no Firebase key is in this image.
+# Build (Git Bash): in the worktree, `printf '{}\n' > etabella-firebase.json && npx nest build realtime-server`; then a
+# context folder OUTSIDE the repository with this file (as Dockerfile), dist/apps/realtime-server/main.js and
+# docker/microservices/healthcheck.cjs; `docker build -t etabella-realtime-rtcard:<short commit> <context>`.
+# Run: compose.realtime.local.yml. Test image only: never tag it as a release image, never push it.
+FROM monorepo-base:latest
+WORKDIR /usr/src/app
+COPY main.js ./main.js
+COPY healthcheck.cjs ./healthcheck.cjs
+ENV NODE_OPTIONS=--unhandled-rejections=warn
+ENV NODE_ENV=docker
+HEALTHCHECK --interval=30s --timeout=5s --start-period=120s --retries=3 CMD ["node", "/usr/src/app/healthcheck.cjs"]
+CMD ["node", "/usr/src/app/main.js"]
