@@ -1,5 +1,7 @@
 import { DbService } from '@app/global/db/pg/db.service';
 import { notificationCopy, notificationTarget, notificationUuid } from '@app/global/utility/notifications/notification-message';
+import { ACT } from '@app/global/utility/module-permission/activity-keys';
+import { CASE_KEY_SQL } from '@app/global/utility/module-permission/case-keys';
 import { Injectable, Logger } from '@nestjs/common';
 import * as admin from 'firebase-admin';
 import { notificationReq, notificationRes } from '../../interfaces/notification.interface';
@@ -56,6 +58,10 @@ export class NotificationService {
     message = { ...message, ...notificationCopy(notificationTarget(message), message.cType, message as unknown as Record<string, unknown>) };
     const stored = await this.insertNotifacation(message);
     if (!stored.allowed || !stored.inserted) return true;
+    // Activity and notifications card D4 (a): a notice of a case is announced only when the recipient's Use notification
+    // inbox key is on there; it stays saved (the inbox shows it once the key is on). No answer means no announcement.
+    const caseId = notificationUuid(stored.target?.caseId) ?? notificationUuid(message.nCaseid);
+    if (caseId && !(await this.inboxOn(message.nUserid, caseId))) return true;
     const notice = {
       nNTid: stored.nNTid, nUserid: message.nUserid, cTitle: message.cTitle, cMsg: message.cMsg,
       cType: message.cType, cStatus: 'P', nCaseid: message.nCaseid, nFSid: message.nFSid,
@@ -73,6 +79,18 @@ export class NotificationService {
       WHERE "nNTid"=$1::uuid AND "nUserid"=$2::uuid`, [stored.nNTid, message.nUserid, push.msg === 1 ? 'C' : 'F']);
     if (!updated.success) this.logger.warn('A notification was saved but its push outcome could not be updated');
     return true;
+  }
+
+  /** Whether the recipient's Use notification inbox key is on in the case; false when it cannot be read. */
+  private async inboxOn(nUserid: string, nCaseid: string): Promise<boolean> {
+    try {
+      const res = await this.db.rowQuery(CASE_KEY_SQL, [nCaseid, nUserid, ACT.INBOX]);
+      if (res?.success) return res.data?.[0]?.ok === true;
+      this.logger.warn('The notification inbox key could not be read; the notice was saved but not announced');
+    } catch {
+      this.logger.warn('The notification inbox key could not be read; the notice was saved but not announced');
+    }
+    return false;
   }
 
   async insertNotifacation(message: notificationReq): Promise<any> {

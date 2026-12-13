@@ -1,5 +1,6 @@
 jest.mock('firebase-admin', () => ({ apps: [{}], messaging: jest.fn(), credential: { cert: jest.fn() }, initializeApp: jest.fn() }));
 import { NotificationService, NOTIFICATION_INSERT_SQL } from './notification.service';
+import { CASE_KEY_SQL } from '@app/global/utility/module-permission/case-keys';
 import { NotificationController } from '../../controllers/notification/notification.controller';
 
 const USER = '11111111-1111-4111-8111-111111111111';
@@ -10,7 +11,10 @@ const message = { nUserid: USER, nCaseid: CASE, cTitle: 'Shared', cMsg: 'A resou
 
 function fixture() {
   const db = { rowQuery: jest.fn().mockResolvedValue({ success: true, data: [] }) };
-  const service = new NotificationService(db as never);
+  // Activity card D4: the recipient's inbox key is on here (its own spec: notification.activity-card.spec.ts); the key
+  // read does not reach db.rowQuery, so the call order below is unchanged.
+  const keyOn = { success: true, data: [{ ok: true }] };
+  const service = new NotificationService({ rowQuery: (sql: string, p: unknown[]) => (sql === CASE_KEY_SQL ? keyOn : db.rowQuery(sql, p)) } as never);
   const socket = { to: jest.fn().mockReturnThis(), emit: jest.fn() };
   service.setServer(socket as never);
   const push = jest.spyOn(service, 'notification').mockResolvedValue({ msg: 1, res: 'sent' });
