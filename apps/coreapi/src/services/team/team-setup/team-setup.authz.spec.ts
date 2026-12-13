@@ -207,9 +207,9 @@ describe('TeamSetupService userbuilder / userdelete authorization', () => {
             expect(spCalls('user_team_management')).toHaveLength(1);
         });
 
-        it('case admin: other failures stay as they were', async () => {
+        it('case admin: other failures answer "Update failed", without the database\'s words (Workspace card W4)', async () => {
             teamStepFails('write failed');
-            expect(await service.userBuilder(memberEdit(), asUser)).toEqual({ msg: -1, value: 'Update failed', error: 'write failed' });
+            expect(await service.userBuilder(memberEdit(), asUser)).toEqual({ msg: -1, value: 'Update failed' });
         });
 
         it.each([

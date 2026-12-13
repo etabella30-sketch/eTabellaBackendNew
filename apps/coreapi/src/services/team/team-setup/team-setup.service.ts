@@ -11,6 +11,7 @@ import { EventLogService } from '@app/global/utility/event-log/event-log.service
 import { ACCESS_LIMIT_OLD_SQL, ACCESS_LIMIT_REFUSAL_CODES, writeAccessLimitAudit } from './access-limit-audit';
 import { ACCESS_LIMIT_DATE_RE, effectiveZone, readCaseZones, startOfNextDayUtc } from './access-limit-zone';
 import { AccessLimitListReq, AccessLimitSetReq, HighlightPrefsQuery, HighlightPrefsReq, HighlightPrefsRes, UiModeQuery } from '../../../interfaces/team-setup.interface';
+import { dbFailureReply } from '../../db-failure-reply';
 import { CaseMemberExportRow, CaseMemberFindReq, CaseMemberImportResultRow, CaseMembersBulkAddReq, CaseMembersBulkAddRes, CaseMembersExportReq, CaseMembersExportRes } from '../../../interfaces/team-setup.interface';
 import { anyAccessDay, todayInZone, toImportRows } from './case-members-import';
 import {
@@ -97,7 +98,7 @@ export class TeamSetupService {
         if (res.success) {
             return res.data[0][0];
         } else {
-            return { msg: -1, value: 'Creation failed', error: res.error }
+            return dbFailureReply(this.logger, 'teambuilder', 'Creation failed', res)
         }
     }
 
@@ -119,7 +120,7 @@ export class TeamSetupService {
             void announceCaseAccessChanged(this.kafka, null, []);
             return res.data[0][0];
         } else {
-            return { msg: -1, value: 'Deletion failed', error: res.error }
+            return dbFailureReply(this.logger, 'teambuilder', 'Deletion failed', res)
         }
     }
 
@@ -160,10 +161,10 @@ export class TeamSetupService {
                 }
                 return res.data[0][0];
             } else {
-                return { msg: -1, value: 'Creation failed', error: res.error }
+                return dbFailureReply(this.logger, 'userbuilder', 'Creation failed', res)
             }
         } catch (error) {
-            return { msg: -1, value: 'Creation failed', error: error }
+            return dbFailureReply(this.logger, 'userbuilder', 'Creation failed', error)
         }
 
     }
@@ -308,7 +309,7 @@ export class TeamSetupService {
             // Migration E review E1: a deadlock with a role change from the global page (40P01): nothing was written.
             return rolesBusy();
         }
-        return { msg: -1, value: 'Update failed', error: res.error };
+        return dbFailureReply(this.logger, 'user_team_management', 'Update failed', res);
     }
 
 
@@ -341,10 +342,10 @@ export class TeamSetupService {
                 void announceCaseAccessChanged(this.kafka, body.nCaseid, []);
                 return res.data[0][0];
             } else {
-                return { msg: -1, value: 'Update failed', error: res.error }
+                return dbFailureReply(this.logger, 'admin_case_teamsetup', 'Update failed', res)
             }
         } catch (error) {
-            return { msg: -1, value: 'Update failed', error: error }
+            return dbFailureReply(this.logger, 'admin_case_teamsetup', 'Update failed', error)
         }
 
     }
@@ -482,12 +483,12 @@ export class TeamSetupService {
         if (res.success) {
             return res.data[0][0];
         }
-        return { msg: -1, value: 'Failed to update UI mode', error: res.error };
+        return dbFailureReply(this.logger, 'user_case_uimode_set', 'Failed to update UI mode', res);
     }
 
     async getUiMode(query: UiModeQuery): Promise<UiModeRes> {
         const res = await this.db.executeRef('user_case_uimode_get', query);
-        if (!res.success) return { msg: -1, value: 'Could not read the current case mode', error: res.error };
+        if (!res.success) return dbFailureReply(this.logger, 'user_case_uimode_get', 'Could not read the current case mode', res);
         const row = res.data[0][0];
         // Workspace card D4 (plan 2026-12-13): a stored Advanced without Use Advanced mode is told as Essential.
         if (row?.msg === 1 && row.cUIMode === 'A') {
@@ -605,7 +606,7 @@ export class TeamSetupService {
             }
             return res.data[0][0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.logger, 'userbuilder', 'Failed to fetch', res)
         }
     }
 
