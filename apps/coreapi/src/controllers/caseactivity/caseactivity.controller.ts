@@ -34,9 +34,10 @@ export class CaseactivityController {
     }
 
 
+    /** Your own log, or anyone's to a super admin (activity card D5 a, finding Y1). */
     @Get('getuserlog')
-    async getUserlog(@Query() Query: UserLlogReq): Promise<any> {
-        return this.caseactivityService.getUserLog(Query);
+    async getUserlog(@Query() Query: UserLlogReq, @CallerIsAdmin() isAdmin?: boolean): Promise<any> {
+        return this.caseactivityService.getUserLog(Query, isAdmin);
     }
 
     @Get('getsessionls')

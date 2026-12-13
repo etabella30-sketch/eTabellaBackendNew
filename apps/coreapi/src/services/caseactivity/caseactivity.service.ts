@@ -1,9 +1,10 @@
-import { BadRequestException, ForbiddenException, Injectable, InternalServerErrorException, Logger } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, InternalServerErrorException, Logger, ServiceUnavailableException } from '@nestjs/common';
 import * as moment from 'moment-timezone';
 import { ATTENTION_ACCESS, ATTENTION_LIST, ATTENTION_SUMMARY } from './attention-documents.query';
 import { CaseLSReq, ConnectionsReq, dwdpathReq, ScanPaginationReq, UserLlogReq, UserLSReq } from '../../interfaces/caseactivity.interface';
 import { DbService } from '@app/global/db/pg/db.service';
-import { assertCaseAccessLimit, CaseAccessGateService } from '@app/global/case-access';
+import { assertCaseAccessLimit, CaseAccessGateService, lookupIsAdmin } from '@app/global/case-access';
+import { ACT, actAllowedCases, assertActKey } from '@app/global/utility/module-permission/activity-keys';
 import { ACTIVE_CASE_MEMBER_SQL, caseMemberParams, hasCaseMemberRow, isUuidText } from '@app/permissions';
 import { DownloadexcelService } from './downloadexcel/downloadexcel.service';
 import { parseCaseActivityDownload, resolveInsideAssets } from './caseactivity-download-path';
@@ -19,6 +20,9 @@ const caseRefused = () => ({ msg: -1, value: 'Case access required' });
 const checkFailed = () => ({ msg: -1, value: 'Could not check access to this file.' });
 const fileNotFound = () => ({ msg: -1, value: 'File not found.' });
 const downloadFailed = () => ({ msg: -1, value: 'Could not download the file.' });
+/** D5 (a), finding Y1: getuserlog shows a sign-in and activity log to its own person or to a super admin only. */
+export const OWN_LOG_ONLY = 'You can view only your own activity log.';
+const ownLogOnly = () => new ForbiddenException({ msg: -1, value: OWN_LOG_ONLY, message: OWN_LOG_ONLY, cCode: 'permission_denied' });
 
 @Injectable()
 export class CaseactivityService {
@@ -31,6 +35,13 @@ export class CaseactivityService {
         // Task 26 (class A, audit §4): then the access limit of the case (an ended member: 403 case_access_ended while
         // CASE_ACCESS_ENFORCE is on; a failed check 503), as the interceptor does for nCaseid; ATTENTION_ACCESS unchanged.
         await assertCaseAccessLimit(this.gate, this.db, query.nMasterid, [{ nCaseid: query.nCaseid }]);
+        // Activity card D1 (a): then View case activity in the case (403 with its sentence, 503 when it cannot be read).
+        await assertActKey(this.db, query.nMasterid, query.nCaseid, ACT.VIEW);
+    }
+
+    /** Activity card D7 (a): the old Case Activity Log routes ask View case activity in the case they name. */
+    private viewActivity(body: { nCaseid?: string; nMasterid?: string }): Promise<void> {
+        return assertActKey(this.db, body.nMasterid, body.nCaseid, ACT.VIEW);
     }
 
     async attentionSummary(query: Record<string, string>): Promise<any> {
@@ -93,13 +104,18 @@ export class CaseactivityService {
     async getCasels(body: CaseLSReq): Promise<any> {
         let res = await this.db.executeRef('activity_casels', body);
         if (res.success) {
-            return res.data[0];
+            // Activity card D7 (a): only the cases where View case activity is on (none listed when it cannot be read).
+            const rows: any[] = Array.isArray(res.data?.[0]) ? res.data[0] : [];
+            const allowed = await actAllowedCases(this.db, body.nMasterid, rows.map((r) => r?.nCaseid), ACT.VIEW);
+            if (allowed === 'down') throw new ServiceUnavailableException({ msg: -1, value: 'Try again', message: 'Your permissions could not be checked. Try again.' });
+            return rows.filter((r) => allowed.has(r?.nCaseid));
         } else {
             return { msg: -1, value: 'Failed to fetch', error: res.error }
         }
     }
 
     async getUserls(body: UserLSReq): Promise<any> {
+        await this.viewActivity(body);
         let res = await this.db.executeRef('activity_userls', body);
         if (res.success) {
             return res.data[0];
@@ -109,7 +125,19 @@ export class CaseactivityService {
     }
 
 
-    async getUserLog(body: UserLlogReq): Promise<any> {
+    /**
+     * D5 (a), finding Y1: et_activity_userlog returns any person's sign-in and activity log, so the caller (nMasterid,
+     * set by the sign-in middleware) must be that person or a super admin (`isAdmin` from the sign-in, else read from
+     * UserMaster); anyone else gets 403 before the function runs. Then View case activity in the named case (D7).
+     */
+    async getUserLog(body: UserLlogReq, isAdmin?: boolean): Promise<any> {
+        const self = typeof body.nUserid === 'string' && typeof body.nMasterid === 'string'
+            && body.nUserid.toLowerCase() === body.nMasterid.toLowerCase();
+        if (!self) {
+            const admin = isAdmin ?? (typeof body.nMasterid === 'string' && await lookupIsAdmin(this.db, body.nMasterid));
+            if (admin !== true) throw ownLogOnly();
+        }
+        await this.viewActivity(body);
         let res = await this.db.executeRef('activity_userLog', body);
         if (res.success) {
             return res.data[0];
@@ -119,6 +147,7 @@ export class CaseactivityService {
     }
 
     async getSessionls(body: UserLSReq): Promise<any> {
+        await this.viewActivity(body);
         let res = await this.db.executeRef('activity_session', body);
         if (res.success) {
             return res.data[0];
@@ -128,6 +157,7 @@ export class CaseactivityService {
     }
 
     async getConnections(body: ConnectionsReq): Promise<any> {
+        await this.viewActivity(body);
         body['ref'] = 2;
         let res = await this.db.executeRef('activity_connections', body);
         if (res.success) {
@@ -148,6 +178,7 @@ export class CaseactivityService {
     }
 
     async getScandata(body: UserLSReq): Promise<any> {
+        await this.viewActivity(body);
         let res = await this.db.executeRef('activity_scandata', body);
         if (res.success) {
             return res.data[0];
@@ -157,6 +188,7 @@ export class CaseactivityService {
     }
 
     async getScan_paginate(body: ScanPaginationReq): Promise<any> {
+        await this.viewActivity(body);
         let res = await this.db.executeRef('activity_paginate_scan', body);
         if (res.success) {
             return res.data[0];
@@ -167,6 +199,7 @@ export class CaseactivityService {
 
 
     async downlaodscan_paginate(body: ScanPaginationReq): Promise<any> {
+        await this.viewActivity(body);
         let res = await this.db.executeRef('activity_paginate_scandata', body);
         if (res.success) {
             const cPath = await this.generateExcel(body.nCaseid, res.data[0]);

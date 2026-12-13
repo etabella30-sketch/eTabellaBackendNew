@@ -4,6 +4,8 @@ import { draftRecoveryRecordKey } from '@app/global/db/redis-db/draft-recovery-k
 import { CASE_ACCESS_ADMIN_SQL } from '@app/global/case-access';
 import { CaseactivityService } from './caseactivity.service';
 import { ATTENTION_ACCESS, ATTENTION_LIST, ATTENTION_RECOVERY_DOCUMENT_ACCESS, ATTENTION_SUMMARY } from './attention-documents.query';
+import { CASE_KEY_SQL } from '@app/global/utility/module-permission/case-keys';
+import { ACTIVE_MEMBER_SQL } from '@app/global/utility/module-permission/card-key-check';
 import { DraftRecoveryService } from '../draft-recovery/draft-recovery.service';
 
 /*
@@ -33,6 +35,8 @@ function world() {
     if (sql === ATTENTION_RECOVERY_DOCUMENT_ACCESS) return { success: true, data: [{ allowed: true }] };
     if (sql === ATTENTION_SUMMARY) return { success: true, data: [{ documentsAddedToday: 1, documentsUpdatedYesterday: 0 }] };
     if (sql === ATTENTION_LIST) return { success: true, data: [{ total: 0, rows: [] }] };
+    // Activity card D1: View case activity is on here (its own spec: caseactivity.activity-card.spec.ts).
+    if (sql === ACTIVE_MEMBER_SQL || sql === CASE_KEY_SQL) return { success: true, data: [{ ok: true }] };
     return { success: false, error: 'unexpected SQL' };
   });
   const gate = {
