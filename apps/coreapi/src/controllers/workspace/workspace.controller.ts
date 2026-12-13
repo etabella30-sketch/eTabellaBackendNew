@@ -12,6 +12,7 @@ import {
   workspaceViewSaveMdl,
 } from '../../interfaces/workspace.interface';
 import { CaseAccessSessionRoute } from '@app/permissions';
+import { CallerIsAdmin } from '@app/global/case-access';
 
 @ApiBearerAuth('JWT')
 @ApiTags('workspace')
@@ -147,8 +148,8 @@ export class WorkspaceController {
 
   @Delete('views')
   @UsePipes(new ValidationPipe({ transform: true }))
-  async deleteView(@Body() body: workspaceViewDeleteMdl): Promise<any> {
-    return await this.workspaceservice.deleteView(body);
+  async deleteView(@Body() body: workspaceViewDeleteMdl, @CallerIsAdmin() isAdmin?: boolean): Promise<any> {
+    return await this.workspaceservice.deleteView(body, isAdmin);
   }
 
 }

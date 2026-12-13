@@ -14,12 +14,25 @@ import { factPermission, LOOKUP_FAILED, MAX_FACT_IDS } from '../fact/fact-access
 import { assignableTaskUsers, taskAccess } from '../task/task-access';
 import { FACT_EXPORT_ACCESS_SQL } from '@app/global/utility/data-export/type-source';
 import { WORKSPACE_DOCLINKS_SQL } from './workspace-doclinks.query';
+import {
+  CaseAccessGateService,
+  CaseAccessVerdict,
+  caseAccessException,
+  isCaseAccessEnforced,
+  lookupIsAdmin,
+} from '@app/global/case-access';
 
 /**
  * The stored case of each fact a task link names ($1 = the fact ids). Workspace card W3 (2026-12-13): a task is linked
  * only to facts of its own case, the rule fact create / update apply to jTasks (Task 31).
  */
 export const TASK_FACT_CASES_SQL = `SELECT f."nFSid"::text AS "nFSid", f."nCaseid"::text AS "nCaseid" FROM "FactMaster" f WHERE f."nFSid" = ANY($1::uuid[])`;
+
+/**
+ * The stored case of a saved view ($1 = nWVid). Workspace card W5 (2026-12-13): DELETE workspace/views names only the view,
+ * so the case access interceptor finds no case; deleteView checks this one instead.
+ */
+export const WORKSPACE_VIEW_CASE_SQL = `SELECT v."nCaseid"::text AS "nCaseid" FROM "WorkspaceView" v WHERE v."nWVid" = $1::uuid`;
 
 /** The refusal of a fact of another case (or a fact that does not exist). */
 export const TASK_FACT_OTHER_CASE = 'You can only link a task to facts of its own case';
@@ -31,7 +44,8 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 export class WorkspaceService {
 
 
-  constructor(private db: DbService, @Optional() private readonly kafka?: KafkaGlobalService
+  constructor(private db: DbService, @Optional() private readonly kafka?: KafkaGlobalService,
+    @Optional() private readonly gate?: CaseAccessGateService,
     // , private contactFgaService: ContactFgaService,
   ) {
 
@@ -251,8 +265,13 @@ export class WorkspaceService {
     return row;
   }
 
-  /** Soft delete; the SP answers `msg: -1` when the caller isn't the owner. */
-  async deleteView(body: workspaceViewDeleteMdl): Promise<any> {
+  /**
+   * Soft delete; the SP answers `msg: -1` when the caller isn't the owner. The request names only the view, so the
+   * case access interceptor finds no case: the view's own case is checked first, as GET / POST workspace/views are
+   * (Workspace card W5). `isAdmin` is the sign-in middleware's answer (CallerIsAdmin), read from UserMaster when absent.
+   */
+  async deleteView(body: workspaceViewDeleteMdl, isAdmin?: boolean): Promise<any> {
+    await this.assertViewCaseAccess(body.nWVid, body.nMasterid, isAdmin);
     const res = await this.db.executeRef('workspace_view_delete', { ...body });
     if (!res.success) {
       console.error('[workspace] deleteView failed', res.error);
@@ -261,6 +280,43 @@ export class WorkspaceService {
     return res.data?.[0]?.[0] ?? { msg: -1, value: 'Delete failed' };
   }
 
+
+  /**
+   * The case access check the interceptor runs on GET / POST workspace/views (@CaseAccessSessionRoute 'case'), for the
+   * view's stored case: a person with no active team row in it is refused unless assigned to a session of the case; with
+   * the access limit switched on, an ended access is refused too. A platform admin passes. A view that does not exist
+   * is left to the procedure (it deletes nothing). Any failed look-up, or no gate, is the interceptor's 503.
+   */
+  private async assertViewCaseAccess(nWVid: string, nMasterid: string | undefined, isAdmin: boolean | undefined): Promise<void> {
+    if (isAdmin === true) return;
+    const unavailable = () => caseAccessException({ kind: 'unavailable' })!;
+    let rows: any;
+    try {
+      rows = await this.db.rowQuery(WORKSPACE_VIEW_CASE_SQL, [nWVid]);
+    } catch {
+      rows = null;
+    }
+    if (!rows?.success || !Array.isArray(rows.data)) throw unavailable();
+    const nCaseid = rows.data[0]?.nCaseid;
+    if (typeof nCaseid !== 'string' || !nCaseid) return;
+    if (!this.gate || typeof nMasterid !== 'string' || !UUID_RE.test(nMasterid)) throw unavailable();
+    if (isAdmin === undefined && await lookupIsAdmin(this.db, nMasterid)) return;
+
+    const limit = isCaseAccessEnforced();
+    let verdict: CaseAccessVerdict;
+    try {
+      verdict = await this.gate.check({ userId: nMasterid, isAdmin: false }, [{ nCaseid }], {
+        noAccess: true,
+        assignment: 'case',
+        ...(limit ? {} : { limit: false }),
+      });
+    } catch {
+      verdict = { kind: 'unavailable' };
+    }
+    if (!limit && verdict.kind === 'ended') return;
+    const refusal = caseAccessException(verdict);
+    if (refusal) throw refusal;
+  }
 }
 
 /** Stable group references, columns and grouping must never travel in shared view metadata. */
