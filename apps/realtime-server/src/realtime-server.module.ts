@@ -29,6 +29,7 @@ import { IssueController } from './controllers/issue/issue.controller';
 import { ReaderCardMiddleware } from './middleware/reader-card.middleware';
 import { RealtimeCardMiddleware } from './middleware/realtime-card.middleware';
 import { WorkspaceCardMiddleware } from './middleware/workspace-card.middleware';
+import { PresentationCardMiddleware } from './middleware/presentation-card.middleware';
 import { IssueService } from './services/issue/issue.service';
 import { UsersService } from './services/users/users.service';
 import { AnnotTransferService } from './services/annot-transfer/annot-transfer.service';
@@ -185,6 +186,9 @@ export class RealtimeServerModule implements NestModule {
     // Realtime card (plan 2026-12-13): Quick Mark on the issue quick mark routes, Open the live feed on the live feed
     // reads. After the sign-in above; wired here only, so the venue box keeps today's rules.
     consumer.apply(RealtimeCardMiddleware).forRoutes(IssueController, FeedController, SessionController);
+    // Presentation card (plan 2026-12-13): View participants on the case participant list. After the sign-in above;
+    // a venue box relay keeps today's rules.
+    consumer.apply(PresentationCardMiddleware).forRoutes(CaseParticipantsController);
     consumer.apply(RealtimeAdminMiddleware).forRoutes(...SESSION_ADMIN_ROUTES, ...UPLOAD_ADMIN_ROUTES);
     consumer.apply(RealtimeVenueAuthMiddleware).forRoutes(SyncController, ...VENUE_SESSION_ROUTES);
     consumer.apply(RealtimeServiceOrAdminMiddleware).forRoutes(...SERVICE_OR_ADMIN_ROUTES);
