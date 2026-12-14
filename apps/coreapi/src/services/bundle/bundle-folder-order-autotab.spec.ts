@@ -3,7 +3,7 @@ import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 
 import {
-  autotabApplyReq, autotabPreviewReq, autotabUndoReq, folderOrderReq, folderOrderSaveReq, FOLDER_ORDER_MAX,
+  autotabApplyReq, autotabPreviewReq, autotabStartReq, autotabUndoReq, folderOrderReq, folderOrderSaveReq, FOLDER_ORDER_MAX,
 } from '../../interfaces/bundle.management';
 import { BundleCreationService } from './bundle-creation.service';
 
@@ -33,6 +33,7 @@ const saveGood = () => ({ ...orderGood(), jOrder: [id(2), id(1), id(3)] });
 const previewGood = () => ({ nCaseid: CASE, nSectionid: SECTION, nBundleid: FOLDER, nMasterid: USER });
 const applyGood = () => ({ ...previewGood(), cFingerprint: FINGERPRINT });
 const undoGood = () => ({ nCaseid: CASE, nRunid: RUN, nMasterid: USER });
+const startGood = () => ({ nCaseid: CASE, nSectionid: SECTION, nBundleid: FOLDER, nMasterid: USER });
 
 describe('folder order requests (GET folderorder, POST folderorder/reset, POST folderorder)', () => {
   it('accepts one folder of a section, or the top of the section when no parent folder is named', async () => {
@@ -130,6 +131,17 @@ describe('number tabs requests (POST autotab/preview, autotab/apply, autotab/und
     await refuses(autotabUndoReq, none, 'nRunid');
     await refuses(autotabUndoReq, { ...undoGood(), nSectionid: SECTION }, 'nSectionid');
   });
+
+  it('the start of a folder (POST autotab/start, R2 2026-12-14) names the case, the section and the folder, nothing else', async () => {
+    expect(await errorsOf(autotabStartReq, startGood())).toEqual([]);
+    for (const f of ['nCaseid', 'nSectionid', 'nBundleid']) {
+      const none: Record<string, unknown> = startGood();
+      delete none[f];
+      await refuses(autotabStartReq, none, f);
+      await refuses(autotabStartReq, { ...startGood(), [f]: 'x' }, f);
+    }
+    await refuses(autotabStartReq, { ...startGood(), cStart: 'DA2' }, 'cStart');
+  });
 });
 
 describe('BundleCreationService: folder order and number tabs', () => {
@@ -153,6 +165,7 @@ describe('BundleCreationService: folder order and number tabs', () => {
     ['autotabPreview', a => service.autotabPreview(plainToInstance(autotabPreviewReq, previewGood()), a), 'admin_autotab_preview', 'Failed to prepare the numbering'],
     ['autotabApply', a => service.autotabApply(plainToInstance(autotabApplyReq, applyGood()), a), 'admin_autotab_apply', 'Failed to save the tabs'],
     ['autotabUndo', a => service.autotabUndo(plainToInstance(autotabUndoReq, undoGood()), a), 'admin_autotab_undo', 'Failed to undo the numbering'],
+    ['autotabStart', a => service.autotabStart(plainToInstance(autotabStartReq, startGood()), a), 'admin_autotab_start', 'Failed to read the start'],
   ];
 
   it.each(routes)('%s refuses a user who is neither a super admin nor an admin of this case', async (_n, call) => {
@@ -177,6 +190,12 @@ describe('BundleCreationService: folder order and number tabs', () => {
     expect(await call(true)).toEqual({ msg: -1, value: failed });
     db.executeRef.mockResolvedValueOnce({ success: true, data: [[]] });
     expect(await call(true)).toEqual({ msg: -1, value: failed });
+  });
+
+  it('the start call hands the procedure exactly the case, the section, the folder and the user', async () => {
+    await service.autotabStart(plainToInstance(autotabStartReq, startGood()), true);
+    expect(db.executeRef).toHaveBeenLastCalledWith('admin_autotab_start',
+      { nCaseid: CASE, nSectionid: SECTION, nBundleid: FOLDER, nMasterid: USER });
   });
 
   it('folder order calls name the folder, or null for the top of the section', async () => {

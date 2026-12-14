@@ -108,6 +108,8 @@ export class BundleCreationModule implements NestModule {
         consumer.apply(DocsReferencesMiddleware).forRoutes(
             post('updatetab'), post('updatetag'),
             post('folderorder'), post('folderorder/reset'), post('autotab/preview'), post('autotab/apply'), post('autotab/undo'),
+            // the start the dialog fills in (R2 2026-12-14): read only, but only for whoever may number
+            post('autotab/start'),
         );
         consumer.apply(DocsColumnsMiddleware).forRoutes(post('updatedetails'));
         consumer.apply(DocsMoveMiddleware).forRoutes(post('movefiles'));

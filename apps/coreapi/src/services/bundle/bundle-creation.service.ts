@@ -1,7 +1,7 @@
 import { DbService } from '@app/global/db/pg/db.service';
 import { BadRequestException, ForbiddenException, Injectable, InternalServerErrorException, Optional } from '@nestjs/common';
 import { BundleDetailReq, BundleDetailRes, BundleLinksReq, BundleLinksRes, BundleReq, BundleRes, BundleSearchReq, BundleSearchRes, BundleIndexReq, BundleUploadReq, BundlesPermissionReq, BundlesPermissionRes, BundletabReq, BundletabRes, BundletagReq, BundletagRes, FileLinkReq, SectionReq, SectionRes, TeamUsersReq, TeamUsersRes, bundleTypesReq, bundleTypesRes, checkIssuetagReq, deleteRecentReq, deleteRecentRes, displayReq, filedataReq, filedataRes, pagginationReq, pagginationRes, recentFileReq, recentFileRes, shareSectionbundleReq, getbundleSharedReq, shareUserbundleReq, displayFilesReq, getFileids, getFiletypes, insertRecentReq, insertRecentRes, } from '../../interfaces/bundle.interface';
-import { BundleBuildReq, BundleBuildRes, DeleteBundlesReq, DeleteBundlesRes, downloadChangeSerialReq, downloadSFileReq, downloadSFileRes, FileRenameReq, FileRenameRes, PasteBundlesReq, PasteBundlesRes, PermissionReq, PermissionRes, SectionBuildReq, SectionBuildRes, UndoBundlesReq, UndoBundlesRes, updateBundleDetailReq, updateBundleDetailRes, updateBundleReq, updateBundleRes, updateTabReq, updateTabsReq, paginationOverviewReq, paginationFilesReq, PAGINATION_FILES_MAX, moveCopyFilesReq, MOVE_COPY_MAX, updateDetailsReq, updateDetailsFile, UPDATE_DETAILS_MAX, folderOrderReq, folderOrderSaveReq, autotabPreviewReq, autotabApplyReq, autotabUndoReq, UserSectionBuildReq, } from '../../interfaces/bundle.management';
+import { BundleBuildReq, BundleBuildRes, DeleteBundlesReq, DeleteBundlesRes, downloadChangeSerialReq, downloadSFileReq, downloadSFileRes, FileRenameReq, FileRenameRes, PasteBundlesReq, PasteBundlesRes, PermissionReq, PermissionRes, SectionBuildReq, SectionBuildRes, UndoBundlesReq, UndoBundlesRes, updateBundleDetailReq, updateBundleDetailRes, updateBundleReq, updateBundleRes, updateTabReq, updateTabsReq, paginationOverviewReq, paginationFilesReq, PAGINATION_FILES_MAX, moveCopyFilesReq, MOVE_COPY_MAX, updateDetailsReq, updateDetailsFile, UPDATE_DETAILS_MAX, folderOrderReq, folderOrderSaveReq, autotabPreviewReq, autotabApplyReq, autotabUndoReq, autotabStartReq, UserSectionBuildReq, } from '../../interfaces/bundle.management';
 import { Queue } from 'bull';
 import { InjectQueue } from '@nestjs/bull';
 import { LogService } from '@app/global/utility/log/log.service';
@@ -405,6 +405,16 @@ export class BundleCreationService {
     async autotabApply(body: autotabApplyReq, isSuperAdmin: boolean): Promise<Record<string, unknown>> {
         return this.adminDocsProcedure('admin_autotab_apply',
             { ...this.autotabParams(body), cFingerprint: body.cFingerprint, cSource: body.cSource ?? null }, isSuperAdmin, 'Failed to save the tabs');
+    }
+
+    /**
+     * POST bundles-creations/autotab/start (R2, owner 2026-12-14): the start the dialog fills in for one folder (read
+     * only): its last numbering's start while its reference still begins with it, else worked out from the reference.
+     */
+    async autotabStart(body: autotabStartReq, isSuperAdmin: boolean): Promise<Record<string, unknown>> {
+        return this.adminDocsProcedure('admin_autotab_start',
+            { nCaseid: body.nCaseid, nSectionid: body.nSectionid, nBundleid: body.nBundleid, nMasterid: body.nMasterid },
+            isSuperAdmin, 'Failed to read the start');
     }
 
     /** POST bundles-creations/autotab/undo: puts back the old tabs and references of one run, if nothing changed since. */

@@ -1,7 +1,7 @@
 import { Body, Controller, Get, Post, Query, Req, UseInterceptors } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { BundleCreationService } from '../../services/bundle/bundle-creation.service';
-import { BundleBuildReq, BundleBuildRes, DeleteBundlesReq, DeleteBundlesRes, FileRenameReq, FileRenameRes, PasteBundlesReq, PasteBundlesRes, PermissionReq, PermissionRes, SectionBuildReq, SectionBuildRes, UndoBundlesReq, updateBundleDetailReq, updateBundleDetailRes, updateBundleReq, updateBundleRes, updateTabReq, updateTabsReq, paginationOverviewReq, paginationFilesReq, updateDetailsReq, moveCopyFilesReq, folderOrderReq, folderOrderSaveReq, autotabPreviewReq, autotabApplyReq, autotabUndoReq, UserSectionBuildReq } from '../../interfaces/bundle.management';
+import { BundleBuildReq, BundleBuildRes, DeleteBundlesReq, DeleteBundlesRes, FileRenameReq, FileRenameRes, PasteBundlesReq, PasteBundlesRes, PermissionReq, PermissionRes, SectionBuildReq, SectionBuildRes, UndoBundlesReq, updateBundleDetailReq, updateBundleDetailRes, updateBundleReq, updateBundleRes, updateTabReq, updateTabsReq, paginationOverviewReq, paginationFilesReq, updateDetailsReq, moveCopyFilesReq, folderOrderReq, folderOrderSaveReq, autotabPreviewReq, autotabApplyReq, autotabUndoReq, autotabStartReq, UserSectionBuildReq } from '../../interfaces/bundle.management';
 import { deleteRecentReq, deleteRecentRes, insertRecentReq, insertRecentRes, shareSectionbundleReq } from '../../interfaces/bundle.interface';
 import { LogInterceptor } from '@app/global/interceptor/log.interceptor';
 import { ApiId } from '@app/global/decorator/apiid';
@@ -171,6 +171,12 @@ export class BundleCreationController {
         const res = await this.bundleService.autotabApply(body, !!req?.['isAdmin']);
         if (res?.['msg'] === 1) this.RCService.updateCache(body, ['bundledetail']);
         return res;
+    }
+
+    /** The start "Number tabs below…" fills in for one folder (its last start, kept by the server); nothing is saved. */
+    @Post('autotab/start')
+    async autotabStart(@Body() body: autotabStartReq, @Req() req: Record<string, unknown>): Promise<Record<string, unknown>> {
+        return this.bundleService.autotabStart(body, !!req?.['isAdmin']);
     }
 
     /** Undo one saved numbering run (only if nothing it changed was changed since). */

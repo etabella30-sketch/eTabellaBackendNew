@@ -665,7 +665,7 @@ export class autotabPreviewReq {
   @IsUUID()
   nBundleid: string;
 
-  @ApiProperty({ description: "The reference to start from; left out or '' = the folder's own reference", required: false })
+  @ApiProperty({ description: "The reference to start from; left out or '' = the folder's last start (et_autotab_start_for, R2 2026-12-14), else its own reference", required: false })
   @IsOptional()
   @IsString()
   @MaxLength(50)
@@ -726,6 +726,29 @@ export class autotabApplyReq extends autotabPreviewReq {
   @IsString()
   @MaxLength(200)
   cSource?: string;
+}
+
+/**
+ * POST bundles-creations/autotab/start (R2, owner 2026-12-14): the start "Number tabs below…" fills in for one folder,
+ * the folder's last start kept by the server (et_admin_autotab_start checks the case admin, the section and the folder).
+ */
+export class autotabStartReq {
+  @ApiProperty({ description: 'Case id', required: true })
+  @IsUUID()
+  nCaseid: string;
+
+  @ApiProperty({ description: 'Section (top folder) id', required: true })
+  @IsUUID()
+  nSectionid: string;
+
+  @ApiProperty({ description: 'The folder to number below', required: true })
+  @IsUUID()
+  nBundleid: string;
+
+  /** Set by the JWT middleware from the token. */
+  @IsOptional()
+  @IsUUID()
+  nMasterid?: string;
 }
 
 /** POST bundles-creations/autotab/undo: one saved numbering run of the case (et_admin_autotab_undo checks it is). */

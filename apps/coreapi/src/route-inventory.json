@@ -234,6 +234,7 @@
     "POST /assign/unassigntask",
     "POST /bundles-creations/autotab/apply",
     "POST /bundles-creations/autotab/preview",
+    "POST /bundles-creations/autotab/start",
     "POST /bundles-creations/autotab/undo",
     "POST /bundles-creations/bundlebuilder",
     "POST /bundles-creations/clearrecent",
