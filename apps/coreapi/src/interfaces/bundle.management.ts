@@ -630,6 +630,8 @@ export const AUTOTAB_SEPARATORS = ['auto', 'dot', 'none'] as const;
 export const AUTOTAB_COVERS = ['self', 'one'] as const;
 export const AUTOTAB_FILES = ['before', 'after'] as const;
 export const AUTOTAB_SCOPES = ['all', 'blank'] as const;
+/** 'counter': one running counter, depth ignored (DA2.1, DA2.2 …); 'level': by level (D13, D13.1, D13.1.1 …). */
+export const AUTOTAB_STYLES = ['counter', 'level'] as const;
 
 /**
  * POST bundles-creations/autotab/preview: number every live file below one folder from one running counter (nothing is
@@ -678,6 +680,11 @@ export class autotabPreviewReq {
   @IsOptional()
   @IsBoolean()
   bFolderRefs?: boolean;
+
+  @ApiProperty({ description: "'counter' (default): one running counter, depth ignored; 'level': a folder takes the next number in its parent and its contents go one level down", required: false })
+  @IsOptional()
+  @IsIn(AUTOTAB_STYLES as unknown as string[])
+  cStyle?: string;
 
   /** Set by the JWT middleware from the token. */
   @IsOptional()

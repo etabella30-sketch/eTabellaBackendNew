@@ -364,7 +364,7 @@ export class BundleCreationService {
     /** The options given, and only those: a value left out takes et_autotab_request's default. */
     private autotabParams(body: autotabPreviewReq): Record<string, unknown> {
         const out: Record<string, unknown> = { nCaseid: body.nCaseid, nSectionid: body.nSectionid, nBundleid: body.nBundleid, nMasterid: body.nMasterid };
-        for (const k of ['cStart', 'cSeparator', 'cCover', 'cFiles', 'cScope', 'bFolderRefs'] as const) {
+        for (const k of ['cStart', 'cSeparator', 'cCover', 'cFiles', 'cScope', 'bFolderRefs', 'cStyle'] as const) {
             if (body[k] !== undefined) out[k] = body[k];
         }
         return out;
