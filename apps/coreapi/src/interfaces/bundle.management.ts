@@ -519,10 +519,16 @@ export class updateTabsReq {
 }
 
 
-/** Most rows (files + folders) one "Edit columns" save may send (et_admin_update_bundle_details checks it again). */
-export const UPDATE_DETAILS_MAX = 500;
+/**
+ * Most rows (files + folders) one "Edit columns" or batch file save may send: 3,000, the most files one batch file
+ * holds (500 before migration 2026-12-14 batch_file_details; et_admin_update_bundle_details checks it again).
+ */
+export const UPDATE_DETAILS_MAX = 3000;
 
-/** One file of an "Edit columns" save: a column left out is not changed; '' clears Tab, Exhibit no. and Date. */
+/**
+ * One file of an "Edit columns" or batch file save: a column left out is not changed; '' clears Tab, Exhibit no., Date,
+ * Description and Author. Lengths: the column sizes.
+ */
 export class updateDetailsFile {
   @IsUUID()
   nBundledetailid: string;
@@ -539,6 +545,14 @@ export class updateDetailsFile {
   /** Free text, as the server has always kept it. */
   @IsOptional() @IsString() @MaxLength(250)
   dIntrestDt?: string;
+
+  /** BundleDetail.cDesc (since migration 2026-12-14 batch_file_details). */
+  @IsOptional() @IsString() @MaxLength(1000)
+  cDescription?: string;
+
+  /** BundleDetail.cAuthor (since migration 2026-12-14 batch_file_details). */
+  @IsOptional() @IsString() @MaxLength(250)
+  cAuthor?: string;
 }
 
 /** One folder of an "Edit columns" save: its reference (the Bundle column of its files). */
@@ -550,7 +564,7 @@ export class updateDetailsFolder {
   cBundletag: string;
 }
 
-/** POST bundles-creations/updatedetails: Bundle, Tab, Name, Exhibit no. and Date of many rows of one section at once. */
+/** POST bundles-creations/updatedetails: Bundle, Tab, Name, Exhibit no., Date, Description and Author of many rows of one section at once. */
 export class updateDetailsReq {
   @ApiProperty({ description: 'Case id', required: true })
   @IsUUID()

@@ -311,7 +311,8 @@ export class BundleCreationService {
 
 
     /**
-     * Admin > Case > Documents "Edit columns": Bundle (folder reference), Tab, Name, Exhibit no. and Date of many rows of
+     * Admin > Case > Documents "Edit columns" and the batch file in Excel: Bundle (folder reference), Tab, Name, Exhibit
+     * no., Date, Description and Author (the last two since migration 2026-12-14 batch_file_details) of many rows of
      * one section, all or nothing. Only a super admin or an admin of this case may; et_admin_update_bundle_details checks
      * it again, keeps everything in the section, refuses clashing names and logs every change in the batch log.
      */
@@ -330,7 +331,7 @@ export class BundleCreationService {
         }
         const pick = (f: updateDetailsFile) => {
             const out: Record<string, string> = { nBundledetailid: f.nBundledetailid };
-            for (const k of ['cTab', 'cFilename', 'cExhibitno', 'dIntrestDt'] as const) if (typeof f[k] === 'string') out[k] = f[k];
+            for (const k of ['cTab', 'cFilename', 'cExhibitno', 'dIntrestDt', 'cDescription', 'cAuthor'] as const) if (typeof f[k] === 'string') out[k] = f[k];
             return out;
         };
         const res = await this.db.executeRef('admin_update_bundle_details', {

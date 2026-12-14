@@ -24,14 +24,14 @@ const good = () => ({
   nSectionid: SECTION,
   jFiles: [
     { nBundledetailid: id(1), cTab: '7', cFilename: 'One.pdf' },
-    { nBundledetailid: id(2), cExhibitno: '', dIntrestDt: '2025-02-03' },
+    { nBundledetailid: id(2), cExhibitno: '', dIntrestDt: '2025-02-03', cDescription: 'Opening speech', cAuthor: '' },
   ],
   jFolders: [{ nBundleid: id(9), cBundletag: 'A2' }],
   nMasterid: USER,
 });
 
 describe('POST bundles-creations/updatedetails — request', () => {
-  it('accepts files with any of the five columns, folders with a reference, and either list empty', async () => {
+  it('accepts files with any of the seven columns, folders with a reference, and either list empty', async () => {
     expect(await errorsOf(good())).toEqual([]);
     expect(await errorsOf({ ...good(), jFolders: [] })).toEqual([]);
     expect(await errorsOf({ ...good(), jFiles: [] })).toEqual([]);
@@ -58,8 +58,23 @@ describe('POST bundles-creations/updatedetails — request', () => {
     expect((await errorsOf({ ...good(), jFiles: many })).some(e => e.startsWith('jFiles'))).toBe(true);
   });
 
-  it('refuses any other field: no description, author, status or path can be set this way', async () => {
-    for (const extra of [{ cDescription: 'x' }, { cAuthor: 'x' }, { cStatus: 'D' }, { cPath: 'x' }]) {
+  it('takes Description and Author too (batch file in Excel, owner 2026-12-14), up to their column sizes', async () => {
+    const f = (extra: Record<string, unknown>) => ({ ...good(), jFiles: [{ nBundledetailid: id(1), ...extra }] });
+    expect(await errorsOf(f({ cDescription: 'x'.repeat(1000), cAuthor: 'x'.repeat(250) }))).toEqual([]);
+    expect(await errorsOf(f({ cDescription: '', cAuthor: '' }))).toEqual([]);
+    expect((await errorsOf(f({ cDescription: 'x'.repeat(1001) }))).some(e => e.includes('cDescription'))).toBe(true);
+    expect((await errorsOf(f({ cAuthor: 'x'.repeat(251) }))).some(e => e.includes('cAuthor'))).toBe(true);
+    expect((await errorsOf(f({ cAuthor: 7 }))).some(e => e.includes('cAuthor'))).toBe(true);
+  });
+
+  it('takes up to 3,000 rows at once (one batch file), no more', async () => {
+    expect(UPDATE_DETAILS_MAX).toBe(3000);
+    const most = Array.from({ length: UPDATE_DETAILS_MAX }, (_, i) => ({ nBundledetailid: id(i), cTab: 'A' }));
+    expect(await errorsOf({ ...good(), jFiles: most, jFolders: [] })).toEqual([]);
+  });
+
+  it('refuses any other field: no status, path, page numbers or kind can be set this way', async () => {
+    for (const extra of [{ cStatus: 'D' }, { cPath: 'x' }, { cRefpage: '1-2' }, { cFiletype: 'PDF' }, { cDesc: 'x' }]) {
       expect((await errorsOf({ ...good(), jFiles: [{ nBundledetailid: id(1), ...extra }] })).length).toBeGreaterThan(0);
     }
     expect((await errorsOf({ ...good(), jFolders: [{ nBundleid: id(9), cBundlename: 'x' }] })).length).toBeGreaterThan(0);
@@ -102,7 +117,7 @@ describe('BundleCreationService.updateFileDetails', () => {
       cSource: null,
       jFiles: [
         { nBundledetailid: id(1), cTab: '7', cFilename: 'One.pdf' },
-        { nBundledetailid: id(2), cExhibitno: '', dIntrestDt: '2025-02-03' },
+        { nBundledetailid: id(2), cExhibitno: '', dIntrestDt: '2025-02-03', cDescription: 'Opening speech', cAuthor: '' },
       ],
       jFolders: [{ nBundleid: id(9), cBundletag: 'A2' }],
     });
