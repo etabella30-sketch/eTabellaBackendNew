@@ -2,7 +2,7 @@ import { IsItUUID } from "@app/global/decorator/is-uuid-nullable.decorator";
 import { ApiProperty } from "@nestjs/swagger";
 import { is } from "cheerio/lib/api/traversing";
 import { Transform, Type } from "class-transformer";
-import { ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsIn, IsNotEmpty, IsNumber, IsOptional, IsString, IsUUID, MaxLength, ValidateNested } from "class-validator";
+import { ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsIn, IsNotEmpty, IsNumber, IsOptional, IsString, IsUUID, Matches, MaxLength, ValidateNested } from "class-validator";
 
 
 export class SectionBuildReq {
@@ -582,6 +582,138 @@ export class updateDetailsReq {
   cSource?: string;
 
   @IsItUUID()
+  nMasterid?: string;
+}
+
+
+/**
+ * Admin > Case > Documents "Arrange sub-folders" (plan qa-reports/tab-reference-assign-2026-12-14): the sub-folders of
+ * one folder, or of the top of a section when nParentBundleid is left out. GET bundles-creations/folderorder and POST
+ * bundles-creations/folderorder/reset; et_admin_folder_order_get / _reset check the case admin, the section and the
+ * folder again.
+ */
+export class folderOrderReq {
+  @ApiProperty({ description: 'Case id', required: true })
+  @IsUUID()
+  nCaseid: string;
+
+  @ApiProperty({ description: 'Section (top folder) id', required: true })
+  @IsUUID()
+  nSectionid: string;
+
+  @ApiProperty({ description: 'The folder whose sub-folders are meant; left out = the top of the section', required: false })
+  @IsOptional()
+  @IsUUID()
+  nParentBundleid?: string;
+
+  /** Set by the JWT middleware from the token. */
+  @IsOptional()
+  @IsUUID()
+  nMasterid?: string;
+}
+
+/** Most sub-folders one "Arrange sub-folders" save may name (et_admin_folder_order_save checks it again). */
+export const FOLDER_ORDER_MAX = 10000;
+
+/** POST bundles-creations/folderorder: the new order of the sub-folders, exactly the current ones, each once. */
+export class folderOrderSaveReq extends folderOrderReq {
+  @ApiProperty({ description: 'The sub-folder ids in their new order', required: true, type: [String] })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(FOLDER_ORDER_MAX)
+  @IsUUID('all', { each: true })
+  jOrder: string[];
+}
+
+/** The options of "Number tabs below this folder"; a value left out takes the procedure's default (first one). */
+export const AUTOTAB_SEPARATORS = ['auto', 'dot', 'none'] as const;
+export const AUTOTAB_COVERS = ['self', 'one'] as const;
+export const AUTOTAB_FILES = ['before', 'after'] as const;
+export const AUTOTAB_SCOPES = ['all', 'blank'] as const;
+
+/**
+ * POST bundles-creations/autotab/preview: number every live file below one folder from one running counter (nothing is
+ * saved). et_admin_autotab_preview checks the case admin, the section and the folder again.
+ */
+export class autotabPreviewReq {
+  @ApiProperty({ description: 'Case id', required: true })
+  @IsUUID()
+  nCaseid: string;
+
+  @ApiProperty({ description: 'Section (top folder) id', required: true })
+  @IsUUID()
+  nSectionid: string;
+
+  @ApiProperty({ description: 'The folder to number below', required: true })
+  @IsUUID()
+  nBundleid: string;
+
+  @ApiProperty({ description: "The reference to start from; left out or '' = the folder's own reference", required: false })
+  @IsOptional()
+  @IsString()
+  @MaxLength(50)
+  cStart?: string;
+
+  @ApiProperty({ description: "'auto' (a dot after a digit), 'dot' or 'none'", required: false })
+  @IsOptional()
+  @IsIn(AUTOTAB_SEPARATORS as unknown as string[])
+  cSeparator?: string;
+
+  @ApiProperty({ description: "'self': the first file gets the start reference itself; 'one': it gets .1", required: false })
+  @IsOptional()
+  @IsIn(AUTOTAB_COVERS as unknown as string[])
+  cCover?: string;
+
+  @ApiProperty({ description: "'before': a folder's own files come before its sub-folders; 'after': after them", required: false })
+  @IsOptional()
+  @IsIn(AUTOTAB_FILES as unknown as string[])
+  cFiles?: string;
+
+  @ApiProperty({ description: "'all' files, or only the 'blank' ones (files without a tab)", required: false })
+  @IsOptional()
+  @IsIn(AUTOTAB_SCOPES as unknown as string[])
+  cScope?: string;
+
+  @ApiProperty({ description: 'Also set the folder references (default true)', required: false })
+  @IsOptional()
+  @IsBoolean()
+  bFolderRefs?: boolean;
+
+  /** Set by the JWT middleware from the token. */
+  @IsOptional()
+  @IsUUID()
+  nMasterid?: string;
+}
+
+/**
+ * POST bundles-creations/autotab/apply: the preview's request and the fingerprint it gave. et_admin_autotab_apply numbers
+ * again and saves only if the result is still exactly the one previewed (no new clash, nothing changed since).
+ */
+export class autotabApplyReq extends autotabPreviewReq {
+  @ApiProperty({ description: 'cFingerprint of the preview being saved', required: true })
+  @Matches(/^[0-9a-f]{32}$/)
+  cFingerprint: string;
+
+  @ApiProperty({ description: 'Where the change came from, kept in the batch log', required: false })
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  cSource?: string;
+}
+
+/** POST bundles-creations/autotab/undo: one saved numbering run of the case (et_admin_autotab_undo checks it is). */
+export class autotabUndoReq {
+  @ApiProperty({ description: 'Case id', required: true })
+  @IsUUID()
+  nCaseid: string;
+
+  @ApiProperty({ description: 'nRunid the apply answered', required: true })
+  @IsUUID()
+  nRunid: string;
+
+  /** Set by the JWT middleware from the token. */
+  @IsOptional()
+  @IsUUID()
   nMasterid?: string;
 }
 

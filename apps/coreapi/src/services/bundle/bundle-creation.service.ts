@@ -1,7 +1,7 @@
 import { DbService } from '@app/global/db/pg/db.service';
 import { BadRequestException, ForbiddenException, Injectable, InternalServerErrorException, Optional } from '@nestjs/common';
 import { BundleDetailReq, BundleDetailRes, BundleLinksReq, BundleLinksRes, BundleReq, BundleRes, BundleSearchReq, BundleSearchRes, BundleIndexReq, BundleUploadReq, BundlesPermissionReq, BundlesPermissionRes, BundletabReq, BundletabRes, BundletagReq, BundletagRes, FileLinkReq, SectionReq, SectionRes, TeamUsersReq, TeamUsersRes, bundleTypesReq, bundleTypesRes, checkIssuetagReq, deleteRecentReq, deleteRecentRes, displayReq, filedataReq, filedataRes, pagginationReq, pagginationRes, recentFileReq, recentFileRes, shareSectionbundleReq, getbundleSharedReq, shareUserbundleReq, displayFilesReq, getFileids, getFiletypes, insertRecentReq, insertRecentRes, } from '../../interfaces/bundle.interface';
-import { BundleBuildReq, BundleBuildRes, DeleteBundlesReq, DeleteBundlesRes, downloadChangeSerialReq, downloadSFileReq, downloadSFileRes, FileRenameReq, FileRenameRes, PasteBundlesReq, PasteBundlesRes, PermissionReq, PermissionRes, SectionBuildReq, SectionBuildRes, UndoBundlesReq, UndoBundlesRes, updateBundleDetailReq, updateBundleDetailRes, updateBundleReq, updateBundleRes, updateTabReq, updateTabsReq, paginationOverviewReq, paginationFilesReq, PAGINATION_FILES_MAX, moveCopyFilesReq, MOVE_COPY_MAX, updateDetailsReq, updateDetailsFile, UPDATE_DETAILS_MAX, UserSectionBuildReq, } from '../../interfaces/bundle.management';
+import { BundleBuildReq, BundleBuildRes, DeleteBundlesReq, DeleteBundlesRes, downloadChangeSerialReq, downloadSFileReq, downloadSFileRes, FileRenameReq, FileRenameRes, PasteBundlesReq, PasteBundlesRes, PermissionReq, PermissionRes, SectionBuildReq, SectionBuildRes, UndoBundlesReq, UndoBundlesRes, updateBundleDetailReq, updateBundleDetailRes, updateBundleReq, updateBundleRes, updateTabReq, updateTabsReq, paginationOverviewReq, paginationFilesReq, PAGINATION_FILES_MAX, moveCopyFilesReq, MOVE_COPY_MAX, updateDetailsReq, updateDetailsFile, UPDATE_DETAILS_MAX, folderOrderReq, folderOrderSaveReq, autotabPreviewReq, autotabApplyReq, autotabUndoReq, UserSectionBuildReq, } from '../../interfaces/bundle.management';
 import { Queue } from 'bull';
 import { InjectQueue } from '@nestjs/bull';
 import { LogService } from '@app/global/utility/log/log.service';
@@ -337,6 +337,73 @@ export class BundleCreationService {
         });
         const row = res.success ? res.data?.[0]?.[0] : null;
         return row ?? { msg: -1, value: 'Failed to save the changes' };
+    }
+
+
+    /**
+     * Admin > Case > Documents "Arrange sub-folders" and "Number tabs below this folder" (plan
+     * qa-reports/tab-reference-assign-2026-12-14, migration 2026-12-14_folder_order_autotab): only a super admin or an
+     * admin of this case may; the procedure checks it again with the section and the folder, and answers msg 1 or msg -1
+     * with the reason. `failed` is the answer when the call itself fails.
+     */
+    private async adminDocsProcedure(key: string, params: Record<string, unknown>, isSuperAdmin: boolean, failed: string): Promise<Record<string, unknown>> {
+        const nCaseid = params['nCaseid'] as string;
+        const nMasterid = params['nMasterid'] as string | undefined;
+        if (!isSuperAdmin && !(nMasterid && await isCaseAdmin(this.db, nCaseid, nMasterid))) {
+            throw new ForbiddenException({ msg: -1, value: 'Case Admin rights required' });
+        }
+        const res = await this.db.executeRef(key, params);
+        const row = res.success ? res.data?.[0]?.[0] : null;
+        return row ?? { msg: -1, value: failed };
+    }
+
+    private folderOrderParams(body: folderOrderReq): Record<string, unknown> {
+        return { nCaseid: body.nCaseid, nSectionid: body.nSectionid, nParentBundleid: body.nParentBundleid ?? null, nMasterid: body.nMasterid };
+    }
+
+    /** The options given, and only those: a value left out takes et_autotab_request's default. */
+    private autotabParams(body: autotabPreviewReq): Record<string, unknown> {
+        const out: Record<string, unknown> = { nCaseid: body.nCaseid, nSectionid: body.nSectionid, nBundleid: body.nBundleid, nMasterid: body.nMasterid };
+        for (const k of ['cStart', 'cSeparator', 'cCover', 'cFiles', 'cScope', 'bFolderRefs'] as const) {
+            if (body[k] !== undefined) out[k] = body[k];
+        }
+        return out;
+    }
+
+    /** GET bundles-creations/folderorder: the sub-folders of one folder in their order (saved order, else smart A-Z). */
+    async folderOrder(query: folderOrderReq, isSuperAdmin: boolean): Promise<Record<string, unknown>> {
+        return this.adminDocsProcedure('admin_folder_order_get', this.folderOrderParams(query), isSuperAdmin, 'Failed to read the folder order');
+    }
+
+    /** POST bundles-creations/folderorder: save the order of the sub-folders (exactly the current ones, each once). */
+    async saveFolderOrder(body: folderOrderSaveReq, isSuperAdmin: boolean): Promise<Record<string, unknown>> {
+        const ids = body.jOrder.map(i => i.toLowerCase());
+        if (new Set(ids).size !== ids.length) {
+            throw new BadRequestException({ msg: -1, value: 'The same folder is listed more than once.' });
+        }
+        return this.adminDocsProcedure('admin_folder_order_save', { ...this.folderOrderParams(body), jOrder: body.jOrder }, isSuperAdmin, 'Failed to save the folder order');
+    }
+
+    /** POST bundles-creations/folderorder/reset: back to smart A-Z (the saved order is kept, switched off, and logged). */
+    async resetFolderOrder(body: folderOrderReq, isSuperAdmin: boolean): Promise<Record<string, unknown>> {
+        return this.adminDocsProcedure('admin_folder_order_reset', this.folderOrderParams(body), isSuperAdmin, 'Failed to reset the folder order');
+    }
+
+    /** POST bundles-creations/autotab/preview: the new tab of every file and folder below the folder; nothing saved. */
+    async autotabPreview(body: autotabPreviewReq, isSuperAdmin: boolean): Promise<Record<string, unknown>> {
+        return this.adminDocsProcedure('admin_autotab_preview', this.autotabParams(body), isSuperAdmin, 'Failed to prepare the numbering');
+    }
+
+    /** POST bundles-creations/autotab/apply: saves the preview with this fingerprint, only if it is still exactly that. */
+    async autotabApply(body: autotabApplyReq, isSuperAdmin: boolean): Promise<Record<string, unknown>> {
+        return this.adminDocsProcedure('admin_autotab_apply',
+            { ...this.autotabParams(body), cFingerprint: body.cFingerprint, cSource: body.cSource ?? null }, isSuperAdmin, 'Failed to save the tabs');
+    }
+
+    /** POST bundles-creations/autotab/undo: puts back the old tabs and references of one run, if nothing changed since. */
+    async autotabUndo(body: autotabUndoReq, isSuperAdmin: boolean): Promise<Record<string, unknown>> {
+        return this.adminDocsProcedure('admin_autotab_undo',
+            { nCaseid: body.nCaseid, nRunid: body.nRunid, nMasterid: body.nMasterid }, isSuperAdmin, 'Failed to undo the numbering');
     }
 
 

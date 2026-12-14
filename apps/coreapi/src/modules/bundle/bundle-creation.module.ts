@@ -103,7 +103,12 @@ export class BundleCreationModule implements NestModule {
         consumer.apply(DocsFolderMiddleware).forRoutes(post('bundlebuilder'));
         consumer.apply(DocsRenameFileMiddleware).forRoutes(post('renamefile'));
         consumer.apply(DocsEditDetailsMiddleware).forRoutes(post('updatebundledetail'));
-        consumer.apply(DocsReferencesMiddleware).forRoutes(post('updatetab'), post('updatetag'));
+        // Arrange sub-folders and Number tabs below a folder (plan tab-reference-assign-2026-12-14, owner D5): the same key.
+        // GET folderorder is read only: a super admin or case admin of the case (service + procedure), as the tree itself.
+        consumer.apply(DocsReferencesMiddleware).forRoutes(
+            post('updatetab'), post('updatetag'),
+            post('folderorder'), post('folderorder/reset'), post('autotab/preview'), post('autotab/apply'), post('autotab/undo'),
+        );
         consumer.apply(DocsColumnsMiddleware).forRoutes(post('updatedetails'));
         consumer.apply(DocsMoveMiddleware).forRoutes(post('movefiles'));
         consumer.apply(DocsCopyMiddleware).forRoutes(post('copyfiles'));

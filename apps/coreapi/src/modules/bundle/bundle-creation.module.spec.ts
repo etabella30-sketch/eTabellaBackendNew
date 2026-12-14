@@ -56,7 +56,9 @@ describe('BundleCreationModule middleware (Documents card, plan 2026-12-11-docum
         [DocsFolderMiddleware, ['bundlebuilder']],
         [DocsRenameFileMiddleware, ['renamefile']],
         [DocsEditDetailsMiddleware, ['updatebundledetail']],
-        [DocsReferencesMiddleware, ['updatetab', 'updatetag']],
+        // Arrange sub-folders and Number tabs below a folder (plan tab-reference-assign-2026-12-14, owner D5): the key of
+        // tab and folder references, as updatetab / updatetag. GET folderorder (read only) needs a case admin, as the tree.
+        [DocsReferencesMiddleware, ['updatetab', 'updatetag', 'folderorder', 'folderorder/reset', 'autotab/preview', 'autotab/apply', 'autotab/undo']],
         [DocsColumnsMiddleware, ['updatedetails']],
         [DocsMoveMiddleware, ['movefiles']],
         [DocsCopyMiddleware, ['copyfiles']],
