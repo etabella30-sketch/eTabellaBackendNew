@@ -213,7 +213,13 @@ export class BundleCreationService {
 
 
     async updateBundleTag(body: updateBundleReq): Promise<updateBundleRes> {
-        let res = await this.db.executeRef('admin_update_bundle_tag', body);
+        // owner 2026-12-14: a blank reference takes the folder's reference away. The query builder turns a null text
+        // value (c…) into '', so the field is left out: the procedure reads null and the folder has no reference (never
+        // ''). Auto numbers every folder and file below from the reference, so it needs one.
+        const blank = typeof body.cBundletag === 'string' && body.cBundletag.trim() === '';
+        if (blank && body.bisAutoassign) return { msg: -1, value: 'Give the reference to number from.' };
+        const { cBundletag: _blank, ...withoutReference } = body;
+        let res = await this.db.executeRef('admin_update_bundle_tag', blank ? withoutReference : body);
         if (res.success) {
             return res.data[0][0];
         } else {

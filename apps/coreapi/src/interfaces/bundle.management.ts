@@ -382,9 +382,8 @@ export class updateBundleReq {
   @IsItUUID()
   nBundleid?: string;
 
-  @ApiProperty({ example: '', description: 'Bundle tag', required: true })
+  @ApiProperty({ example: '', description: "Bundle tag; '' (blank) takes the folder's reference away (owner 2026-12-14)", required: true })
   @IsString()
-  @IsNotEmpty()
   cBundletag: string;
 
   @ApiProperty({ example: false, description: 'Bundle tag', required: true })
