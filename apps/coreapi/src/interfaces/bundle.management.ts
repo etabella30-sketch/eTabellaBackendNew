@@ -632,6 +632,8 @@ export const AUTOTAB_FILES = ['before', 'after'] as const;
 export const AUTOTAB_SCOPES = ['all', 'blank'] as const;
 /** 'counter': one running counter, depth ignored (DA2.1, DA2.2 …); 'level': by level (D13, D13.1, D13.1.1 …). */
 export const AUTOTAB_STYLES = ['counter', 'level'] as const;
+/** By level only: 'all' every level (D13.1.1); 'top' the top level, then one sequence inside each top folder (D13.1, D13.2 …). */
+export const AUTOTAB_LEVELS = ['all', 'top'] as const;
 
 /**
  * POST bundles-creations/autotab/preview: number every live file below one folder from one running counter (nothing is
@@ -685,6 +687,11 @@ export class autotabPreviewReq {
   @IsOptional()
   @IsIn(AUTOTAB_STYLES as unknown as string[])
   cStyle?: string;
+
+  @ApiProperty({ description: "By level only: 'all' (default) every level; 'top' the start folder's files and folders by level, then everything inside each of its folders, however deep, one sequence (D13.1, D13.2 …)", required: false })
+  @IsOptional()
+  @IsIn(AUTOTAB_LEVELS as unknown as string[])
+  cLevels?: string;
 
   /** Set by the JWT middleware from the token. */
   @IsOptional()

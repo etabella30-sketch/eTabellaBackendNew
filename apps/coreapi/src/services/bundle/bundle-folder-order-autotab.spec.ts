@@ -101,6 +101,16 @@ describe('number tabs requests (POST autotab/preview, autotab/apply, autotab/und
     await refuses(autotabApplyReq, { ...applyGood(), cStyle: 'LEVEL' }, 'cStyle');
   });
 
+  it("by level, every level or top level only (2026-12-14); any other is refused (the procedure refuses 'top' by one counter)", async () => {
+    expect(await errorsOf(autotabPreviewReq, { ...previewGood(), cStyle: 'level', cLevels: 'all' })).toEqual([]);
+    expect(await errorsOf(autotabPreviewReq, { ...previewGood(), cStyle: 'level', cLevels: 'top' })).toEqual([]);
+    expect(await errorsOf(autotabApplyReq, { ...applyGood(), cStyle: 'level', cLevels: 'top' })).toEqual([]);
+    await refuses(autotabPreviewReq, { ...previewGood(), cStyle: 'level', cLevels: 'first' }, 'cLevels');
+    await refuses(autotabPreviewReq, { ...previewGood(), cStyle: 'level', cLevels: '' }, 'cLevels');
+    await refuses(autotabPreviewReq, { ...previewGood(), cStyle: 'level', cLevels: 1 }, 'cLevels');
+    await refuses(autotabApplyReq, { ...applyGood(), cStyle: 'level', cLevels: 'TOP' }, 'cLevels');
+  });
+
   it('an apply is the preview request with the fingerprint the preview gave (32 hex digits)', async () => {
     expect(await errorsOf(autotabApplyReq, applyGood())).toEqual([]);
     expect(await errorsOf(autotabApplyReq, { ...applyGood(), cScope: 'blank', cSource: 'Number tabs' })).toEqual([]);
@@ -213,6 +223,17 @@ describe('BundleCreationService: folder order and number tabs', () => {
     expect(db.executeRef).toHaveBeenLastCalledWith('admin_autotab_apply', expect.objectContaining({ cStyle: 'level', cFingerprint: FINGERPRINT }));
     await service.autotabPreview(plainToInstance(autotabPreviewReq, previewGood()), true);
     expect(db.executeRef.mock.calls.at(-1)?.[1]).not.toHaveProperty('cStyle');
+  });
+
+  it('top level only is sent with the style, to the preview and the apply; left out, it is not sent', async () => {
+    await service.autotabPreview(plainToInstance(autotabPreviewReq, { ...previewGood(), cStyle: 'level', cLevels: 'top' }), true);
+    expect(db.executeRef).toHaveBeenLastCalledWith('admin_autotab_preview',
+      { nCaseid: CASE, nSectionid: SECTION, nBundleid: FOLDER, nMasterid: USER, cStyle: 'level', cLevels: 'top' });
+    await service.autotabApply(plainToInstance(autotabApplyReq, { ...applyGood(), cStyle: 'level', cLevels: 'top' }), true);
+    expect(db.executeRef).toHaveBeenLastCalledWith('admin_autotab_apply',
+      expect.objectContaining({ cStyle: 'level', cLevels: 'top', cFingerprint: FINGERPRINT }));
+    await service.autotabPreview(plainToInstance(autotabPreviewReq, { ...previewGood(), cStyle: 'level' }), true);
+    expect(db.executeRef.mock.calls.at(-1)?.[1]).not.toHaveProperty('cLevels');
   });
 
   it('an apply sends the same request as its preview, the fingerprint and where it came from', async () => {
