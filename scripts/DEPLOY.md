@@ -148,7 +148,7 @@ pm2 restart export
 pm2 status
 ```
 
-The other 11 microservices (`authapi`, `indexapi`, `pagination`, `download`, `presentation`, `upload`, `hyperlink`, `socket-app`, `batchfile`, `ocrbatch`, `sfu`) are **not affected** and do not need restart.
+The other 10 microservices (`authapi`, `indexapi`, `pagination`, `download`, `presentation`, `upload`, `hyperlink`, `socket-app`, `ocrbatch`, `sfu`) are **not affected** and do not need restart.
 
 ### 7. Smoke-test on the deployed environment
 

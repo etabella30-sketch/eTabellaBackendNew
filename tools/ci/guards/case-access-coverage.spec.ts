@@ -14,7 +14,6 @@ import { PresentationModule } from 'apps/presentation/src/presentation.module';
 import { DownloadapiModule } from 'apps/downloadapi/src/downloadapi.module';
 import { PaginationModule } from 'apps/pagination/src/pagination.module';
 import { HyperlinkModule } from 'apps/hyperlink/src/hyperlink.module';
-import { BatchfileModule } from 'apps/batchfile/src/batchfile.module';
 import { SfuModule } from 'apps/sfu/src/sfu.module';
 import { DownloadModule } from 'apps/download/src/download.module';
 import { ExportModule } from 'apps/export/src/export.module';
@@ -47,7 +46,7 @@ type Coverage = 'direct' | 'resolved' | 'none' | 'uncovered';
 type CoverageFile = Record<string, Record<string, Coverage>>;
 
 /** Apps whose root module provides CaseAccessInterceptor (the apps' module specs pin that). */
-const INTERCEPTED = new Set(['coreapi', 'realtime-server', 'indexapi', 'presentation', 'downloadapi', 'pagination', 'hyperlink', 'batchfile', 'sfu', 'download', 'export']);
+const INTERCEPTED = new Set(['coreapi', 'realtime-server', 'indexapi', 'presentation', 'downloadapi', 'pagination', 'hyperlink', 'sfu', 'download', 'export']);
 /** Apps whose handlers also run explicit case-limit helpers (download and export also run the interceptor, for the shared /common and /email routes; upload runs none). */
 const HELPER_APPS = new Set(['download', 'export', 'upload', 'downloadapi']);
 
@@ -59,7 +58,6 @@ const APPS: Record<string, unknown> = {
   downloadapi: DownloadapiModule,
   pagination: PaginationModule,
   hyperlink: HyperlinkModule,
-  batchfile: BatchfileModule,
   sfu: SfuModule,
   download: DownloadModule,
   export: ExportModule,
@@ -80,8 +78,6 @@ const LIMIT_HELPERS = [
  * must be in the file (more than one where one route takes several paths, as navigation/sharedusers' three types).
  */
 const CHUNKS_SERVICE = 'apps/upload/src/services/chunks-upload/chunks-upload.service.ts';
-const BATCH_SERVICE = 'apps/batchfile/src/services/batch/batch.service.ts';
-const BATCH_LIMIT = 'return assertCaseAccessLimit(this.gate, this.db, nMasterid, [{ nCaseid }]);';
 const CASEACTIVITY_SERVICE = 'apps/coreapi/src/services/caseactivity/caseactivity.service.ts';
 const DRAFT_RECOVERY_SERVICE = 'apps/coreapi/src/services/draft-recovery/draft-recovery.service.ts';
 const COREAPI_FACT_SERVICE = 'apps/coreapi/src/services/fact/fact.service.ts';
@@ -250,21 +246,6 @@ const EXPLICIT_CHECKS: Record<string, Record<string, [string, string, ...string[
   },
   presentation: {
     'DELETE /present/setup/scheduleDelete': ['apps/presentation/src/controllers/setup/setup.controller.ts', "assertCanChangeCaseObject(this.gate, this.db, 'presentSchedule'"],
-  },
-  // Task 20: a batch log read by its own id (BatchModule, mounted by batchfile and indexapi alike).
-  batchfile: {
-    'GET /batch/getbatchlogdetail': ['apps/batchfile/src/controllers/batch/batch.controller.ts', "assertCanReadCaseObjects(this.gate, this.db, query?.nMasterid, [{ kind: 'batchLog'"],
-    // Task 26 (class A, audit §4): caseFileAccess (KEY_CASE_ACCESS_SQL, unchanged) already requires a member of the
-    // case cPath names, or a platform admin; the service then runs the access limit of that case.
-    'GET /batch/download': [BATCH_SERVICE, 'await this.assertWithinLimit(query.nMasterid, access.nCaseid);', BATCH_LIMIT],
-    'GET /batch/uploadedfilecols': [BATCH_SERVICE, 'await this.assertWithinLimit(nMasterid, access.nCaseid);', BATCH_LIMIT],
-  },
-  indexapi: {
-    'GET /batch/getbatchlogdetail': ['apps/batchfile/src/controllers/batch/batch.controller.ts', "assertCanReadCaseObjects(this.gate, this.db, query?.nMasterid, [{ kind: 'batchLog'"],
-    // Task 26 (class A, audit §4): caseFileAccess (KEY_CASE_ACCESS_SQL, unchanged) already requires a member of the
-    // case cPath names, or a platform admin; the service then runs the access limit of that case.
-    'GET /batch/download': [BATCH_SERVICE, 'await this.assertWithinLimit(query.nMasterid, access.nCaseid);', BATCH_LIMIT],
-    'GET /batch/uploadedfilecols': [BATCH_SERVICE, 'await this.assertWithinLimit(nMasterid, access.nCaseid);', BATCH_LIMIT],
   },
   // Task 23: the request names an export file only (t_<cTransid>_<owner>.pdf). The handler's helper resolves the
   // transcript's session and case from the server's own rows, runs the session rule, then the access limit of that case
@@ -544,11 +525,10 @@ describe('case access coverage: committed classification', () => {
  */
 const PHASE_A_NO_CHECK: Record<string, string[]> = {
   'realtime-server': ['DELETE /issue/deleteCategory', 'GET /bundles/bundledetail', 'GET /bundles/bundledetail-search', 'GET /bundles/filedata', 'GET /bundles/folder-search', 'GET /bundles/index', 'GET /bundles/sections', 'GET /bundles/usersections', 'GET /feed/annotations', 'GET /issue/GetHighlightList', 'GET /issue/all/facts/list', 'GET /issue/detail', 'GET /issue/getIssueAnnotationList', 'GET /issue/getIssueCategorylist', 'GET /issue/getIssueDetailByIssueId', 'GET /issue/issuedetail/annotations', 'GET /issue/issuelist', 'GET /issue/issuelist_V2', 'GET /issue/navigate/checkdata', 'GET /issue/qfacts/list', 'GET /issue/qmarks/list', 'GET /marknav/all', 'GET /marknav/doclinks', 'GET /marknav/factbycompany', 'GET /marknav/factcompanylist', 'GET /marknav/factlinklist', 'GET /marknav/factlist', 'GET /marknav/marknavteamusers', 'GET /marknav/quickmarklist', 'GET /session/SessionDataV2', 'GET /session/activesession', 'GET /session/getassigned', 'GET /session/getlivesessionbycaseid', 'GET /session/searchusers', 'GET /session/sessiondata', 'GET /session/teamsusers', 'POST /bundles/bundle', 'POST /case-tuple/updates', 'POST /issue/getIssueAnnot', 'POST /issue/getannotationofpages', 'POST /issue/qfact/claim/sequence', 'POST /issue/qfact/sequence', 'POST /issue/setdefault', 'POST /issue/updateHighlightIssueIds'],
-  'batchfile': ['GET /batch/filecolumns', 'GET /batch/getbatchlog', 'POST /batch/getbatchfile'],
   'export': ['GET /common/getannotations', 'GET /common/getissuelist', 'GET /email/getattechment'],
   'download': ['GET /common/getannotations', 'GET /common/getissuelist', 'GET /email/getattechment'],
   'coreapi': ['GET /assign/checkassignbundleexists', 'GET /assign/viewcustombundle', 'GET /bundles/bundle_links', 'GET /bundles/bundledetail', 'GET /bundles/bundledetail-search', 'GET /bundles/bundlepermissions', 'GET /bundles/bundletab', 'GET /bundles/bundletag', 'GET /bundles/bundletypes', 'GET /bundles/checkissuetag', 'GET /bundles/download_selected_files', 'GET /bundles/download_update_serial', 'GET /bundles/file_links', 'GET /bundles/filedata', 'GET /bundles/folder-search', 'GET /bundles/getBundleparentids', 'GET /bundles/get_fileids', 'GET /bundles/get_filetypes', 'GET /bundles/getbundleshared', 'GET /bundles/getbundlesharedusers', 'GET /bundles/getdisplaycontact', 'GET /bundles/getdisplayfiles', 'GET /bundles/getdisplayissue', 'GET /bundles/getdisplaytag', 'GET /bundles/getoutgoingshared', 'GET /bundles/getshareduserby_bundleid', 'GET /bundles/index', 'GET /bundles/locationshare/users', 'GET /bundles/paginationdata', 'GET /bundles/searched-bundles', 'GET /bundles/sections', 'GET /bundles/teamsusers', 'GET /bundles/uploadsections', 'GET /bundles/usersections', 'GET /case/caseinfo', 'GET /caseactivity/downlaodscan_paginate', 'GET /caseactivity/getBundledata', 'GET /caseactivity/getBundlesizes', 'GET /caseactivity/getConnections', 'GET /caseactivity/getScandata', 'GET /caseactivity/getStoragedata', 'GET /caseactivity/getsessionls', 'GET /caseactivity/getuserlog', 'GET /caseactivity/getuserls', 'GET /caseactivity/scan_paginate', 'GET /common/getannotations', 'GET /common/getissuelist', 'GET /contact/contactfiles', 'GET /contact/getcompanylist', 'GET /contact/getcontact/caseroles', 'GET /contact/getcontact/companylist', 'GET /contact/getcontactlist', 'GET /contact/getcontactrole', 'GET /contact/mentiontag/exists', 'GET /email/getattechment', 'GET /individual/gethyperlinkfile', 'GET /individual/gettab', 'GET /individual/globannots', 'GET /individual/incomming/doclinks', 'GET /individual/incomming/factlinks', 'GET /individual/locationshare/sharedusers', 'GET /individual/outgoing/doclinks', 'GET /individual/outgoing/factlinks', 'GET /individual/toolbar/data', 'GET /marknav/all', 'GET /marknav/doclinks', 'GET /marknav/factbycompany', 'GET /marknav/factcompanylist', 'GET /marknav/factlinklist', 'GET /marknav/factlist', 'GET /marknav/quickmarklist', 'GET /navigation/all', 'GET /navigation/alllinks/list', 'GET /navigation/checknavigationdata', 'GET /navigation/doclinks', 'GET /navigation/factbycompany', 'GET /navigation/factcompanylist', 'GET /navigation/factlinklist', 'GET /navigation/factlist', 'GET /navigation/facttasks', 'GET /navigation/filetasks', 'GET /navigation/filter/destination', 'GET /navigation/filter/docinfo', 'GET /navigation/filter/incomming', 'GET /navigation/filter/outgoing', 'GET /navigation/filter/webinfo', 'GET /navigation/weblinks', 'GET /permission/permissionlist', 'GET /sidenav/contact/filecontacts', 'GET /sidenav/facts/issues', 'GET /sidenav/file/tasks', 'GET /sidenav/filetask/files', 'GET /sidenav/tasksbyissue', 'GET /team-data/assignedusers', 'GET /team-data/getuserdetail', 'GET /team-data/rolelist', 'GET /team-data/teamcolor', 'GET /team-data/teamcombo', 'GET /team-data/userlist', 'GET /upload/bundle', 'GET /upload/casedetail', 'GET /upload/sectiondetail', 'GET /upload/uploaddetail', 'GET /upload/uploadfilter', 'GET /upload/uploadsummary', 'GET /weblink/getwebData', 'GET /workspace/contacts', 'GET /workspace/doclinks/list', 'GET /workspace/facts/files', 'GET /workspace/facts/issues', 'GET /workspace/facts/list', 'GET /workspace/issues', 'GET /workspace/organize', 'GET /workspace/participants/companies', 'GET /workspace/participants/factlinks', 'GET /workspace/participants/list', 'GET /workspace/tasks/list', 'GET /workspace/tasks/users', 'POST /assign/bundlesassignment', 'POST /assign/bundlesunassignment', 'POST /assign/custombundlesassignment', 'POST /bundles-creations/bundlebuilder', 'POST /bundles-creations/copybundles', 'POST /bundles-creations/cutbundles', 'POST /bundles-creations/deletebundles', 'POST /bundles-creations/renamefile', 'POST /bundles-creations/sectionbuilder', 'POST /bundles-creations/setpermission', 'POST /bundles-creations/undobundles', 'POST /bundles-creations/updatebundledetail', 'POST /bundles-creations/updatetab', 'POST /bundles-creations/updatetag', 'POST /bundles/bundle', 'POST /case/casebuilder', 'POST /contact/case/contactbuilder', 'POST /contact/casecontact/rolebuilder', 'POST /contact/companybuilder', 'POST /contact/contactbuilder', 'POST /contact/contactrolebuilder', 'POST /fact/factdelete', 'POST /individual/updaterotation', 'POST /individual/updatesharelink', 'POST /upload/checkduplicacy', 'POST /workspace/tasks/factlink'],
-  'indexapi': ['GET /batch/filecolumns', 'GET /batch/getbatchlog', 'POST /batch/getbatchfile', 'POST /generateindex/indexdata'],
+  'indexapi': ['POST /generateindex/indexdata'],
 };
 
 const SESSION_SCOPE: Record<string, string[]> = {
@@ -603,7 +583,8 @@ describe('case access membership (Task 31, review C2)', () => {
         if (kind !== 'direct' && kind !== 'resolved') open.push(`${app}: ${route} (${kind})`);
       }
     }
-    expect(count).toBe(201);
+    // 201 in the phase-A inventory, less the 6 batch/* rows removed with the legacy batch-file service (2026-12-14).
+    expect(count).toBe(195);
     expect(open).toEqual([]);
   });
 

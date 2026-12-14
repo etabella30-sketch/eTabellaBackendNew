@@ -5,7 +5,6 @@ import { CaseAccessInterceptor, CaseAccessModule } from '@app/global/case-access
 import { IndexapiController } from './indexapi.controller';
 import { IndexapiService } from './indexapi.service';
 import { GenerateindexModule } from './modules/generateindex.module';
-import { BatchModule } from 'apps/batchfile/src/modules/batch/batch.module';
 import { BullModule } from '@nestjs/bull';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { WinstonConfigModule } from '@app/global/modules/winston.module';
@@ -50,7 +49,7 @@ import { KafkaModule } from '@app/global/modules/kafka.module';
            }),
          },
        ]),*/
-    GenerateindexModule, BatchModule,
+    GenerateindexModule,
     BullModule.forRootAsync({
       imports: [ConfigModule],
       inject: [ConfigService],

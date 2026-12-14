@@ -414,17 +414,6 @@ services:
       args: { APP_NAME: pagination }
     ports: ["5007:5007"]
 
-  batchfile:
-    <<: *service-defaults
-    image: etabella-batchfile:latest
-    container_name: etabella-batchfile
-    hostname: batchfile
-    build:
-      context: ..
-      dockerfile: docker/microservices/service.Dockerfile
-      args: { APP_NAME: batchfile }
-    ports: ["5008:5008"]
-
   export:
     <<: *service-defaults
     image: etabella-export:latest
@@ -569,8 +558,6 @@ services:
       indexapi:
         condition: service_healthy
       pagination:
-        condition: service_healthy
-      batchfile:
         condition: service_healthy
       export:
         condition: service_healthy

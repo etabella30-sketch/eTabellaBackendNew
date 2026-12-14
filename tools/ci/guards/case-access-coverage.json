@@ -549,13 +549,6 @@
     "PUT /issue/updateIssueDetail": "direct"
   },
   "indexapi": {
-    "GET /batch/download": "resolved",
-    "GET /batch/filecolumns": "direct",
-    "GET /batch/getbatchlog": "direct",
-    "GET /batch/getbatchlogdetail": "resolved",
-    "GET /batch/uploadedfilecols": "resolved",
-    "POST /batch/getbatchfile": "direct",
-    "POST /batch/uploadbatchfile": "direct",
     "POST /generateindex/indexdata": "direct"
   },
   "presentation": {
@@ -631,15 +624,6 @@
     "POST /deephyperlink": "direct",
     "POST /indexhyperlink": "direct",
     "POST /starthyperlink": "direct"
-  },
-  "batchfile": {
-    "GET /batch/download": "resolved",
-    "GET /batch/filecolumns": "direct",
-    "GET /batch/getbatchlog": "direct",
-    "GET /batch/getbatchlogdetail": "resolved",
-    "GET /batch/uploadedfilecols": "resolved",
-    "POST /batch/getbatchfile": "direct",
-    "POST /batch/uploadbatchfile": "direct"
   },
   "sfu": {
     "GET /": "none",

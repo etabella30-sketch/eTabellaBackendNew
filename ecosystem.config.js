@@ -171,23 +171,6 @@ module.exports = {
       }
     },
     {
-      name: 'batchfile',
-      script: './apps/batchfile/main.js',
-      autorestart: true,
-      watch: false,
-      max_memory_restart: '1G',
-      instances: 'max', // 'max' to use all CPUs or set a specific number of instances
-      exec_mode: 'cluster', // 'cluster' mode to run multiple instances of the same app
-      env: {
-        NODE_ENV: 'development',
-        // Define development environment variables or load them
-      },
-      env_production: {
-        NODE_ENV: 'production',
-        // Define production environment variables or load them
-      }
-    },
-    {
       name: 'realtime-server',
       script: './apps/realtime-server/main.js',
       autorestart: true,

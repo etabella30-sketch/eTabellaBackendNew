@@ -31,7 +31,6 @@
     "global": [
       "authapi",
       "backup",
-      "batchfile",
       "coreapi",
       "download",
       "downloadapi",
@@ -48,7 +47,6 @@
     ],
     "mipl-queue": [],
     "permissions": [
-      "batchfile",
       "coreapi",
       "export",
       "hyperlink",

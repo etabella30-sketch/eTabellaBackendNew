@@ -13,7 +13,7 @@ const APPS_DIR = path.resolve(__dirname, '../../../../../apps');
 
 /** Apps whose main.ts installs the shared guard from libs/global. */
 const SHARED_GUARD_APPS = [
-  'authapi', 'batchfile', 'download', 'downloadapi', 'export', 'hyperlink', 'indexapi',
+  'authapi', 'download', 'downloadapi', 'export', 'hyperlink', 'indexapi',
   'pagination', 'presentation', 'sfu', 'upload', 'socket-app', 'realtime',
 ];
 /** Apps that install an app-specific guard of the same kind. */
