@@ -1,6 +1,7 @@
 -- =====================================================================================================================
--- APPLIED to the ISOLATED test database only (2026-12-15). NOT APPLIED to etabella_tech_uuid: the owner said
--- "iso now, prod later" — production needs the owner's separate yes for this exact script.
+-- APPLIED to the ISOLATED test database (2026-12-15) and, on the owner's "Yes, apply on prod", to etabella_tech_uuid
+-- on 2026-12-15 19:45 IST. Function md5 before 1590812766708655e8b3f65eba718ead (the 2026-12-07 version), after
+-- 7324ed8392335072280ec51762da5871 (same as the tested isolated copy); Paginationtask/PTaskDetail rows unchanged.
 --
 -- Pagination dialog redesign (owner prototype 2026-12-15): what the stamp shows. A whole-section run
 -- (et_pagination_section_filedata, 2026-12-07) keeps only the style keys fs, ft, fc, bc, cb, position, isHide of the
