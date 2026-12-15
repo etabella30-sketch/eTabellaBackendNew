@@ -97,6 +97,40 @@ describe('unsafeDocumentListQuery (bundledetail / bundledetail-search)', () => {
   it('leaves the search text alone: the procedures escape it themselves', () => {
     expect(unsafeDocumentListQuery({ ...ok, cSearch: "it's (a) test; -- ok" })).toBeNull();
   });
+
+  // Search 2026-12-15: the Advanced Search fields and the date range reach et_bundledetail_search as cFields, dFrom and
+  // dTo. The procedure quotes every field value itself (quote_literal) and takes only five column names, so any
+  // characters pass in a value, but only those five keys, text values and real dates pass at all.
+  it('passes the Advanced Search fields with any characters in their values, and a date range', () => {
+    const cFields = JSON.stringify({ cTab: 'A3', cFilename: "Tribunal's order, (no. 2)", cExhibitno: 'C-228', cDesc: '50% -- ok', cAuthor: '' });
+    expect(unsafeDocumentListQuery({ ...ok, cFields })).toBeNull();
+    expect(unsafeDocumentListQuery({ ...ok, cFields: { cTab: 'A3' } })).toBeNull();
+    expect(unsafeDocumentListQuery({ ...ok, cFields: '', dFrom: '', dTo: '' })).toBeNull();
+    expect(unsafeDocumentListQuery({ ...ok, dFrom: '2015-01-01', dTo: '2016-12-31' })).toBeNull();
+    expect(unsafeDocumentListQuery({ ...ok, dFrom: '2024-02-29' })).toBeNull();
+  });
+
+  it.each([
+    ['not JSON', '{"cTab":'],
+    ['a list', JSON.stringify(['A3'])],
+    ['plain text', JSON.stringify('A3')],
+    ['a key that is not a field', JSON.stringify({ nBundleid: 'x' })],
+    ['a column name with a quote', JSON.stringify({ 'cTab" or true --': 'x' })],
+    ['a number value', JSON.stringify({ cTab: 3 })],
+    ['an object value', JSON.stringify({ cTab: { a: 'b' } })],
+    ['a very long value', JSON.stringify({ cDesc: 'a'.repeat(201) })],
+  ])('refuses Advanced Search fields that are %s', (_what, cFields) => {
+    expect(unsafeDocumentListQuery({ ...ok, cFields })).toContain('cFields');
+  });
+
+  it.each(['2025-02-30', '2025-13-01', '15/12/2026', '2026-12-15T00:00:00Z', "2025-01-01'; drop table x", '20250101'])('refuses a date that is not a real YYYY-MM-DD: %s', (date) => {
+    expect(unsafeDocumentListQuery({ ...ok, dFrom: date })).toContain('dFrom');
+    expect(unsafeDocumentListQuery({ ...ok, dTo: date })).toContain('dTo');
+  });
+
+  it('refuses a date that is not text', () => {
+    expect(unsafeDocumentListQuery({ ...ok, dFrom: ['2025-01-01', 'x'] })).toContain('dFrom');
+  });
 });
 
 describe('unsafeFactListQuery (navigation/factlist, marknav)', () => {

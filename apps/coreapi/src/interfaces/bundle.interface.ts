@@ -217,6 +217,23 @@ export class BundleDetailReq {
   @IsString()
   jFilter: string;
 
+  // Search 2026-12-15 (et_bundledetail_search only; et_bundledetail ignores them). Their content is checked by
+  // unsafeDocumentListQuery before the procedure runs.
+  @ApiProperty({ example: '{"cTab":"A3","cFilename":"order"}', description: 'Advanced Search fields (JSON): cTab, cFilename, cExhibitno, cDesc, cAuthor; each must be contained', required: false })
+  @IsOptional()
+  @IsString()
+  cFields?: string;
+
+  @ApiProperty({ example: '2015-01-01', description: 'Documents dated from (YYYY-MM-DD, included)', required: false })
+  @IsOptional()
+  @IsString()
+  dFrom?: string;
+
+  @ApiProperty({ example: '2016-12-31', description: 'Documents dated to (YYYY-MM-DD, included)', required: false })
+  @IsOptional()
+  @IsString()
+  dTo?: string;
+
   @IsItUUID()
   nMasterid?: string;
 

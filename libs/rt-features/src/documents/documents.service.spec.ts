@@ -60,6 +60,22 @@ describe('DocumentsService (the live executor)', () => {
     expect(JSON.parse(withSearchBundleScope({ nSectionid: CONFORMANCE_SECTION, nBundleid: CONFORMANCE_BUNDLE, pageNumber: 1, jFilter: 'not json' }).jFilter!)).toEqual({ cLocation: 'T', nBundleid: CONFORMANCE_BUNDLE });
   });
 
+  it('bundleDetailSearch: "this folder and below" (cLocation S), the Advanced Search fields and the date range reach the SP unchanged (search 2026-12-15)', async () => {
+    const w = world();
+    const jFilter = JSON.stringify({ cLocation: 'S', nBundleid: CONFORMANCE_BUNDLE });
+    const cFields = JSON.stringify({ cTab: 'A3', cFilename: "Tribunal's" });
+    await w.service.bundleDetailSearch(caller, { nSectionid: CONFORMANCE_SECTION, nBundleid: CONFORMANCE_BUNDLE, pageNumber: 1, jFilter, cFields, dFrom: '2015-01-01', dTo: '2016-12-31' });
+    expect(w.calls[0][0]).toBe(DOCUMENTS_SP.bundleDetailSearch);
+    expect(w.calls[0][1]).toMatchObject({ jFilter, cFields, dFrom: '2015-01-01', dTo: '2016-12-31', nMasterid: CONFORMANCE_CALLER });
+  });
+
+  it('bundleDetailSearch refuses Advanced Search fields or a date the procedure must not see, before calling it', async () => {
+    const w = world();
+    await expect(w.service.bundleDetailSearch(caller, { nSectionid: CONFORMANCE_SECTION, pageNumber: 1, cFields: JSON.stringify({ 'cTab" or true --': 'x' }) })).rejects.toThrow();
+    await expect(w.service.bundleDetailSearch(caller, { nSectionid: CONFORMANCE_SECTION, pageNumber: 1, dFrom: "2025-01-01'; drop table x" })).rejects.toThrow();
+    expect(w.calls).toEqual([]);
+  });
+
   it('folderSearch and bundleIndex call their SPs with the caller', async () => {
     const w = world();
     await w.service.folderSearch(caller, { nCaseid: CONFORMANCE_CASE, cSearch: 'yard' });

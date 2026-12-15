@@ -29,6 +29,10 @@ const JOIN_WORD = /^(AND|OR)$/i;
 const NUMBER_LISTS: ReadonlySet<string> = new Set(['jPriority', 'Timeline']);
 /** Free search text: the one rule is that it cannot end the quote it is glued into (a backslash can, on an old server setting). */
 const QUOTE_FREE = /^[^'\\]{0,300}$/;
+/** The Advanced Search fields et_bundledetail_search takes (search 2026-12-15); it quotes every value itself. */
+const SEARCH_FIELD_KEYS: ReadonlySet<string> = new Set(['cTab', 'cFilename', 'cExhibitno', 'cDesc', 'cAuthor']);
+const MAX_SEARCH_FIELD = 200;
+const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const MAX_FREE_TEXT = 500;
 const MAX_DEPTH = 8;
 const MAX_VALUES = 5000;
@@ -102,6 +106,42 @@ function badFilter(fields: Fields, name: string, freeText: ReadonlySet<string> =
   return safeFilterNode(parsed, 0, { left: MAX_VALUES }, freeText) ? null : `${name} is not valid`;
 }
 
+/**
+ * The Advanced Search fields of et_bundledetail_search (cFields, search 2026-12-15): JSON text (or an already parsed
+ * value) holding an object whose keys are the five field names and whose values are text. The procedure quotes every
+ * value with quote_literal and takes only those five column names, so a value may hold any character; anything else
+ * is refused. Empty text counts as absent.
+ */
+function badSearchFields(fields: Fields, name: string): string | null {
+  const raw = fields[name];
+  if (absent(raw) || raw === '') return null;
+  let parsed: unknown = raw;
+  if (typeof raw === 'string') {
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return `${name} is not valid`;
+    }
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return `${name} is not valid`;
+  const fine = Object.entries(parsed as Record<string, unknown>).every(
+    ([key, value]) => SEARCH_FIELD_KEYS.has(key) && typeof value === 'string' && value.length <= MAX_SEARCH_FIELD,
+  );
+  return fine ? null : `${name} is not valid`;
+}
+
+/** A calendar date YYYY-MM-DD that exists (2025-02-30 does not), when sent at all; empty text counts as absent. */
+function badDate(fields: Fields, name: string): string | null {
+  const value = fields[name];
+  if (absent(value) || value === '') return null;
+  const match = typeof value === 'string' ? ISO_DATE.exec(value) : null;
+  if (!match) return `${name} is not valid`;
+  const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])];
+  const date = new Date(Date.UTC(year, month - 1, day));
+  const real = date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+  return real ? null : `${name} is not valid`;
+}
+
 function firstReason(reasons: ReadonlyArray<string | null>): string | null {
   return reasons.find((reason) => reason !== null) ?? null;
 }
@@ -116,6 +156,9 @@ export function unsafeDocumentListQuery(fields: Fields): string | null {
     badText(fields, 'cFiletype', FILE_TYPE),
     badFilter(fields, 'jFTypes'),
     badFilter(fields, 'jFilter'),
+    badSearchFields(fields, 'cFields'),
+    badDate(fields, 'dFrom'),
+    badDate(fields, 'dTo'),
   ]);
 }
 
