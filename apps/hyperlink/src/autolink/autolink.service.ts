@@ -7,10 +7,13 @@ import { dirname, join } from 'path';
 import { DbService } from '@app/global/db/pg/db.service';
 import { ProcessTracker } from '@app/global/utility/process-tracker/process-tracker';
 import { UtilityService } from '../services/utility/utility.service';
-import { autolinkStartReq } from './autolink.interface';
+import { AutolinkKinds, autolinkStartReq } from './autolink.interface';
 import { AutolinkJob, AutolinkNotice, AutolinkRunner } from './autolink-runner';
 import { LockResult } from './autolink-lock';
 import { buildWorkerEnv, spawnAutolinkWorker } from './autolink-worker';
+
+/** v2.1: how a run of one kind is labelled in Admin > Processes (both kinds keep today's label). */
+const KINDS_LABEL: Record<AutolinkKinds, string> = { TE: '', T: ', tab references only', E: ', exhibit numbers only' };
 
 export const AUTOLINK_QUEUE = 'autolink-queue';
 export const AUTOLINK_LOCK = 'AUTOLINK_LOCK';
@@ -67,12 +70,14 @@ export class AutolinkService {
     }
     if (got !== 'ok') return TRY_AGAIN;
 
+    const cKinds: AutolinkKinds = body.cKinds ?? 'TE';
+    const cScope = scope['cScope'] == null ? null : `${scope['cScope']}${KINDS_LABEL[cKinds]}`;
     const run = await ProcessTracker.start(this.db, {
       kind: 'hyperlink', nCaseid: body.nCaseid, nSectionid: body.nSectionid, nBundleid: body.nBundleid ?? null,
-      nBundledetailid: body.nBundledetailid ?? null, cScope: scope['cScope'] ?? null, nMasterid: body.nMasterid ?? null,
+      nBundledetailid: body.nBundledetailid ?? null, cScope, nMasterid: body.nMasterid ?? null,
       nTotal, cStatus: 'waiting', cancellable: true,
     });
-    const job: AutolinkJob = { nProcessid: run.id, lockOwner, ...where, nMasterid: body.nMasterid ?? null };
+    const job: AutolinkJob = { nProcessid: run.id, lockOwner, ...where, nMasterid: body.nMasterid ?? null, cKinds };
     try {
       await this.queue.add('AUTOLINK', job, { attempts: 1, removeOnComplete: true, removeOnFail: true });
     } catch {
@@ -80,7 +85,7 @@ export class AutolinkService {
       await this.lock.release(body.nSectionid, lockOwner);
       return TRY_AGAIN;
     }
-    return { msg: 1, value: 'Auto hyperlink started.', nProcessid: run.id, nTotal, cScope: scope['cScope'] ?? null };
+    return { msg: 1, value: 'Auto hyperlink started.', nProcessid: run.id, nTotal, cScope, ...(cKinds === 'TE' ? {} : { cKinds }) };
   }
 
   /** The queued run (AutolinkProcessor). */

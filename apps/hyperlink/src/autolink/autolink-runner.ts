@@ -1,5 +1,6 @@
 import { ProcessDb, ProcessFinal, ProcessTracker, TrackerOptions, finalStatus } from '@app/global/utility/process-tracker/process-tracker';
 import { AutolinkWorker } from './autolink-worker';
+import type { AutolinkKinds } from './autolink.interface';
 
 /** What the queue carries: ids only. Files and references are read when the run starts. */
 export interface AutolinkJob {
@@ -10,6 +11,8 @@ export interface AutolinkJob {
   nBundleid?: string | null;
   nBundledetailid?: string | null;
   nMasterid?: string | null;
+  /** v2.1: T, E or TE; a job queued before v2.1 has none and links both. */
+  cKinds?: AutolinkKinds;
 }
 
 export interface AutolinkNotice {
@@ -137,7 +140,7 @@ export class AutolinkRunner {
       const prepare = async (): Promise<AutolinkWorker> => {
         const w = this.d.newWorker();
         workers.push(w);
-        const r = await w.request({ op: 'refs', run: runId, refs }, REFS_TIMEOUT_MS);
+        const r = await w.request({ op: 'refs', run: runId, refs, kinds: job.cKinds ?? 'TE' }, REFS_TIMEOUT_MS);
         if (!r || r.ok !== true) throw new Error('refs refused');
         return w;
       };
@@ -222,7 +225,7 @@ export class AutolinkRunner {
   private async save(job: AutolinkJob, nBundledetailid: string, links: unknown[]): Promise<number | null> {
     try {
       const row = firstRow(await this.d.db.executeRef('autolink_save', {
-        nCaseid: job.nCaseid, nBundledetailid, nMasterid: job.nMasterid ?? null, jLinks: links,
+        nCaseid: job.nCaseid, nBundledetailid, nMasterid: job.nMasterid ?? null, cKinds: job.cKinds ?? 'TE', jLinks: links,
       }));
       return row && row['msg'] === 1 ? Number(row['nAdded']) || 0 : null;
     } catch {

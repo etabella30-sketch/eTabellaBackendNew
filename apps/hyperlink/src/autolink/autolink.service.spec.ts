@@ -40,7 +40,18 @@ describe('AutolinkService.start', () => {
     expect(calls.find(c => c.fn === 'process_start')!.params).toEqual(expect.objectContaining({ cKind: 'hyperlink', nCaseid: 'c',
       nSectionid: 's', nBundleid: 'b', nMasterid: 'u', nTotal: 2, cStatus: 'waiting', bCancellable: true, cScope: 'DA1 Claimant and its folders' }));
     expect(queue.add).toHaveBeenCalledWith('AUTOLINK', { nProcessid: 'run-1', lockOwner: owner, nCaseid: 'c', nSectionid: 's',
-      nBundleid: 'b', nBundledetailid: null, nMasterid: 'u' }, { attempts: 1, removeOnComplete: true, removeOnFail: true });
+      nBundleid: 'b', nBundledetailid: null, nMasterid: 'u', cKinds: 'TE' }, { attempts: 1, removeOnComplete: true, removeOnFail: true });
+  });
+
+  it('a run of one kind is queued with it and labelled so in Admin > Processes (v2.1)', async () => {
+    const { service, calls, queue } = make();
+    await expect(service.start({ ...BODY, cKinds: 'T' })).resolves.toEqual(expect.objectContaining({ msg: 1, cKinds: 'T',
+      cScope: 'DA1 Claimant and its folders, tab references only' }));
+    expect(calls.find(c => c.fn === 'process_start')!.params.cScope).toBe('DA1 Claimant and its folders, tab references only');
+    expect((queue.add.mock.calls[0] as any[])[1]).toEqual(expect.objectContaining({ cKinds: 'T' }));
+    const ex = make();
+    await ex.service.start({ ...BODY, cKinds: 'E' });
+    expect(ex.calls.find(c => c.fn === 'process_start')!.params.cScope).toBe('DA1 Claimant and its folders, exhibit numbers only');
   });
 
   it('a scope the database refuses is answered with its reason; nothing is locked or recorded', async () => {

@@ -90,19 +90,30 @@ describe('AutolinkRunner', () => {
     expect(db.calls[0]).toEqual({ fn: 'autolink_scope', params: { nCaseid: 'c', nSectionid: 's', nBundleid: 'b', nBundledetailid: null } });
     const saves = db.calls.filter(c => c.fn === 'autolink_save').map(c => c.params);
     expect(saves.map(s => s['nBundledetailid']).sort()).toEqual(['f1', 'f2', 'f3']);
-    expect(saves[0]).toEqual({ nCaseid: 'c', nBundledetailid: expect.any(String), nMasterid: 'u', jLinks: [LINK] });
+    expect(saves[0]).toEqual({ nCaseid: 'c', nBundledetailid: expect.any(String), nMasterid: 'u', cKinds: 'TE', jLinks: [LINK] });
     expect(updates(db)[0]).toEqual(expect.objectContaining({ nProcessid: 'run-1', cStatus: 'running', nTotal: 3 }));
     expect(updates(db).at(-1)).toEqual(expect.objectContaining({ cStatus: 'done', nDone: 3, nFailed: 0,
       jSummary: expect.objectContaining({ nLinks: 3, nAmbiguous: 2 }) }));
     // the report names the shared references FOUND in the files, each once, not every shared one of the case
     expect([...updates(db).at(-1)!['jSummary']['aAmbiguous']].sort()).toEqual(['B1', 'C-2']);
     expect(w.made).toHaveLength(2);
-    expect(w.made.every(m => m.sent[0].op === 'refs' && m.sent[0].refs === REFS && m.closed)).toBe(true);
+    expect(w.made.every(m => m.sent[0].op === 'refs' && m.sent[0].refs === REFS && m.sent[0].kinds === 'TE' && m.closed)).toBe(true);
     expect(w.made.flatMap(m => m.sent).filter(s => s.op === 'file').map(s => [s.id, s.key]).sort())
       .toEqual(FILES.map(f => [f.id, f.key]).sort());
     expect(lock.release).toHaveBeenCalledWith('s', 'owner-1');
     expect(lock.renew).toHaveBeenCalledWith('s', 'owner-1');
     expect(notify).toHaveBeenCalledWith({ nCaseid: 'c', nMasterid: 'u', ok: true, message: '3 links in 3 files.' });
+  });
+
+  it('a run of one kind tells the finder and every save which kind (v2.1: the other kind is kept)', async () => {
+    const db = fakeDb();
+    const w = fakeWorkers();
+    const { r } = runner(db, w);
+    await expect(r.run({ ...JOB, cKinds: 'E' })).resolves.toBe('done');
+    expect(w.made.every(m => m.sent[0].op === 'refs' && m.sent[0].kinds === 'E')).toBe(true);
+    const saves = db.calls.filter(c => c.fn === 'autolink_save').map(c => c.params);
+    expect(saves).toHaveLength(3);
+    expect(saves.every(s => s['cKinds'] === 'E')).toBe(true);
   });
 
   it('a file the finder cannot read keeps its links (no save) and is listed with the reason', async () => {

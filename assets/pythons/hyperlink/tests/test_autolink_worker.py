@@ -99,6 +99,18 @@ class WorkerInProcessTest(unittest.TestCase):
         msg.update(extra)
         return self.w.handle(msg)
 
+    def test_refs_kinds_choose_tab_or_exhibit_and_refuse_others(self):
+        both = self.refs()
+        tabs = self.refs(run="r2", kinds="T")
+        exhibits = self.refs(run="r3", kinds="E")
+        self.assertEqual((both["kinds"], tabs["kinds"], exhibits["kinds"]), ("TE", "T", "E"))
+        self.assertTrue(tabs["ok"] and exhibits["ok"])
+        self.assertLess(tabs["nRefs"], both["nRefs"])
+        self.assertLess(exhibits["nRefs"], both["nRefs"])
+        bad = self.refs(run="r4", kinds="X")
+        self.assertFalse(bad["ok"])
+        self.assertEqual(bad["error"], "kinds must be T, E or TE")
+
     def test_refs_builds_index_and_reports_ambiguous(self):
         rep = self.refs()
         self.assertEqual(rep["op"], "refs")

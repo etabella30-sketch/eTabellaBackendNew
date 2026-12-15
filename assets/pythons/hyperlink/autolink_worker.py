@@ -135,15 +135,19 @@ class Worker(object):
         if not isinstance(refs, list):
             reply.update(ok=False, error="refs must be a list")
             return reply
+        kinds = msg.get("kinds", "TE")
+        if kinds not in ("T", "E", "TE"):
+            reply.update(ok=False, error="kinds must be T, E or TE")
+            return reply
         self._drop_run(run_id)
-        index = am.RefIndex(refs)
+        index = am.RefIndex(refs, kinds=kinds)
         self.runs[run_id] = {
             "index": index,
             "allowSelf": _flag(msg.get("allowSelf"), True),
             "rotateLike20": _flag(msg.get("rotateLike20"), False),
             "tmp": None,
         }
-        reply.update(ok=True, nRefs=index.n_refs, skipped=index.skipped, ambiguous=index.ambiguous)
+        reply.update(ok=True, kinds=kinds, nRefs=index.n_refs, skipped=index.skipped, ambiguous=index.ambiguous)
         return reply
 
     def _op_end(self, msg):

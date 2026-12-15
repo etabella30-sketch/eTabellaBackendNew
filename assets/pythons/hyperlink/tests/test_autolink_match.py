@@ -332,10 +332,11 @@ class FindMatchesTest(unittest.TestCase):
         m, _ = find("R-12-3 and R-12.", refs)
         self.assertEqual(list(zip(texts(m), targets(m))), [("R-12-3", "d2"), ("R-12", "d1")])
 
-    def test_dash_number_after_reference_outside_braces_is_not_a_pin_cite(self):
+    def test_dash_number_after_reference_outside_braces_is_a_page(self):
+        # v2.1 (owner 2026-12-15, replaces the phase B rule): "A1-5" = A1 at page 5 without braces too
         m, _ = find("C-12-45 here", self.REFS)
-        self.assertEqual(texts(m), ["C-12"])
-        self.assertIsNone(m[0]["toPage"])
+        self.assertEqual(texts(m), ["C-12-45"])
+        self.assertEqual(m[0]["toPage"], 45)
 
     def test_matches_are_in_text_order_and_do_not_overlap(self):
         text = "{C-12} C-12, p. 4 Tab A3 Exhibit C-12"
@@ -563,6 +564,96 @@ class BenchmarkTest(unittest.TestCase):
         self.assertEqual(res["counts"]["links"], inserted)
         self.assertEqual(res["counts"]["ambiguous"], 0)
         self.assertGreaterEqual(pps, self.TARGET_PAGES_PER_SEC)
+
+
+class LinkByKindTest(unittest.TestCase):
+    """v2.1 (owner 2026-12-15): link by tab references, exhibit numbers, or both."""
+
+    REFS = [R("d1", tab="A3"), R("d2", exhibit="A-3"), R("d3", tab="B7"), R("d4", exhibit="C-12")]
+
+    def test_both_by_default_and_a_shared_reference_is_ambiguous(self):
+        matches, _ = find(" see B7 and C-12 and A3 ", self.REFS)
+        self.assertEqual([(m["text"], m["target"]) for m in matches], [("B7", "d3"), ("C-12", "d4")])
+
+    def test_tabs_only_links_no_exhibit_number(self):
+        idx = am.RefIndex(self.REFS, kinds="T")
+        matches, _ = am.find_matches(" see B7 and C-12 and A3 ", idx)
+        self.assertEqual([(m["text"], m["target"], m["kind"]) for m in matches], [("B7", "d3", "T"), ("A3", "d1", "T")])
+        self.assertEqual(idx.ambiguous, [])
+
+    def test_exhibits_only_links_no_tab(self):
+        idx = am.RefIndex(self.REFS, kinds="E")
+        matches, _ = am.find_matches(" see B7 and C-12 and A3 ", idx)
+        self.assertEqual([(m["text"], m["target"], m["kind"]) for m in matches], [("C-12", "d4", "E"), ("A3", "d2", "E")])
+
+    def test_unknown_kinds_value_is_refused(self):
+        with self.assertRaises(ValueError):
+            am.RefIndex(self.REFS, kinds="X")
+
+
+class SeveralExhibitNumbersTest(unittest.TestCase):
+    """v2.1: every exhibit number of a document links to it (production joins them with " / " mostly)."""
+
+    def parts(self, value):
+        return am.split_exhibit_parts(value)
+
+    def test_separators(self):
+        self.assertEqual(self.parts("C-12 / CLA-4 / R-7"), ["C-12", "CLA-4", "R-7"])
+        self.assertEqual(self.parts("C-12; R-4"), ["C-12", "R-4"])
+        self.assertEqual(self.parts("C-12 & R-4"), ["C-12", "R-4"])
+        self.assertEqual(self.parts("C-12 and R-4"), ["C-12", "R-4"])
+        self.assertEqual(self.parts("C-12\nR-4"), ["C-12", "R-4"])
+        self.assertEqual(self.parts("C-12 | R-4"), ["C-12", "R-4"])
+        self.assertEqual(self.parts("R-176, 177"), ["R-176", "R-177"])
+
+    def test_a_slash_without_spaces_stays_in_the_number(self):
+        self.assertEqual(self.parts("RE-12/DOC/1/AB-12"), ["RE-12/DOC/1/AB-12"])
+        self.assertEqual(self.parts("C-1/2 / R-4"), ["C-1/2", "R-4"])
+
+    def test_each_exhibit_number_and_the_tab_link_the_same_document(self):
+        matches, _ = find(" C-12 then CLA-4 then R-7 then A3 ", [R("d1", tab="A3", exhibit="C-12 / CLA-4 / R-7")])
+        self.assertEqual([(m["text"], m["target"]) for m in matches],
+                         [("C-12", "d1"), ("CLA-4", "d1"), ("R-7", "d1"), ("A3", "d1")])
+
+    def test_tab_values_are_split_as_before(self):
+        self.assertEqual(am.RefIndex([R("d1", tab="A / 1")]).n_refs, 1)
+
+
+class DashPageTest(unittest.TestCase):
+    """v2.1 (owner 2026-12-15): "A1-5" goes to document A1 at page 5, with or without braces."""
+
+    REFS = [R("d1", tab="A1"), R("d15", tab="A15"), R("dc", tab="C"), R("dx", exhibit="C-12"), R("dk", exhibit="CLA-45")]
+
+    def one(self, text):
+        matches, _ = find(text, self.REFS)
+        self.assertEqual(len(matches), 1, matches)
+        m = matches[0]
+        return m["text"], m["target"], m["toPage"]
+
+    def test_bare_dash_page(self):
+        self.assertEqual(self.one(" see A1-5 here "), ("A1-5", "d1", 5))
+
+    def test_after_a_keyword(self):
+        self.assertEqual(self.one(" see Tab A1-5 here "), ("Tab A1-5", "d1", 5))
+
+    def test_in_braces_as_before(self):
+        self.assertEqual(self.one(" see {A1-5} here "), ("{A1-5}", "d1", 5))
+
+    def test_an_exact_reference_wins(self):
+        self.assertEqual(self.one(" see C-12 here "), ("C-12", "dx", None))
+
+    def test_a_dash_page_after_an_exhibit_number(self):
+        self.assertEqual(self.one(" see CLA-45-1 here "), ("CLA-45-1", "dk", 1))
+
+    def test_spaces_around_the_dash_are_not_a_page(self):
+        self.assertEqual(self.one(" see A1 - 5 here "), ("A1", "d1", None))
+
+    def test_more_after_the_number_is_not_a_page(self):
+        self.assertEqual(self.one(" see A1-5a here ")[2], None)
+        self.assertEqual(self.one(" see A1-5.2 here ")[2], None)
+
+    def test_page_keyword_still_works(self):
+        self.assertEqual(self.one(" see A1, p. 5 here "), ("A1, p. 5", "d1", 5))
 
 
 if __name__ == "__main__":

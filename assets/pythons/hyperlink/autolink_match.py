@@ -21,6 +21,7 @@ import re
 __all__ = [
     "RefIndex",
     "split_ref_parts",
+    "split_exhibit_parts",
     "normalize_ref",
     "find_matches",
     "match_pdf",
@@ -66,6 +67,15 @@ _PIN20_RE = re.compile(_DASH_CLASS + r"(\d{1,6})(?::(\d{1,6})(?:/(\d{1,6}):(\d{1
 # swallow a page.
 _BRACE_RE = re.compile(r"\{([^{}]{1,120})\}")
 _BARE_PART_RE = re.compile(r"^\d+(?:\.\d+)*$")
+# v2.1 (owner 2026-12-15): "A1-5" is document A1 at page 5, with or without
+# braces. The dash touches the reference and the number; more letters, or a
+# dot or dash with digits after it, make it something else (not a page).
+_DASHPAGE_RE = re.compile(_DASH_CLASS + r"(\d{1,6})(?!\w)(?!" + _DASH_CLASS + r"\d)(?!\.\d)")
+# v2.1: what joins several exhibit numbers in one Exhibit No. value (production
+# mostly " / "). A slash with no space on either side stays inside the number
+# (RE-12/DOC/1); commas are split afterwards by split_ref_parts (rule 2).
+_EXHIBIT_SEP_RE = re.compile(r"\s*;\s*|\s+/\s*|\s*/\s+|\s*&\s*|\s+and\s+|\s*\|\s*|\s*[\r\n]+\s*", re.IGNORECASE)
+_KINDS = {"T": ("T",), "E": ("E",), "TE": ("T", "E"), "ET": ("T", "E")}
 
 
 # --------------------------------------------------------------------------
@@ -101,6 +111,20 @@ def split_ref_parts(value):
                 if any(c.isalpha() for c in head):
                     prefix = head
                 break
+    return parts
+
+
+def split_exhibit_parts(value):
+    """v2.1: every exhibit number in one Exhibit No. value.
+
+    "C-12 / CLA-4 / R-7" -> 3; also ";", "&", " and ", "|" and line breaks;
+    then commas as rule 2 ("R-176, 177" -> R-176, R-177). "RE-12/DOC/1" stays one.
+    """
+    if value is None:
+        return []
+    parts = []
+    for chunk in _EXHIBIT_SEP_RE.split(str(value)):
+        parts.extend(split_ref_parts(chunk))
     return parts
 
 
@@ -203,7 +227,14 @@ class RefIndex(object):
     entries / values).
     """
 
-    def __init__(self, refs):
+    def __init__(self, refs, kinds="TE"):
+        """kinds (v2.1): "T" tab references only, "E" exhibit numbers only,
+        "TE" both (default). Only the chosen kinds are indexed, so a reference
+        of the other kind neither links nor makes one ambiguous."""
+        if kinds not in _KINDS:
+            raise ValueError("kinds must be T, E or TE")
+        wanted = _KINDS[kinds]
+        self.kinds = "".join(wanted)
         self.keys = {}
         self.skipped = 0
         for ref in refs or ():
@@ -216,7 +247,10 @@ class RefIndex(object):
                 continue
             doc_id = str(doc_id)
             for kind, field in (("T", "tab"), ("E", "exhibit")):
-                for part in split_ref_parts(ref.get(field)):
+                if kind not in wanted:
+                    continue
+                split = split_exhibit_parts if kind == "E" else split_ref_parts
+                for part in split(ref.get(field)):
                     key = normalize_ref(part)
                     if not key:
                         self.skipped += 1
@@ -476,6 +510,11 @@ class _Scan(object):
             if pm:
                 end = pm.end()
                 pin = (int(pm.group("p1")), int(pm.group("p2")) if pm.group("p2") else None, None, None)
+            else:
+                dm = _DASHPAGE_RE.match(text, end, tlen)
+                if dm:
+                    end = dm.end()
+                    pin = (int(dm.group(1)), None, None, None)
             self._emit(start, end, entry, keyword, pin)
             i = j + 1
             while i < n and runs[i][0] < end:
