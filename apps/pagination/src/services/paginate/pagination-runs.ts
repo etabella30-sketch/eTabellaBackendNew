@@ -22,6 +22,8 @@ const FAIL_WORDS: Readonly<Record<string, string>> = {
   'download-empty': 'The file is empty.',
   'stamp-failed': 'The page numbers could not be stamped.',
   'upload-failed': 'The paginated file could not be saved.',
+  'no-fit': 'A reference does not fit on its pages, even wrapped and at the smallest size. Review the settings.',
+  'exhibit-failed': 'Its exhibit number could not be read.',
 };
 
 /** The reason a file failed (PAGINATION_FAIL codes), as Admin > Processes shows it. */

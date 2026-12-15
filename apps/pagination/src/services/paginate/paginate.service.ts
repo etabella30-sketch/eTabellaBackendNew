@@ -14,6 +14,7 @@ import { NodeHttpHandler } from '@aws-sdk/node-http-handler';
 import { InjectQueue } from '@nestjs/bull';
 import { Queue } from 'bull';
 import { PaginationRuns } from './pagination-runs';
+import { attachExhibits } from './pagination-exhibits';
 // P-7: storage goes through the S3 SDK only. The s3cmd upload and the `aws s3api list-object-versions` look-ups used
 // to be shell strings with the unquoted object key (a space broke them, shell characters in a key ran as commands).
 
@@ -27,7 +28,14 @@ export const PAGINATION_FAIL = {
   noData: 'download-empty',
   stamp: 'stamp-failed',
   upload: 'upload-failed',
+  /** The stamper's exit code 3: a reference does not fit even wrapped and at the minimum size (owner 12-15: review). */
+  noFit: 'no-fit',
+  /** The exhibit numbers the settings show could not be read from the database. */
+  exhibit: 'exhibit-failed',
 } as const;
+
+/** Exit code of the stamp script when a reference does not fit (paginate.py). */
+export const STAMP_EXIT_NO_FIT = 3;
 
 
 @Injectable()
@@ -92,6 +100,8 @@ export class PaginateService {
       const { jsonData, nCaseid, nPtaskid, jUsers, nLogid } = res;
       // console.log(jsonData, nCaseid, nPtaskid, jUsers, nLogid)
       this.logService.info(`Pagination start with data length ${jsonData?.length} by user ${body.nMasterid}`, this.logApp)
+      // "Exhibit number only" / "both": each file's exhibit number rides on its job (one query for the task).
+      await attachExhibits(this.db, jsonData, (m) => this.logService.error(m, this.logApp));
       try {
         if (!this.paginationProcess.find(e => e.nCaseid === nCaseid && e["isProcess"] === true)) {
           this.logService.info(`Already Pagination data not  found for selected case by user ${body.nMasterid}`, this.logApp)
@@ -279,7 +289,7 @@ export class PaginateService {
             if (obj) {
               obj['isUpload'] = true;
             }
-            this.update_progress(nPtaskid, nMasterid, nLogid, element, 'F', undefined, PAGINATION_FAIL.stamp)
+            this.update_progress(nPtaskid, nMasterid, nLogid, element, 'F', undefined, element?.['cFailReason'] || PAGINATION_FAIL.stamp)
             this.deletefileQueue.add('FILEDELETE', { tempFilePath, nID, logApp });
             // await this.deletefileQueue.add('FILEDELETE', { tempFilePath: `${sessionFolder}/${originalFileName}`, nID, logApp });
           }
@@ -406,9 +416,10 @@ export class PaginateService {
       };
       console.log('s3Params param for download', JSON.stringify(s3Params));
       // console.log(`DOWNLOAD START:${nPtaskid} `, nMasterid, nLogid, s3Params, originalFileName, tempFilePath);
-      if (!element.cTab || element.cTab === '') {
+      const failure = this.failBeforeDownload(element);
+      if (failure) {
         element['isUpload'] = true;
-        this.update_progress(nPtaskid, nMasterid, nLogid, element, 'F', undefined, PAGINATION_FAIL.noTab)
+        this.update_progress(nPtaskid, nMasterid, nLogid, element, 'F', undefined, failure)
       } else {
         downloadQueue.push({ nPtaskid, nMasterid, nLogid, element, s3Params, originalFileName, tempFilePath, sessionFolder });
       }
@@ -419,6 +430,13 @@ export class PaginateService {
       //   break;
       // }
     }
+  }
+
+  /** Why a file fails before it is even downloaded, or null: no tab reference, or its exhibit number unreadable. */
+  failBeforeDownload(element: Record<string, any>): string | null {
+    if (!element?.['cTab']) return PAGINATION_FAIL.noTab;
+    if (element['bExhibitFailed']) return PAGINATION_FAIL.exhibit;
+    return null;
   }
 
   /** The oldest version id of exactly `fileKey` (the clean original that pagination stamps), or null. */
@@ -440,6 +458,7 @@ export class PaginateService {
       this.logService.info(`Push to python file`, logApp)
       jsonData['input'] = input;
       jsonData['output'] = output;
+      delete jsonData['cFailReason'];
       console.log('Input output files - ', input, output)
       const pythonProcess = spawn(this.pythonV, [this.editfilepath, JSON.stringify(jsonData), logApp]);
 
@@ -472,6 +491,7 @@ export class PaginateService {
           settle(true);
         } else {
           this.logService.info(`Responce to python file close with code ${code} failed`, logApp)
+          if (code === STAMP_EXIT_NO_FIT) jsonData['cFailReason'] = PAGINATION_FAIL.noFit;
           // console.log('step 3 res', code.toString().trim());
           // print_log(`Python script failed with code ${code}`);
           // reject(new Error(`Python script failed with code ${code}`));

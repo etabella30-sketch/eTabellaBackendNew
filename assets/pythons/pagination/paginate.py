@@ -3,6 +3,7 @@ import fitz  # Import the fitz library
 import math
 import sys
 import json
+import re
 import logging
 from datetime import datetime, timedelta
 import time
@@ -403,6 +404,223 @@ def insert_footer_parallel(pdf_path, footer_text,old_prefix,old_prefix_start, fo
     # P-3: the caller (Node) reads the exit code; a caught error must not look like success.
     return False
         
+# ---- What the stamp shows (redesigned Pagination dialog, owner prototype 2026-12-15) ---------------------------------
+# jPagination.label: 'tab' (tab reference only, as before), 'exhibit' (exhibit number only) or 'both'. A long reference
+# is wrapped and/or made smaller, never shortened; when it still does not fit the file is not stamped and the script
+# exits EXIT_NO_FIT, so Node lists it for review. The rules match the dialog's preview (pagination-label.ts).
+LABELS = ('tab', 'exhibit', 'both')
+LAYOUTS = ('separate', 'single', 'stack')
+CORNERS = ('TL', 'TR', 'BL', 'BR')
+SIZE_MIN, SIZE_MAX = 6, 72
+LINE_HEIGHT = 1.22
+MAX_LINES = 3
+BAND_HEIGHT = 68
+MARGIN_X = 30
+MARGIN_Y = 26
+GAP = 25
+EXIT_NO_FIT = 3
+
+
+def flag(value, default):
+    """A yes/no setting: true/false, or the text 'true'/'false'; anything else is `default`."""
+    if isinstance(value, bool):
+        return value
+    text = str(value).strip().lower()
+    if text == 'true':
+        return True
+    if text == 'false':
+        return False
+    return default
+
+
+def size_or(value, default):
+    """A whole text size from 6 to 72 (number or text), else `default`."""
+    text = str(value if value is not None else '').strip()
+    if text.isdigit() and SIZE_MIN <= int(text) <= SIZE_MAX:
+        return int(text)
+    return default
+
+
+def one_line(text):
+    return ' '.join(str(text or '').split())
+
+
+def other_corner(taken):
+    return 'BR' if taken == 'TR' else 'TR'
+
+
+def label_options(style):
+    """The stamp settings, each checked: an unknown value gets the default (an unknown label = tab reference only)."""
+    style = style if isinstance(style, dict) else {}
+    label = style.get('label') if style.get('label') in LABELS else 'tab'
+    position = style.get('position') if style.get('position') in CORNERS else 'BR'
+    ex_position = style.get('exPosition') if style.get('exPosition') in CORNERS else 'TR'
+    if ex_position == position:
+        ex_position = other_corner(position)
+    return {
+        'label': label,
+        'layout': style.get('layout') if style.get('layout') in LAYOUTS else 'separate',
+        'position': position,
+        'exPosition': ex_position,
+        'size': size_or(style.get('fs'), 16),
+        'exSize': size_or(style.get('exFs'), 14),
+        'exPage': flag(style.get('exPage'), False),
+        'wrap': flag(style.get('wrap'), True),
+        'shrink': flag(style.get('shrink'), True),
+        'minSize': size_or(style.get('minFs'), 10),
+    }
+
+
+def label_groups(o, tab, exhibit, number):
+    """The references one page shows: a list of (corner, [(text, size), ...]); several items = lines of one block."""
+    tab_label = '%s-%s' % (tab, number)
+    if o['label'] == 'tab' or not exhibit:
+        return [(o['position'], [(tab_label, o['size'])])]
+    if o['label'] == 'exhibit':
+        return [(o['position'], [('%s-%s' % (exhibit, number), o['size'])])]
+    if o['layout'] == 'separate':
+        ex_text = '%s-%s' % (exhibit, number) if o['exPage'] else exhibit
+        return [(o['position'], [(tab_label, o['size'])]), (o['exPosition'], [(ex_text, o['exSize'])])]
+    if o['layout'] == 'stack':
+        return [(o['position'], [(exhibit, o['exSize']), (tab_label, o['size'])])]
+    return [(o['position'], [('%s / %s-%s' % (tab, exhibit, number), o['size'])])]
+
+
+def split_reference(text):
+    """The pieces a reference may be broken between: after a space, '/' or '-'."""
+    return re.findall(r'[^ /-]+[ /-]*|[ /-]+', text) or [text]
+
+
+def wrap_text(text, size, width, wrap, measure):
+    if measure(text, size) <= width:
+        return [text]
+    if not wrap:
+        return None
+    lines, current = [], ''
+    for part in split_reference(text):
+        if measure(part.rstrip(), size) > width:
+            return None
+        if current and measure((current + part).rstrip(), size) > width:
+            lines.append(current.rstrip())
+            current = part
+        else:
+            current += part
+    if current:
+        lines.append(current.rstrip())
+    return lines
+
+
+def fit_group(items, width, o, measure):
+    """The lines [(text, size), ...] of one block within `width`, or None when it does not fit."""
+    floor = lambda size: min(o['minSize'], size)
+    steps = max([0] + [size - floor(size) for _, size in items]) if o['shrink'] else 0
+    for d in range(steps + 1):
+        lines, ok = [], True
+        for text, size in items:
+            s = max(floor(size), size - d)
+            wrapped = wrap_text(text, s, width, o['wrap'], measure)
+            if not wrapped:
+                ok = False
+                break
+            lines.extend((t, s) for t in wrapped)
+        height = sum(s * LINE_HEIGHT for _, s in lines)
+        if ok and len(lines) <= MAX_LINES and height <= BAND_HEIGHT:
+            return lines
+    return None
+
+
+def fit_labels(groups, page_width, o, measure):
+    """[(corner, lines or None)]; two blocks on the same edge (top or bottom) get half the width each."""
+    full = page_width - 2 * MARGIN_X
+    fitted = []
+    for corner, items in groups:
+        shared = any(other != corner and other[0] == corner[0] for other, _ in groups)
+        fitted.append((corner, fit_group(items, (full - GAP) / 2.0 if shared else full, o, measure)))
+    return fitted
+
+
+def page_number_text(index):
+    """The page number part of page `index` (0-based): 12, or with later pages the prefix and letters (5A)."""
+    if bIslater:
+        return '%s%s' % (prefix, to_excel_suffix(suffix_to_number(startPg) + index))
+    return str(index + int(startPg))
+
+
+def measurer(font_name):
+    font = fitz.Font(font_name)
+    return lambda text, size: font.text_length(text, fontsize=size)
+
+
+def tab_fits_as_before(pdf_path, o, tab, font_name):
+    """Tab reference only, on one line at its size on every page: the stamp is drawn exactly as before."""
+    if o['label'] != 'tab':
+        return False
+    measure = measurer(font_name)
+    try:
+        doc = fitz.open(pdf_path)
+    except Exception:
+        return True  # the stamp as before reports the missing or broken file
+    try:
+        for pno in range(doc.page_count):
+            if measure('%s-%s' % (tab, page_number_text(pno)), o['size']) > doc[pno].rect.width - 2 * MARGIN_X:
+                return False
+        return True
+    finally:
+        doc.close()
+
+
+def draw_block(page, corner, lines, font_name):
+    """One block of lines in a corner, as the reader sees the page (its rotation applied), upright."""
+    width, height = page.rect.width, page.rect.height
+    measure = measurer(font_name)
+    total = sum(size * LINE_HEIGHT for _, size in lines)
+    top = MARGIN_Y if corner[0] == 'T' else height - MARGIN_Y - total
+    derotate = page.derotation_matrix
+    for text, size in lines:
+        w = measure(text, size)
+        x = width - MARGIN_X - w if corner[1] == 'R' else MARGIN_X
+        if border_color is not None or background_color is not None:
+            box = fitz.Rect(x - 3, top - 1, x + w + 3, top + size * LINE_HEIGHT + 1) * derotate
+            page.draw_rect(box.normalize(), color=border_color, fill=background_color, overlay=True)
+        point = fitz.Point(x, top + size) * derotate
+        page.insert_text(point, text, fontname=font_name, fontsize=size, rotate=page.rotation, color=text_color)
+        top += size * LINE_HEIGHT
+
+
+def insert_labels(pdf_path, o, tab, exhibit, font_name):
+    """Stamps every page with its references. 'ok', 'no-fit' (nothing written) or 'error'."""
+    doc = None
+    try:
+        doc = fitz.open(pdf_path)
+        measure = measurer(font_name)
+        plan = []
+        for pno in range(doc.page_count):
+            fitted = fit_labels(label_groups(o, tab, exhibit, page_number_text(pno)), doc[pno].rect.width, o, measure)
+            for corner, lines in fitted:
+                if lines is None:
+                    logging.error('Reference does not fit at %s on page %d' % (corner, pno + 1))
+                    return 'no-fit'
+            plan.append(fitted)
+        unshared = unshare_page_contents(doc)
+        if unshared:
+            logging.info(f"Gave {unshared} pages their own content (they shared it with other pages).")
+        for pno, fitted in enumerate(plan):
+            page = doc[pno]
+            if not page.is_wrapped:
+                page.wrap_contents()
+            for corner, lines in fitted:
+                draw_block(page, corner, lines, font_name)
+        doc.save(output_path, deflate=True)
+        return 'ok'
+    except Exception as e:
+        logging.error(f"{e}")
+        sys.stderr.write(json.dumps({"code": -2, "err": f"{e}"}))
+        return 'error'
+    finally:
+        if doc is not None:
+            doc.close()
+
+
 footer_text = ""  # Your footer text
 old_prefix = ""
 old_prefix_start = ""
@@ -457,7 +675,16 @@ if "cRefpage" in data and "cTab" in data and data["cRefpage"] and len(data["cRef
     else:
         startPg = int(data["cRefpage"].split('-')[0])    
     logging.info(f'Pagination start {data["cPath"]}')
-    stamped = insert_footer_parallel(download_path, footer_text,old_prefix,old_prefix_start, font_size)
+    label_opts = label_options(jPagination)
+    exhibit_text = one_line(data.get('cExhibit')) if label_opts['label'] != 'tab' else ''
+    if tab_fits_as_before(download_path, label_opts, footer_text, font_name_cfg):
+        stamped = insert_footer_parallel(download_path, footer_text,old_prefix,old_prefix_start, font_size)
+    else:
+        outcome = insert_labels(download_path, label_opts, one_line(footer_text), exhibit_text, font_name_cfg)
+        if outcome == 'no-fit':
+            logging.error(f'Pagination not done, a reference does not fit {data["cPath"]}')
+            sys.exit(EXIT_NO_FIT)
+        stamped = outcome == 'ok'
     logging.info(f'Pagination end {data["cPath"]}')
     output_file_key = data["cPath"]
     # P-3: exit 1 unless a non-empty stamped PDF was written, so Node records the file as failed.

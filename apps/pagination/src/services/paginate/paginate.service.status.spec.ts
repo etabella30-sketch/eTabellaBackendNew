@@ -71,6 +71,44 @@ describe('PaginateService failure status (P-3)', () => {
       childProcess.spawn.mockImplementation(() => fakeChild('error'));
       await expect(service.editFile(job(), join(dir, 'in.pdf'), join(dir, 'x.pdf'), 'log')).resolves.toBe(false);
     });
+
+    it('exit 3 = a reference does not fit even wrapped and at the smallest size: false, reason no-fit', async () => {
+      const element: any = job();
+      childProcess.spawn.mockImplementation(() => fakeChild(3));
+      await expect(service.editFile(element, join(dir, 'in.pdf'), join(dir, 'x.pdf'), 'log')).resolves.toBe(false);
+      expect(element.cFailReason).toBe(PAGINATION_FAIL.noFit);
+    });
+
+    it('any other failure leaves no reason of its own (the task records stamp-failed), even after an earlier no-fit', async () => {
+      const element: any = { ...job(), cFailReason: PAGINATION_FAIL.noFit };
+      childProcess.spawn.mockImplementation(() => fakeChild(1));
+      await expect(service.editFile(element, join(dir, 'in.pdf'), join(dir, 'x.pdf'), 'log')).resolves.toBe(false);
+      expect(element.cFailReason).toBeUndefined();
+    });
+
+    it('hands the exhibit number to the stamper with the rest of the job', async () => {
+      const out = join(dir, 'out.pdf');
+      childProcess.spawn.mockImplementation(() => { writeFileSync(out, '%PDF-1.7'); return fakeChild(0); });
+      await service.editFile({ ...job(), cExhibit: 'C-12', jPagination: { label: 'both' } }, join(dir, 'in.pdf'), out, 'log');
+      const sent = JSON.parse(childProcess.spawn.mock.calls[0][1][1]);
+      expect(sent).toEqual(expect.objectContaining({ cExhibit: 'C-12', jPagination: { label: 'both' }, output: out }));
+    });
+  });
+
+  describe('failBeforeDownload', () => {
+    it('a file without a tab reference fails no-tab, as before', () => {
+      expect(service.failBeforeDownload({ cTab: '' })).toBe(PAGINATION_FAIL.noTab);
+      expect(service.failBeforeDownload({})).toBe(PAGINATION_FAIL.noTab);
+    });
+
+    it('a file whose exhibit number could not be read fails exhibit-failed, not stamped with the tab instead', () => {
+      expect(service.failBeforeDownload({ cTab: 'A1', bExhibitFailed: true })).toBe(PAGINATION_FAIL.exhibit);
+    });
+
+    it('any other file goes on to the download', () => {
+      expect(service.failBeforeDownload({ cTab: 'A1' })).toBeNull();
+      expect(service.failBeforeDownload({ cTab: 'A1', cExhibit: '' })).toBeNull();
+    });
   });
 
   describe('uploadAndRecord', () => {

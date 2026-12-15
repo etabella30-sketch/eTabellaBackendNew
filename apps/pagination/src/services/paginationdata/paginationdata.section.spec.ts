@@ -54,6 +54,22 @@ describe('POST paginationdata/paginationSection — request', () => {
   it('refuses any other field', async () => {
     expect((await errorsOf({ ...BODY, nBundleid: SECTION })).length).toBeGreaterThan(0);
   });
+
+  const LABEL = { label: 'both', layout: 'separate', exPosition: 'TR', exFs: '14', exPage: false, wrap: true, shrink: true, minFs: '10' };
+
+  it('accepts the label settings of the redesigned dialog (2026-12-15), and a style without them (tab reference only)', async () => {
+    expect(await errorsOf({ ...BODY, jPagination: { ...STYLE, ...LABEL } })).toEqual([]);
+    expect(await errorsOf({ ...BODY, jPagination: { ...STYLE, ...LABEL, label: 'exhibit', layout: 'stack', exPosition: 'BL', exFs: '72', minFs: '6' } })).toEqual([]);
+    expect(await errorsOf({ ...BODY, jPagination: { ...STYLE, label: 'tab' } })).toEqual([]);
+  });
+
+  it('refuses a label setting that is not one of the dialog\'s', async () => {
+    for (const bad of [{ label: 'all' }, { layout: 'grid' }, { exPosition: 'MID' }, { exFs: '5' }, { exFs: '73' }, { exFs: 'big' },
+      { minFs: '0' }, { minFs: '100' }, { exPage: 'yes' }, { wrap: 1 }, { shrink: 'true' }]) {
+      const errors = await errorsOf({ ...BODY, jPagination: { ...STYLE, ...LABEL, ...bad } });
+      expect(errors.some(e => e.startsWith('jPagination'))).toBe(true);
+    }
+  });
 });
 
 describe('PaginationdataService.getSectionData', () => {

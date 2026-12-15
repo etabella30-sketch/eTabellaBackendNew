@@ -66,6 +66,20 @@ describe('PaginateService reports to Admin > Processes', () => {
     expect(ended.sort()).toEqual(['run-1', 'run-2']);
   });
 
+  it('a task that shows exhibit numbers gets them on its jobs before the files are processed', async () => {
+    const id = '0b0f3c3e-1111-4a4a-9a9a-000000000001';
+    (service as any).db.rowQuery.mockResolvedValue({ success: true, data: [{ nID: id, cExhibitno: 'C-12' }] });
+    const jobs = [{ nID: id, cTab: 'A1', cPath: 'p/a1.pdf', jPagination: { label: 'both' } }];
+    await service.processPaginationData({ jsonData: jobs, nCaseid: 'c', nPtaskid: 't1', jUsers: [], nLogid: 'l' }, { nMasterid: 'u' });
+    expect((service as any).db.rowQuery).toHaveBeenCalledTimes(1);
+    expect(service.processJsonData).toHaveBeenCalledWith([expect.objectContaining({ nID: id, cExhibit: 'C-12' })], 't1', 'u', 'l', 'c');
+  });
+
+  it('a task that shows only tab references asks the database nothing more', async () => {
+    await service.processPaginationData({ jsonData: files(2), nCaseid: 'c', nPtaskid: 't1', jUsers: [], nLogid: 'l' }, { nMasterid: 'u' });
+    expect((service as any).db.rowQuery).not.toHaveBeenCalled();
+  });
+
   it('a database that cannot record the run still paginates', async () => {
     (service as any).db.executeRef.mockImplementation(async (fn: string) => {
       if (fn.startsWith('process_')) throw new Error('down');

@@ -139,6 +139,47 @@ export class sectionStyle {
     @ApiProperty({ example: false, description: 'Paginate without showing the stamp' })
     @IsBoolean()
     isHide: boolean;
+
+    // ---- what the stamp shows (redesigned dialog, 2026-12-15); none of these = tab reference only, as before ----
+    @ApiProperty({ example: 'tab', required: false, description: 'tab: tab reference; exhibit: exhibit number; both' })
+    @IsOptional()
+    @IsIn(['tab', 'exhibit', 'both'])
+    label?: string;
+
+    @ApiProperty({ example: 'separate', required: false, description: 'Both: separate corners, one line, or two lines' })
+    @IsOptional()
+    @IsIn(['separate', 'single', 'stack'])
+    layout?: string;
+
+    @ApiProperty({ example: 'TR', required: false, description: 'Corner of the exhibit number (separate layout)' })
+    @IsOptional()
+    @IsIn(['TL', 'TR', 'BL', 'BR'])
+    exPosition?: string;
+
+    @ApiProperty({ example: '14', required: false, description: 'Exhibit number size, points (6 to 72)' })
+    @IsOptional()
+    @Matches(/^(?:[6-9]|[1-6][0-9]|7[0-2])$/)
+    exFs?: string;
+
+    @ApiProperty({ example: false, required: false, description: 'Also the page number after the exhibit number' })
+    @IsOptional()
+    @IsBoolean()
+    exPage?: boolean;
+
+    @ApiProperty({ example: true, required: false, description: 'Wrap a long reference onto more lines (at most 3)' })
+    @IsOptional()
+    @IsBoolean()
+    wrap?: boolean;
+
+    @ApiProperty({ example: true, required: false, description: 'Make the text smaller when a reference does not fit' })
+    @IsOptional()
+    @IsBoolean()
+    shrink?: boolean;
+
+    @ApiProperty({ example: '10', required: false, description: 'Smallest size when shrinking, points (6 to 72)' })
+    @IsOptional()
+    @Matches(/^(?:[6-9]|[1-6][0-9]|7[0-2])$/)
+    minFs?: string;
 }
 
 /** POST paginationdata/paginationSection: every PDF of a section with the Pagination dialog's settings. */

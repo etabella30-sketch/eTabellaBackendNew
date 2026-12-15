@@ -102,6 +102,8 @@ describe('paginationFailWords', () => {
     ['download-empty', 'The file is empty.'],
     ['stamp-failed', 'The page numbers could not be stamped.'],
     ['upload-failed', 'The paginated file could not be saved.'],
+    ['no-fit', 'A reference does not fit on its pages, even wrapped and at the smallest size. Review the settings.'],
+    ['exhibit-failed', 'Its exhibit number could not be read.'],
     [undefined, 'Pagination failed.'],
     ['other', 'Pagination failed.'],
   ])('%s -> %s', (code, words) => expect(paginationFailWords(code)).toBe(words));
