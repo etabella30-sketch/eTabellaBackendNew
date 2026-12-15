@@ -165,6 +165,9 @@
     "GET /permission/usermodules": "direct",
     "GET /permission/userpermission": "direct",
     "GET /permission/userroles": "direct",
+    "GET /processes/list": "direct",
+    "GET /processes/one": "direct",
+    "GET /processes/summary": "direct",
     "GET /rt-demo/document": "uncovered",
     "GET /sidenav/contact/filecontacts": "direct",
     "GET /sidenav/facts/issues": "direct",
@@ -311,6 +314,7 @@
     "POST /permission/usermanage": "direct",
     "POST /permission/useroverride": "direct",
     "POST /permission/userrole": "direct",
+    "POST /processes/cancel": "direct",
     "POST /send": "uncovered",
     "POST /sidenav/task/status/update": "resolved",
     "POST /tag/tagBuilder": "direct",
@@ -628,6 +632,7 @@
   },
   "hyperlink": {
     "GET /hyperlinks": "direct",
+    "POST /autolink/start": "direct",
     "POST /deephyperlink": "direct",
     "POST /indexhyperlink": "direct",
     "POST /starthyperlink": "direct"

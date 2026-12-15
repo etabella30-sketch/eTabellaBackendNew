@@ -13,6 +13,7 @@ import { Agent } from 'https';
 import { NodeHttpHandler } from '@aws-sdk/node-http-handler';
 import { InjectQueue } from '@nestjs/bull';
 import { Queue } from 'bull';
+import { PaginationRuns } from './pagination-runs';
 // P-7: storage goes through the S3 SDK only. The s3cmd upload and the `aws s3api list-object-versions` look-ups used
 // to be shell strings with the unquoted object key (a space broke them, shell characters in a key ran as commands).
 
@@ -48,9 +49,12 @@ export class PaginateService {
   private s3_SPACES_ENDPOINT = this.configService.get('DO_SPACES_ENDPOINT');
 
   private readonly s3Client: S3Client;
+  /** Admin > Processes: one run per pagination task. Never stops pagination (see PaginationRuns). */
+  readonly runs: PaginationRuns;
   constructor(private db: DbService, readonly utility: UtilityService,
     readonly configService: ConfigService, private readonly logService: LogService,
     @InjectQueue('pagination-queue') private readonly deletefileQueue: Queue) {
+    this.runs = new PaginationRuns(this.db, { log: (m) => this.logService.error(m, this.logApp) });
 
     const agent = new Agent({ keepAlive: true, maxSockets: 50, keepAliveMsecs: 60000 });
     this.s3Client = new S3Client({
@@ -92,6 +96,7 @@ export class PaginateService {
         if (!this.paginationProcess.find(e => e.nCaseid === nCaseid && e["isProcess"] === true)) {
           this.logService.info(`Already Pagination data not  found for selected case by user ${body.nMasterid}`, this.logApp)
           this.paginationProcess.push({ "nPtaskid": nPtaskid, "isProcess": true, nCaseid: nCaseid, jsonData: jsonData, jUsers: jUsers, nLogid: nLogid });
+          await this.runs.begin({ nPtaskid, nCaseid, nSectionid: body?.nSectionid, nBundleid: body?.nBundleid, nMasterid: body?.nMasterid, total: jsonData?.length ?? 0 });
           // console.log('getPagination', this.paginationProcess)
           this.logService.info(`Pagination data added in queue by user ${body.nMasterid}`, this.logApp)
 
@@ -112,6 +117,7 @@ export class PaginateService {
                 // this.update_final(nPtaskid, body.nMasterid, 'F');
                 this.paginationProcess.splice(ind, 1);
                 this.logService.error(`Pagination Failed with error ${error} by user ${body.nMasterid}`, this.logApp)
+                void this.runs.failed(nPtaskid, 'Pagination stopped with an error.');
               } catch (error) {
 
               }
@@ -120,6 +126,7 @@ export class PaginateService {
             });
         } else {
           this.logService.info(`Already Pagination data length found for selected case by user ${body.nMasterid}`, this.logApp)
+          await this.runs.begin({ nPtaskid, nCaseid, nSectionid: body?.nSectionid, nBundleid: body?.nBundleid, nMasterid: body?.nMasterid, total: jsonData?.length ?? 0 });
           this.logService.info(`Pagination data added in queue by user ${body.nMasterid}`, this.logApp)
           this.paginationProcess.filter(e => e["isProcess"] === true && e.nCaseid === nCaseid).map(e => {
             jsonData.map(x => { x["nNPtaskid"] = nPtaskid, x["nLogid"] = nLogid })
@@ -521,6 +528,8 @@ export class PaginateService {
 
   async update_progress(nPtaskid, nMasterid, nLogid, mdl, flag, lastVersion?, cReason?: string): Promise<any> {
     console.log('UPDATING PROGRESS', flag)
+    // Admin > Processes: a file added from another task (nNPtaskid) counts on that task's own run.
+    await this.runs.file(mdl?.["nNPtaskid"] || nPtaskid, flag, mdl ?? {}, cReason);
     try {
 
       let res = await this.db.executeRef('pagination_update_progress', { nMasterid: nMasterid, nPtaskid: nPtaskid, nQPtaskid: (mdl["nNPtaskid"] ? mdl["nNPtaskid"] : null), nID: mdl.nID, cStatus: flag, isComplete: false, cRefpage: mdl["cRefpage"], cLVer: lastVersion, cReason: cReason });
@@ -572,6 +581,12 @@ export class PaginateService {
   }
 
   async update_final(nPtaskid, nMasterid, flag) {
+    if (flag === 'S') {
+      // Stop on the Documents page: end this task's run and the runs of tasks added to it (read before the splice below).
+      const merged = (this.paginationProcess.find(e => e.nPtaskid === nPtaskid)?.jsonData ?? [])
+        .map(x => x?.["nNPtaskid"]).filter(Boolean);
+      for (const t of new Set<string>([nPtaskid, ...merged])) await this.runs.stopped(t);
+    }
 
     let res = await this.db.executeRef('pagination_update_progress', { nPtaskid: nPtaskid, cStatus: flag, isComplete: flag === 'S' ? false : true, isStop: flag === 'S' ? true : false });
     // let res = await this.db.executeRef('pagination_update_progress', { nPtaskid: nPtaskid, cStatus: flag, isComplete: true });

@@ -109,10 +109,11 @@ describe('HyperlinkModule wiring', () => {
   };
   new HyperlinkModule().configure(consumer);
 
-  it('authenticates the controller first, then checks the key on the three job routes only (the list stays a read)', () => {
+  it('authenticates the controller first, then checks the key on the job routes only (the list stays a read)', () => {
     expect(chains[0]).toEqual({ middleware: [JwtMiddleware], routes: [HyperlinkController] });
     expect(chains[1].middleware).toEqual([HyperlinkKeyMiddleware]);
-    expect(chains[1].routes).toEqual(['starthyperlink', 'indexhyperlink', 'deephyperlink'].map((path) => ({ path, method: RequestMethod.POST })));
+    expect(chains[1].routes).toEqual(['starthyperlink', 'indexhyperlink', 'deephyperlink', 'autolink/start']
+      .map((path) => ({ path, method: RequestMethod.POST })));
     expect(chains).toHaveLength(2);
   });
 });

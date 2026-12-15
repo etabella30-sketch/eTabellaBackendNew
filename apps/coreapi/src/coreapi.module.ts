@@ -16,6 +16,7 @@ import { TeamSetupModule } from './modules/team/team-setup.module';
 import { BundleCreationModule } from './modules/bundle/bundle-creation.module';
 import { PermissionModule } from './modules/permission/permission.module';
 import { AdminDashboardModule } from './modules/admin-dashboard/admin-dashboard.module';
+import { ProcessesModule } from './modules/processes/processes.module';
 import { UserDashboardModule } from './modules/user-dashboard/user-dashboard.module';
 import { TicketModule } from './modules/ticket/ticket.module';
 import { UploadModule } from './modules/upload/upload.module';
@@ -48,7 +49,7 @@ import { DraftRecoveryModule } from './modules/draft-recovery/draft-recovery.mod
     CloudPlatformModule.forRoot({ envelope: new LegacyEnvelope({ legacyShape: { ...TEAM_USERS_LEGACY_SHAPES, ...DOCLINK_LEGACY_SHAPES, ...CODE_TABLE_LEGACY_SHAPES, ...COMMENTS_LEGACY_SHAPES } }) }),
     UserDashboardModule, AdminDashboardModule, GlobalModule, CaseModule, TeamSetupModule, BundleCreationModule, PermissionModule, TicketModule, UploadModule,
     IndividualModule, CommonModule, ContactModule, NavigationModule, WorkspaceModule, CaseactivityModule, HelpcenterModule, MarknevModule, CommentsModule,
-    MaintenanceModule, RtDemoModule, NotificationsModule, DraftRecoveryModule],
+    MaintenanceModule, RtDemoModule, NotificationsModule, DraftRecoveryModule, ProcessesModule],
   // Task 30 fix round 1 (I2): CASE-ACCESS-CHANGED drops this process's cached case-access answers at once.
   controllers: [CoreapiController, CaseAccessCacheEventsController],
   providers: [CoreapiService, { provide: APP_INTERCEPTOR, useClass: CaseAccessInterceptor }, { provide: APP_INTERCEPTOR, useClass: CaseSaveTransactionInterceptor }],
