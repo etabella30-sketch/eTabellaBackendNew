@@ -1,5 +1,8 @@
 -- =====================================================================================================================
--- NOT APPLIED. Step 1 of 2 for the section guard (dev_etabella_tech_uuid_2026-12-16_xsec_section_guard.sql refuses to
+-- APPLIED on etabella_tech_uuid (Vultr, 3.0 production) 2026-12-16 14:02:35 IST on the owner's "Yes, build index" typed in
+-- the xsec session. Built in 2.0 s; valid and ready, 2,696 kB; read-only checks before (no such index, no invalid index,
+-- no transaction open > 1 min) and after (15 indexes on BundleDetail, none invalid).
+-- Step 1 of 2 for the section guard (dev_etabella_tech_uuid_2026-12-16_xsec_section_guard.sql refuses to
 -- run without it). Adds an index on the folder of a document, public."BundleDetail"("nBundleid"), which production does
 -- not have: the guard looks up "documents still in this folder's old section" whenever a folder changes section, and
 -- without the index each lookup reads every document of that section.
