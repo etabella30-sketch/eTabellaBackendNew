@@ -1,6 +1,8 @@
 -- =====================================================================================================================
 -- ROLLBACK of dev_etabella_tech_uuid_2026-12-16_folder_hides_doc_open.sql (finding S2 Phase 2 part 2).
 -- NOT APPLIED anywhere but scratch copies. Production needs the owner's yes on this exact script.
+-- 2026-12-16: same guard fix as the migration (a '...'::regprocedure constant for a function that may not exist made
+-- a second run fail instead of passing); etabella.s2_prod_guard=on runs the production checks on a scratch copy.
 -- FIRST switch DOC_ACCESS_GUARD_ENABLED off (coreapi, realtime-server): without et_can_access_filedata the guard
 -- refuses every document.
 -- Puts back production's et_individual_doc_info of 2026-12-16 unchanged, then drops the two functions the migration
@@ -37,14 +39,15 @@ BEGIN
                             coalesce(to_regprocedure('public.et_doc_visible(uuid,uuid)')::oid, 0),
                             coalesce(to_regprocedure('public.et_individual_doc_info(json,refcursor)')::oid, 0)));
   END IF;
-  IF current_database() = 'etabella_tech_uuid' THEN
-    IF md5(replace(pg_get_functiondef('public.et_individual_doc_info(json,refcursor)'::regprocedure), chr(13), '')) NOT IN ('0df06e49791704103938bac78f4b663d', '587c6ff82e80f743e846bd1e7e18d473') THEN
+  -- production checks; etabella.s2_prod_guard=on runs them on a scratch copy too (tests only: they only add refusals)
+  IF current_database() = 'etabella_tech_uuid' OR current_setting('etabella.s2_prod_guard', true) = 'on' THEN
+    IF coalesce(md5(replace(pg_get_functiondef(to_regprocedure('public.et_individual_doc_info(json,refcursor)')), chr(13), '')), '(missing)') NOT IN ('0df06e49791704103938bac78f4b663d', '587c6ff82e80f743e846bd1e7e18d473') THEN
       RAISE EXCEPTION 'public.et_individual_doc_info(json,refcursor) is not the body this script was written against; nothing changed.';
     END IF;
-    IF to_regprocedure('public.et_can_access_filedata(json,refcursor)') IS NOT NULL AND md5(replace(pg_get_functiondef('public.et_can_access_filedata(json,refcursor)'::regprocedure), chr(13), '')) <> '30c406e9fb91e7ad503fcd0d23693cd0' THEN
+    IF to_regprocedure('public.et_can_access_filedata(json,refcursor)') IS NOT NULL AND md5(replace(pg_get_functiondef(to_regprocedure('public.et_can_access_filedata(json,refcursor)')), chr(13), '')) <> '30c406e9fb91e7ad503fcd0d23693cd0' THEN
       RAISE EXCEPTION 'public.et_can_access_filedata(json,refcursor) exists with a body this script did not write; nothing changed.';
     END IF;
-    IF to_regprocedure('public.et_doc_visible(uuid,uuid)') IS NOT NULL AND md5(replace(pg_get_functiondef('public.et_doc_visible(uuid,uuid)'::regprocedure), chr(13), '')) <> 'c62e208012140c5184ead1b3e0ff4450' THEN
+    IF to_regprocedure('public.et_doc_visible(uuid,uuid)') IS NOT NULL AND md5(replace(pg_get_functiondef(to_regprocedure('public.et_doc_visible(uuid,uuid)')), chr(13), '')) <> 'c62e208012140c5184ead1b3e0ff4450' THEN
       RAISE EXCEPTION 'public.et_doc_visible(uuid,uuid) exists with a body this script did not write; nothing changed.';
     END IF;
   END IF;
