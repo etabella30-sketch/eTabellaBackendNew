@@ -1,5 +1,8 @@
 -- =====================================================================================================================
--- NOT APPLIED. Owner approved D3 ("Approve D2 and D3, leave D4", 2026-12-16, relayed by the parent session).
+-- APPLIED on etabella_tech_uuid (Vultr, 3.0 production) 2026-12-16 13:54:51 IST on the owner's "Yes, apply R-B" typed
+-- in the xsec session (D3: "Approve D2 and D3, leave D4", relayed earlier). Dry run first, then commit; the in-script
+-- after-check and a separate read-only check passed: 14 rows top level at depth 0, links 449 -> 435, no self-parent,
+-- missing parent or loop.
 -- Read-only pre-check 2026-12-16 13:17 IST and a prod dry run (rolled back): guards pass, UPDATE 14, the 30 affected
 -- folders equal a full recount after the folder-move trigger, links 449 -> 435, access rows stay in their own section.
 -- The COMMIT run was refused by this session's auto-mode guard (the approval reached it through another session);
