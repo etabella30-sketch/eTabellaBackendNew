@@ -7,7 +7,7 @@
 -- helpers et_hidden_folder_ids and et_section_visible). What callers got before this script:
 --   S2-d  et_bundledetail (folder listing) and et_bundles / elastic.et_bundles (sub-folders) answered a folder hidden
 --         from the caller when asked by id, and everything below a hidden folder that had no row of its own (folders
---         made after the hide); et_bundledetail with no nBundleid answered every document of the database (see (6));
+--         made after the hide);
 --   S2-e  et_bundle_search (sidebar "Search folders") matched folders below a hidden folder and showed the hidden
 --         parents above a match;
 --   S2-f  all four answered another member's private section by id (core bundle folders, documents, assignments);
@@ -23,19 +23,19 @@
 --       CB folder shared with them). A parent in another section the caller may read is still shown, so members
 --       without hides see exactly what they saw before; another member's private folder is never shown (F1);
 --   (5) all four run with jit off (as the S1 and Phase 1 functions).
---   (6) X-CASE (Critical, found 2026-12-16 while building this script): et_bundledetail called with NO nBundleid
---       answered every document of the database, of every case (its shared block kept every document without an
---       assignment). It now keeps only documents assigned into the section, as the folder branch already did. The
---       front end always sends a folder id or '0' (= null, another branch), so no screen changes.
+--   (6) X-CASE (Critical, found 2026-12-16 while building this script): et_bundledetail with NO nBundleid answered
+--       every document of the database. Fixed on production at 14:07 IST by the hotfix (BE 19a13052e, migration
+--       dev_etabella_tech_uuid_2026-12-16_bundledetail_cross_case_hotfix.sql); that body is this script's "before"
+--       and its condition is kept as it is.
 -- A caller without hide rows, in a section they may read, gets byte-identical answers (test: parity calls; scratch
 -- copy of the isolated stack: recorded calls before/after). Columns, keys and paging are unchanged: no coreapi or
 -- front-end change. Opening a document by id is part 2 (folder_hides_doc_open); downloads and the rest: Phase 3.
 --
--- Production bodies (read only 2026-12-16), md5 of pg_get_functiondef with carriage returns removed:
+-- Production bodies (read only 2026-12-16, last at 14:24 IST), md5 of pg_get_functiondef with carriage returns removed:
 --   public.et_bundles(json,refcursor)          before 6f50b4138cd304f9e48d13d576439608  after ba03f025d00754ef69466fffa7886f88
 --   elastic.et_bundles(json,refcursor)         before 30e89825b5a1f0364cd0de9245f62418  after 4e9ac798797001e8fbf6d2713ed00ab4
 --   public.et_bundle_search(json,refcursor)    before 6c8a9bc30380ba16f4bfeb671f9eea1f  after b2909accfba9c21a0a37db20e1674b7c
---   public.et_bundledetail(json,refcursor)     before 7884e80a419082dcbb673df41bfdf646  after f30de6bee1ce0f17a5a9bc8605c5aa42
+--   public.et_bundledetail(json,refcursor)     before 087cc9f02b5dc62656ca798b796b79bb  after 45cba4fc9f031f0fa0f5f8269a3b93e3
 -- No table, no row: nothing is written when the script runs. Re-runnable (CREATE OR REPLACE).
 -- Refuses to run on any database but etabella_tech_uuid (and the test databases); on production it refuses when the
 -- Phase 1 helpers are missing or a body is neither the one this was written against nor this script's own.
@@ -61,7 +61,7 @@ BEGIN
     IF md5(replace(pg_get_functiondef('public.et_bundle_search(json,refcursor)'::regprocedure), chr(13), '')) NOT IN ('6c8a9bc30380ba16f4bfeb671f9eea1f', 'b2909accfba9c21a0a37db20e1674b7c') THEN
       RAISE EXCEPTION 'public.et_bundle_search(json,refcursor) is not the body this script was written against; nothing changed.';
     END IF;
-    IF md5(replace(pg_get_functiondef('public.et_bundledetail(json,refcursor)'::regprocedure), chr(13), '')) NOT IN ('7884e80a419082dcbb673df41bfdf646', 'f30de6bee1ce0f17a5a9bc8605c5aa42') THEN
+    IF md5(replace(pg_get_functiondef('public.et_bundledetail(json,refcursor)'::regprocedure), chr(13), '')) NOT IN ('087cc9f02b5dc62656ca798b796b79bb', '45cba4fc9f031f0fa0f5f8269a3b93e3') THEN
       RAISE EXCEPTION 'public.et_bundledetail(json,refcursor) is not the body this script was written against; nothing changed.';
     END IF;
   END IF;
@@ -554,7 +554,7 @@ BEGIN
             then ba."nBundledetailid" = bd."nBundledetailid" 
             WHEN ' || CASE WHEN explicit_null THEN 'true' ELSE 'false' END || ' 
             THEN bs."nBundledetailid" = bd."nBundledetailid" 
-            ELSE ' || CASE WHEN nBundleid IS NULL THEN ' ba."nBundledetailid" IS NOT NULL AND ba."nBundleid" IS NULL '  ELSE ' ba."nBundleid" = ''' || nBundleid || '''::uuid ' END || '
+            ELSE ' || CASE WHEN nBundleid IS NULL THEN ' ba."nBundledetailid" IS NOT NULL AND ba."nBundleid" IS NULL ' /* 2026-12-16 hotfix: an assignment row in this section must exist (cross-case leak) */  ELSE ' ba."nBundleid" = ''' || nBundleid || '''::uuid ' END || '
             END' || cGate || '
             AND NOT EXISTS (SELECT 1 FROM hid WHERE hid."nBundleid" = bd."nBundleid")
             AND NOT EXISTS (SELECT 1 FROM hid WHERE hid."nBundleid" = ba."nBundleid")

@@ -22,8 +22,11 @@
 -- coreapi and the front end need no change. Folder listing, folder-name search, opening by id and downloads are NOT
 -- fixed here (Phase 2 and 3 in the note).
 --
--- Production body before: md5(pg_get_functiondef) c44ef437711e32ae2b9b5ff09ddf6fe6 (2026-12-15 search migration, read 2026-12-16
--- read only). After: md5 5e9c4b2493d643e63e93886edfe0a597 (measured on a scratch copy right after this script).
+-- Production body before: md5 of pg_get_functiondef with carriage returns removed b3efceeb93f6091c84cb3a6605421756 (the
+-- 2026-12-15 search migration; raw md5 with its CRs c44ef437711e32ae2b9b5ff09ddf6fe6, read 2026-12-16 read only). After:
+-- a10cb75bcc86dbf8c780bd75bdaea8ed (CRs removed; = production after this script was applied there 2026-12-16 13:52 IST).
+-- The guards compare md5 with CRs removed: psql on Linux keeps the CRs of a CRLF checkout, psql on Windows drops them, so
+-- a raw md5 depends on where the script ran (fixed 2026-12-16; the first version compared raw md5s).
 -- No table, no row: nothing is written when the script runs. Re-runnable (CREATE OR REPLACE).
 -- Refuses to run on any database but etabella_tech_uuid (and the test databases), and on production when the body
 -- there is neither the one this was written against nor this script's own.
@@ -37,8 +40,8 @@ BEGIN
   IF current_database() NOT IN ('etabella_tech_uuid', 'etabella_rg', 'etabella') AND current_database() NOT LIKE 'etabella\_scratch\_s2%' THEN
     RAISE EXCEPTION 'This script is for the eTabella 3.0 database (etabella_tech_uuid); it refuses to run on "%".', current_database();
   END IF;
-  IF current_database() = 'etabella_tech_uuid' AND (SELECT md5(pg_get_functiondef(p.oid)) FROM pg_proc p
-       WHERE p.proname = 'et_bundledetail_search' AND p.pronamespace = 'public'::regnamespace) NOT IN ('c44ef437711e32ae2b9b5ff09ddf6fe6', '5e9c4b2493d643e63e93886edfe0a597') THEN
+  IF current_database() = 'etabella_tech_uuid' AND (SELECT md5(replace(pg_get_functiondef(p.oid), E'\r', '')) FROM pg_proc p
+       WHERE p.proname = 'et_bundledetail_search' AND p.pronamespace = 'public'::regnamespace) NOT IN ('b3efceeb93f6091c84cb3a6605421756', 'a10cb75bcc86dbf8c780bd75bdaea8ed') THEN
     RAISE EXCEPTION 'et_bundledetail_search is not the body this script was written against; nothing changed.';
   END IF;
 END

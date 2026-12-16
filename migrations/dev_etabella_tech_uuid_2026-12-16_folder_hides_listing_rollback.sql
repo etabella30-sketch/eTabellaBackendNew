@@ -1,13 +1,14 @@
 -- =====================================================================================================================
 -- ROLLBACK of dev_etabella_tech_uuid_2026-12-16_folder_hides_listing.sql (finding S2 Phase 2 part 1 + audit F1).
 -- NOT APPLIED anywhere but scratch copies. Production needs the owner's yes on this exact script.
--- Puts back the four bodies production had on 2026-12-16 (read only), unchanged; the Phase 1 helpers stay (Phase 1
+-- Puts back the four bodies production had on 2026-12-16 at 14:24 IST (read only; et_bundledetail = the 14:07 cross-case
+-- hotfix body, never the leaking one before it), unchanged; the Phase 1 helpers stay (Phase 1
 -- uses them; its own rollback drops them). No table, no row. Re-runnable. On production it refuses unless each body is
 -- the one before or the migration's own (md5 of pg_get_functiondef with carriage returns removed):
 --   public.et_bundles(json,refcursor)          before 6f50b4138cd304f9e48d13d576439608  after ba03f025d00754ef69466fffa7886f88
 --   elastic.et_bundles(json,refcursor)         before 30e89825b5a1f0364cd0de9245f62418  after 4e9ac798797001e8fbf6d2713ed00ab4
 --   public.et_bundle_search(json,refcursor)    before 6c8a9bc30380ba16f4bfeb671f9eea1f  after b2909accfba9c21a0a37db20e1674b7c
---   public.et_bundledetail(json,refcursor)     before 7884e80a419082dcbb673df41bfdf646  after f30de6bee1ce0f17a5a9bc8605c5aa42
+--   public.et_bundledetail(json,refcursor)     before 087cc9f02b5dc62656ca798b796b79bb  after 45cba4fc9f031f0fa0f5f8269a3b93e3
 -- The test of the migration also uses this script to install production's bodies in its scratch database.
 -- =====================================================================================================================
 
@@ -26,7 +27,7 @@ BEGIN
     IF md5(replace(pg_get_functiondef('public.et_bundle_search(json,refcursor)'::regprocedure), chr(13), '')) NOT IN ('6c8a9bc30380ba16f4bfeb671f9eea1f', 'b2909accfba9c21a0a37db20e1674b7c') THEN
       RAISE EXCEPTION 'public.et_bundle_search(json,refcursor) is not the body this script was written against; nothing changed.';
     END IF;
-    IF md5(replace(pg_get_functiondef('public.et_bundledetail(json,refcursor)'::regprocedure), chr(13), '')) NOT IN ('7884e80a419082dcbb673df41bfdf646', 'f30de6bee1ce0f17a5a9bc8605c5aa42') THEN
+    IF md5(replace(pg_get_functiondef('public.et_bundledetail(json,refcursor)'::regprocedure), chr(13), '')) NOT IN ('087cc9f02b5dc62656ca798b796b79bb', '45cba4fc9f031f0fa0f5f8269a3b93e3') THEN
       RAISE EXCEPTION 'public.et_bundledetail(json,refcursor) is not the body this script was written against; nothing changed.';
     END IF;
   END IF;
@@ -459,7 +460,7 @@ BEGIN
             then ba."nBundledetailid" = bd."nBundledetailid" 
             WHEN ' || CASE WHEN explicit_null THEN 'true' ELSE 'false' END || ' 
             THEN bs."nBundledetailid" = bd."nBundledetailid" 
-            ELSE ' || CASE WHEN nBundleid IS NULL THEN ' ba."nBundleid" IS NULL '  ELSE ' ba."nBundleid" = ''' || nBundleid || '''::uuid ' END || '
+            ELSE ' || CASE WHEN nBundleid IS NULL THEN ' ba."nBundledetailid" IS NOT NULL AND ba."nBundleid" IS NULL ' /* 2026-12-16 hotfix: an assignment row in this section must exist (cross-case leak) */  ELSE ' ba."nBundleid" = ''' || nBundleid || '''::uuid ' END || '
             END
     ),
 	
