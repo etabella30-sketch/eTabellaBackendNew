@@ -40,7 +40,7 @@
 -- re-runnable (a second run changes nothing but the recount). Run with
 --   docker exec -i iso-postgres psql -U postgres -d <db> -v ON_ERROR_STOP=1 < docker/isolated/db/10-sym-bundle-triggers.sql
 -- or through docker/isolated/db/make-scratch-db.sh, which runs it on every new scratch database.
--- Check afterwards: docker/isolated/db/check-sym-parity.sql (read only).
+-- Check afterwards: docker/isolated/db/check-prod-parity.sql (read only).
 -- =====================================================================================================================
 \set ON_ERROR_STOP on
 BEGIN;
