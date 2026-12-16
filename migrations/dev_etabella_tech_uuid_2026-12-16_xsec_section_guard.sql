@@ -1,10 +1,11 @@
 -- =====================================================================================================================
--- APPLIED on etabella_tech_uuid (Vultr, 3.0 production) 2026-12-16 14:08:09 IST (see below). Section guard for folders and documents (2026-12-16; owner: "D5 yes", then "Yes, send both": one
+-- APPLIED on etabella_tech_uuid (Vultr, 3.0 production) 2026-12-16 14:08:09 IST.
 -- Applied on the owner's "Yes, apply guard" typed in the xsec session, after the index (14:02:35) and F2 (14:04:54).
 -- Dry run first (rolled back), then commit; both runs printed current_database() = etabella_tech_uuid. Read-only
 -- check after: 13 triggers on the two tables, the 2 guard triggers constraint + deferrable + initially deferred +
 -- enabled, functions md5 3c64a931 (folders) / 3ee5802f (documents) = the tested scratch copy; data unchanged (435
 -- cross-section links, 2 Case Files documents in a Master Bundle folder, left as the owner decided).
+-- Section guard for folders and documents (2026-12-16; owner: "D5 yes", then "Yes, send both": one
 -- table-level guard instead of the per-route fixes F3 Quick Assign and F4 folder create / upload).
 -- Write-up: side-session notes xsec-folder-links-findings-2026-12-16.md, "Section guard".
 --
