@@ -22,7 +22,7 @@
 -- written when it runs.
 -- ROLLBACK: dev_etabella_tech_uuid_2026-12-16_xsec_xsb1_admin_move_tree_rollback.sql (puts back the F2 body, checks
 -- 639af9ae).
--- Test: dev_etabella_tech_uuid_2026-12-16_xsec_xsb1_admin_move_tree_test.sql (XB1-0..XB1-8, scratch copy only), plus the
+-- Test: dev_etabella_tech_uuid_2026-12-16_xsec_xsb1_admin_move_tree_test.sql (XB1-0..XB1-9, scratch copy only), plus the
 -- F2, section guard and 2026-12-07 move/copy tests.
 -- =====================================================================================================================
 \set ON_ERROR_STOP on
