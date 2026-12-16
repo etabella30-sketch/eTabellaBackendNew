@@ -8,7 +8,7 @@ import { WorkspaceCardMiddleware } from '../workspace-card/workspace-card.middle
 import { RequestMethod } from '@nestjs/common';
 import {
     DocsColumnsMiddleware, DocsCopyMiddleware, DocsEditDetailsMiddleware, DocsFolderMiddleware, DocsImportTabsMiddleware,
-    DocsMoveMiddleware, DocsReferencesMiddleware, DocsRenameFileMiddleware,
+    DocsMoveMiddleware, DocsReferencesMiddleware, DocsRenameFileMiddleware, DocsSectionMiddleware,
 } from './documents-card.middleware';
 import { BundlesController } from '../../controllers/bundle/bundles.controller';
 import { AssignController } from '../../controllers/assign/assign.controller';
@@ -89,14 +89,14 @@ export class BundleCreationModule implements NestModule {
         consumer
             .apply(JwtMiddleware)
             .forRoutes(BundlesController, BundleCreationController, AssignController, ExportController);
-        // Documents card H1 / H2 (2026-12-11, owner D3 (a)): no screen calls these two routes; any member could delete or
-        // rename any section but the Master Bundle, or give themselves access to hidden documents. Super admin only.
+        // Documents card H2 (2026-12-11, owner D3 (a)): no screen calls setpermission; any member could give themselves
+        // access to hidden documents. Super admin only.
         consumer
             .apply(AdminMiddleware)
-            .forRoutes(
-                { path: 'bundles-creations/sectionbuilder', method: RequestMethod.POST },
-                { path: 'bundles-creations/setpermission', method: RequestMethod.POST },
-            );
+            .forRoutes({ path: 'bundles-creations/setpermission', method: RequestMethod.POST });
+        // H1 (2026-12-11) made sectionbuilder super admin only. Owner 2026-12-16: the admin Documents tab makes and renames
+        // generic sections and Core Bundles for a super admin or a case admin with the key; delete stays super admin only.
+        consumer.apply(DocsSectionMiddleware).forRoutes({ path: 'bundles-creations/sectionbuilder', method: RequestMethod.POST });
         // Documents card S1 (plan 2026-12-11-documents-card, owner D1 (a)): each Document Store write needs a case admin of
         // the case with View case and its key, every id in that one case; a private section's folders stay with their owner.
         const post = (p: string) => ({ path: `bundles-creations/${p}`, method: RequestMethod.POST });

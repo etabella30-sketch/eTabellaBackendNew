@@ -129,6 +129,67 @@ export class DocsImportTabsMiddleware extends DocsKeyMiddleware {
   constructor(db: DbService) { super(db); }
 }
 
+/** Longest section name: "SectionMaster"."cFolder" is varchar(300). */
+export const SECTION_NAME_MAX = 300;
+/** The case section types a section made or renamed here may have: a generic section and a Core Bundle. */
+export const SECTION_TYPES_MADE_HERE: ReadonlySet<string> = new Set(['M', 'CO']);
+export const SECTION_REFUSAL = {
+  TYPE: 'Only a generic section or a Core Bundle of the case can be made or renamed here.',
+  NAME: 'Give the section a name of 1 to 300 characters.',
+  DELETE: 'Only a super admin can delete a section.',
+  INVALID: 'Invalid request',
+} as const;
+/** $1 = section id: the section, its case, its owner (null for a case section) and its type. */
+export const SECTION_TYPE_SQL = `SELECT "nSectionid", "nCaseid", "nUserid", "cFoldertype" FROM "SectionMaster" WHERE "nSectionid" = $1::uuid LIMIT 1`;
+
+/**
+ * `POST bundles-creations/sectionbuilder` (owner 2026-12-16, "as recommended"): 'N' a new section, 'E' a section's new
+ * name, 'D' a delete. It was super admin only (H1 2026-12-11) and no screen called it; now the admin Documents tab
+ * makes sections. A new section is a generic section ('M') or a Core Bundle ('CO'), and only such a case section (no
+ * owner) is renamed: never a Master Bundle, Transcripts or a person's own section, whoever asks (the procedure takes any
+ * type). The name is trimmed and must be 1 to 300 characters. Anyone but a super admin must be an active case admin of
+ * the case with View case and Create folder ('N') or Rename ('E'); the request names that one case. 'D' deletes the
+ * section row outright and leaves its folders and files without a section: it stays super admin only, as before.
+ */
+@Injectable()
+export class DocsSectionMiddleware implements NestMiddleware {
+  constructor(private readonly db: DbService) {}
+
+  async use(req: Request, res: Response, next: NextFunction) {
+    const isAdmin = req['isAdmin'] === true;
+    const body = bodyOf(req);
+    const permission = body['permission'];
+    const refuse = (message: string) => res.status(403).json({ message, cCode: 'permission_denied' });
+    if (permission === 'D') return isAdmin ? next() : refuse(SECTION_REFUSAL.DELETE);
+    if (permission !== 'N' && permission !== 'E') return refuse(SECTION_REFUSAL.INVALID);
+
+    const name = typeof body['cFolder'] === 'string' ? body['cFolder'].trim() : '';
+    if (!name || name.length > SECTION_NAME_MAX) return refuse(SECTION_REFUSAL.NAME);
+
+    const nCaseid = await oneCaseOf(this.db, body);
+    if (nCaseid === 'none' || nCaseid === 'down') return res.status(403).json(caseRefusal(nCaseid));
+
+    if (permission === 'N') {
+      if (typeof body['cFoldertype'] !== 'string' || !SECTION_TYPES_MADE_HERE.has(body['cFoldertype'])) return refuse(SECTION_REFUSAL.TYPE);
+    } else {
+      const id = body['nSectionid'];
+      if (typeof id !== 'string' || !UUID_TEXT.test(id)) return res.status(403).json(caseRefusal('none'));
+      const r: any = await this.db.rowQuery(SECTION_TYPE_SQL, [id]);
+      if (!r?.success) return res.status(403).json(caseRefusal('down'));
+      const section = r.data?.[0];
+      if (!section || lower(section['nCaseid']) !== nCaseid) return res.status(403).json(caseRefusal('none'));
+      if (section['nUserid'] != null || !SECTION_TYPES_MADE_HERE.has(String(section['cFoldertype'] ?? ''))) return refuse(SECTION_REFUSAL.TYPE);
+    }
+
+    if (!isAdmin) {
+      const refusal = await docsKeyRefusal(this.db, nCaseid, body['nMasterid'], permission === 'N' ? DOCS.CREATE_FOLDER : DOCS.RENAME);
+      if (refusal) return res.status(403).json(refusal);
+    }
+    (req.body as Record<string, unknown>)['cFolder'] = name;
+    next();
+  }
+}
+
 /**
  * `POST bundles-creations/bundlebuilder`: 'N' a new folder, 'E' a folder's new name; anything else is refused before
  * the procedure (it knows only these two). The section is read from the database (for 'E' the folder's own section; a
