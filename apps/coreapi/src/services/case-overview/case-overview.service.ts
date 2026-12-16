@@ -4,13 +4,14 @@ import {
 import type { RowQuery } from '@app/api-kernel';
 import { DbService } from '@app/global/db/pg/db.service';
 import { caseAccessException } from '@app/global/case-access';
-import { CASE_ADMIN_ROLE_ID, callerTeamsOf, isUuidText } from '@app/permissions';
+import { CASE_ADMIN_ROLE_ID, callerTeamsOf, isUuidText, outsideCallerTeams } from '@app/permissions';
 import { EDIT_CASE_DETAILS, VIEW_CASE } from '../../modules/case/case-card.middleware';
 import { teamsOfCase } from '../team/team-case-scope';
 import {
-    CASE_KEYDATE_LIST_SP, CASE_KEYDATE_REMOVE_SP, CASE_KEYDATE_SAVE_SP, CASE_OVERVIEW_SUMMARY_SP, KEYDATE_FIRST_DAY,
-    KEYDATE_LAST_DAY, KEYDATE_TITLE_MAX, KeyDateRemoveReq, KeyDateRow, KeyDateSaveReq, KeyDatesReq, OverviewScope,
-    OverviewSummaryReq, OverviewWorkRow, SummaryJson,
+    CASE_KEYDATE_LIST_SP, CASE_KEYDATE_REMOVE_SP, CASE_KEYDATE_SAVE_SP, CASE_OVERVIEW_CHANGES_SP, CASE_OVERVIEW_SUMMARY_SP,
+    CHANGES_LIMIT_DEFAULT, CHANGES_LIMIT_MAX, ChangeRow, KEYDATE_FIRST_DAY, KEYDATE_LAST_DAY, KEYDATE_TITLE_MAX,
+    KeyDateRemoveReq, KeyDateRow, KeyDateSaveReq, KeyDatesReq, OverviewChangesReq, OverviewScope, OverviewSummaryReq,
+    OverviewWorkRow, SummaryJson,
 } from '../../interfaces/case-overview.interface';
 
 /** $1 = user, $2 = case: true when every active row's access end has passed (never for a super admin, not asked). */
@@ -113,6 +114,39 @@ function cursorRows(res: any): Record<string, unknown>[] | null {
     return res?.success && Array.isArray(res.data) && Array.isArray(res.data[0]) ? res.data[0] : null;
 }
 
+/**
+ * Recent changes (Task 6): the kinds of row et_case_overview_changes answers, by the first part of their cId (migration
+ * 2026-12-16c pins the shapes), and what a Case Admin may see of each: the case-level kinds always; a person's row
+ * when the person shares an active team with them; a team's row for one of their teams. Any other kind (the Excel
+ * imports, and a kind this code does not know) never.
+ */
+const CHANGE_CASE_LEVEL: ReadonlySet<string> = new Set(['documents', 'role']);
+const CHANGE_ABOUT_PERSON: ReadonlySet<string> = new Set(['person-permissions', 'access-end']);
+const CHANGE_ABOUT_TEAM = 'team-permissions';
+
+/** nLimit: none = the default; else a whole number from 1 to CHANGES_LIMIT_MAX (the DTO says the same), else 400. */
+function changesLimit(value: unknown): number {
+    if (value === undefined) return CHANGES_LIMIT_DEFAULT;
+    if (typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= CHANGES_LIMIT_MAX) return value;
+    throw new BadRequestException({ msg: -1, value: 'Invalid limit' });
+}
+
+/** One change as the route answers it (the three fields, dWhen as ISO 8601 UTC); null for a row that is not whole. */
+function changeOf(row: unknown): ChangeRow | null {
+    if (!row || typeof row !== 'object') return null;
+    const { cId, dWhen, cText } = row as Record<string, unknown>;
+    if (typeof cId !== 'string' || !cId || typeof cText !== 'string') return null;
+    const when = dWhen instanceof Date ? dWhen : typeof dWhen === 'string' ? new Date(dWhen) : null;
+    if (!when || Number.isNaN(when.getTime())) return null;
+    return { cId, dWhen: when.toISOString(), cText };
+}
+
+/** A change's kind and the uuid its third part names (the person, or the team), lower-cased; null when there is none. */
+function changeParts(cId: string): { kind: string; subject: string | null } {
+    const parts = cId.split(':');
+    return { kind: parts[0], subject: isUuidText(parts[2]) ? parts[2].toLowerCase() : null };
+}
+
 /** Whether a failed save is the table refusing the title or the day (see KEYDATE_INPUT_SQLSTATES). */
 function isKeyDateInputError(error: unknown): boolean {
     if (typeof error === 'string') return KEYDATE_INPUT_MESSAGE.test(error);
@@ -131,6 +165,9 @@ function isKeyDateInputError(error: unknown): boolean {
  *  - anyone else: 403 before the function runs.
  * Hard rule (2026-10-06): a team never sees another team's work, not even as counts. The work rows are filtered to
  * the scope's teams again after the function (second guard). A failed read is 503 "Try again"; no database text leaves.
+ *
+ * Recent changes (Task 6; migration 2026-12-16c): read by whoever scopeOf lets in; a Case Admin gets the case-level
+ * rows and their own teams' and people's rows only, filtered by the function and again here (withinTeams).
  *
  * Key dates (Task 5; migration 2026-12-16b, whose functions check no access): read by whoever scopeOf lets in (D3);
  * added, changed and removed by canEditKeyDates (D2). The input is checked before any database call, the case must
@@ -196,6 +233,56 @@ export class CaseOverviewService {
                 work,
             },
         };
+    }
+
+    /**
+     * GET case-overview/changes (Task 6): the newest changes of the case from the logs that exist (documents added, case
+     * roles, person and team permission changes, Excel imports, access-end changes), newest first, at most nLimit
+     * (default 8, 1 to 50). Who: scopeOf, as the summary. et_case_overview_changes does the team filtering from the
+     * scope built here; for a Case Admin the rows are filtered again (withinTeams, second guard). Text only, never HTML.
+     */
+    async changes(q: OverviewChangesReq, isAdmin: boolean): Promise<{ msg: 1; data: ChangeRow[] }> {
+        const nLimit = changesLimit(q?.nLimit);
+        const { scope, teamIds } = await this.scopeOf(q?.nCaseid, q?.nMasterid ?? '', isAdmin === true);
+        const rows = cursorRows(await this.db.executeRef(CASE_OVERVIEW_CHANGES_SP, {
+            nCaseid: q.nCaseid,
+            bSuper: scope === 'case',
+            jTeams: scope === 'case' ? [] : [...teamIds],
+            nLimit,
+        }));
+        if (!rows) throw tryAgain();
+        let changes = rows.map(changeOf).filter((c): c is ChangeRow => c !== null);
+        if (scope === 'team') changes = await this.withinTeams(changes, q.nCaseid, q.nMasterid ?? '', teamIds);
+        return { msg: 1, data: changes.slice(0, nLimit) };
+    }
+
+    /**
+     * The second guard on a Case Admin's changes (hard rule 2026-10-06; the function already applies it): the case-level
+     * rows; a team's row only for one of their teams; a person's row only when the person shares an active team with
+     * them in the case (outsideCallerTeams, the rule the share checks use); never an Excel import or a kind not known.
+     * The people are looked up once, and only when a row names one. A lookup that fails is 503, never "show it".
+     */
+    private async withinTeams(changes: ChangeRow[], caseId: string, callerId: string, teamIds: readonly string[]): Promise<ChangeRow[]> {
+        const teams = new Set(teamIds.map((t) => t.toLowerCase()));
+        const people = changes.map((c) => changeParts(c.cId))
+            .filter((p) => CHANGE_ABOUT_PERSON.has(p.kind) && p.subject !== null)
+            .map((p) => p.subject as string);
+        // On no team, nobody is on their team: no lookup is needed to leave every person out.
+        let outside: ReadonlySet<string> = new Set(people);
+        if (people.length > 0 && teams.size > 0) {
+            try {
+                outside = await outsideCallerTeams(this.rows, caseId, callerId, people);
+            } catch {
+                throw tryAgain();
+            }
+        }
+        return changes.filter((c) => {
+            const { kind, subject } = changeParts(c.cId);
+            if (CHANGE_CASE_LEVEL.has(kind)) return true;
+            if (kind === CHANGE_ABOUT_TEAM) return subject !== null && teams.has(subject);
+            if (CHANGE_ABOUT_PERSON.has(kind)) return subject !== null && !outside.has(subject);
+            return false;
+        });
     }
 
     /**

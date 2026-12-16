@@ -4,7 +4,7 @@ import {
   BadRequestException, ForbiddenException, HttpException, NotFoundException, ServiceUnavailableException,
 } from '@nestjs/common';
 import { caseAccessException } from '@app/global/case-access';
-import { CALLER_TEAMS_SQL, CASE_ADMIN_ROLE_ID } from '@app/permissions';
+import { CALLER_TEAMS_SQL, CASE_ADMIN_ROLE_ID, OUTSIDE_CALLER_TEAMS_SQL } from '@app/permissions';
 import { CASE_TEAMS_SQL } from '../team/team-case-scope';
 import {
   CASE_ACCESS_ENDED_SQL, CASE_ADMIN_ROW_SQL, CASE_ALLOWS_SQL, CASE_EXISTS_SQL, CaseOverviewService,
@@ -35,6 +35,29 @@ const SUMMARY = {
   people: { signedInWeek: 5 },
   work: [workRow(TEAM_A, 1), workRow(TEAM_B, 2), workRow(TEAM_C, 3)],
 };
+
+/**
+ * Recent changes (Task 6), as node-pg reads et_case_overview_changes' cursor (dWhen a Date), newest first. ME is on
+ * TEAM_A; PERSON_IN shares it, PERSON_OUT is on another team only.
+ */
+const ACTOR = '99999999-0000-4000-8000-000000000001';
+const PERSON_IN = '99999999-0000-4000-8000-000000000002';
+const PERSON_OUT = '99999999-0000-4000-8000-000000000003';
+const IMPORT_LOG = '99999999-0000-4000-8000-000000000004';
+const change = (cId: string, iso: string, cText: string) => ({ cId, dWhen: new Date(iso), cText });
+const CHANGES = [
+  change(`access-end:41:${PERSON_OUT}`, '2026-12-16T10:50:00.000Z', "Sam Admin changed when Out Person's access ends"),
+  change(`access-end:40:${PERSON_IN}`, '2026-12-16T10:45:00.000Z', "Sam Admin changed when In Person's access ends"),
+  change(`people-import:${IMPORT_LOG}`, '2026-12-16T10:40:00.000Z', 'Sam Admin added 3 people from Excel'),
+  change(`team-permissions:${ACTOR}:${TEAM_C}:202612161035`, '2026-12-16T10:35:00.000Z', 'Sam Admin changed permissions for the team C'),
+  change(`team-permissions:${ACTOR}:${TEAM_A}:202612161030`, '2026-12-16T10:30:00.000Z', 'Sam Admin changed permissions for the team A'),
+  change(`person-permissions:${ACTOR}:${PERSON_OUT}:202612161025`, '2026-12-16T10:25:00.000Z', 'Sam Admin changed permissions for Out Person'),
+  change(`person-permissions:none:${PERSON_IN}:202612161020`, '2026-12-16T10:20:00.000Z', 'Someone changed permissions for In Person'),
+  change('role:17', '2026-12-16T10:15:00.000Z', 'Sam Admin created the role Witness'),
+  change(`documents:${ACTOR}:2026-12-16`, '2026-12-16T10:10:00.000Z', 'Sam Admin added 3 documents'),
+];
+/** The route's answer for a row: the three fields, dWhen as ISO 8601 UTC text. */
+const answered = (row: { cId: string; dWhen: Date; cText: string }) => ({ cId: row.cId, dWhen: row.dWhen.toISOString(), cText: row.cText });
 
 /** Key dates (Task 5): KD1 is a live key date of CASE, KD_OTHER one of OTHER_CASE; KD_NEW is the id an add gets. */
 const KD1 = 'd1d1d1d1-0000-4000-8000-0000000000d1';
@@ -76,7 +99,11 @@ interface FakeDbOptions {
   /** Live key dates (not removed). Default: KEY_DATES. */
   keyDates?: KeyDateFixture[];
   /** Which lookups answer { success: false }. */
-  failing?: Array<'caseTeams' | 'callerTeams' | 'ended' | 'caseAdmin' | 'allows' | 'caseExists'>;
+  failing?: Array<'caseTeams' | 'callerTeams' | 'ended' | 'caseAdmin' | 'allows' | 'caseExists' | 'outside'>;
+  /** The rows et_case_overview_changes answers (Task 6). Default: CHANGES. */
+  changes?: unknown[];
+  /** People who share no active team with ME in CASE (OUTSIDE_CALLER_TEAMS_SQL). */
+  outsideOf?: string[];
 }
 
 /** Fake DbService: rowQuery answers the scope lookups by their SQL; executeRef answers the SPs by name. */
@@ -110,6 +137,15 @@ function fakeDb(o: FakeDbOptions = {}) {
         if (failing.has('caseExists')) return { success: false, error: 'db' };
         return { success: true, data: [{ bCase: (o.cases ?? [CASE, OTHER_CASE]).includes(params[0] as string) }] };
       }
+      if (sql === OUTSIDE_CALLER_TEAMS_SQL) {
+        if (failing.has('outside')) return { success: false, error: 'db' };
+        // Of the ids asked ($3), those sharing no active team with the caller ($2) in the case ($1): another case or
+        // another caller shares nothing.
+        const outside = new Set(o.outsideOf ?? []);
+        const mine = params[0] === CASE && params[1] === ME;
+        const ids = (params[2] as string[]).filter((id) => !mine || outside.has(id));
+        return { success: true, data: ids.map((nUserid) => ({ nUserid })) };
+      }
       return { success: false, error: `unexpected SQL ${sql}` };
     }),
     executeRef: jest.fn(async (fn: string, p: Record<string, any>) => {
@@ -119,6 +155,7 @@ function fakeDb(o: FakeDbOptions = {}) {
         const summary = o.summary === undefined ? SUMMARY : o.summary;
         return { success: true, data: [summary === null ? [] : [{ jSummary: summary }]] };
       }
+      if (fn === 'case_overview_changes') return { success: true, data: [o.changes ?? CHANGES] };
       // The key date functions of migration 2026-12-16b: only live rows of the case named, never another case's.
       const mine = (o.keyDates ?? KEY_DATES).filter((k) => k.nCaseid === p.nCaseid);
       const hit = mine.find((k) => k.nKeydateid === p.nKeydateid);
@@ -338,6 +375,169 @@ describe('CaseOverviewService.scopeOf', () => {
     await expect(serviceOf(db).scopeOf(CASE, ME, true)).resolves.toEqual({ scope: 'case', teamIds: [TEAM_A, TEAM_B] });
     await expect(serviceOf(db).scopeOf(CASE, ME, false)).resolves.toEqual({ scope: 'team', teamIds: [TEAM_B] });
     await expect(serviceOf(fakeDb({ myTeams: [TEAM_B] })).scopeOf(CASE, ME, false)).rejects.toBeInstanceOf(ForbiddenException);
+  });
+});
+
+/*
+ * Recent changes (plan .superpowers/sdd/2026-12-16-case-overview, Task 6) over et_case_overview_changes (migration
+ * 2026-12-16c). Who: scopeOf, exactly as the summary. The function gets the scope built here (bSuper, jTeams) and does
+ * the team filtering; the service filters again (second guard): for a Case Admin, Excel import rows never, a team's
+ * row only for one of their teams, a person's row only when the person shares an active team with them.
+ */
+const changesQuery = (over: Record<string, unknown> = {}) => ({ nCaseid: CASE, nMasterid: ME, ...over }) as never;
+
+describe('CaseOverviewService.changes (GET case-overview/changes)', () => {
+  it('super admin: the function with bSuper true, no teams and 8 rows; every row answered as cId, dWhen (ISO), cText', async () => {
+    const db = fakeDb({ caseTeams: [TEAM_A, TEAM_B, TEAM_C] });
+    const res = await serviceOf(db).changes(changesQuery(), true);
+
+    expect(db.executeRef).toHaveBeenCalledTimes(1);
+    expect(db.executeRef).toHaveBeenCalledWith('case_overview_changes', { nCaseid: CASE, bSuper: true, jTeams: [], nLimit: 8 });
+    expect(res).toEqual({ msg: 1, data: CHANGES.slice(0, 8).map(answered) });
+    // Nothing is filtered for the super admin, so nobody's teams are looked up.
+    expect(sqlAsked(db)).not.toContain(OUTSIDE_CALLER_TEAMS_SQL);
+  });
+
+  it('super admin with nLimit: the function is asked for that many and the answer has no more', async () => {
+    const db = fakeDb({ caseTeams: [TEAM_A] });
+    const res = await serviceOf(db).changes(changesQuery({ nLimit: 50 }), true);
+    expect(db.executeRef.mock.calls[0][1]).toEqual({ nCaseid: CASE, bSuper: true, jTeams: [], nLimit: 50 });
+    expect(res.data).toEqual(CHANGES.map(answered));
+
+    const three = fakeDb({ caseTeams: [TEAM_A] });
+    const short = await serviceOf(three).changes(changesQuery({ nLimit: 3 }), true);
+    expect(three.executeRef.mock.calls[0][1]).toMatchObject({ nLimit: 3 });
+    expect(short.data).toEqual(CHANGES.slice(0, 3).map(answered));
+  });
+
+  it('Case Admin: the function with bSuper false and their own teams (the Task 2 scope)', async () => {
+    const db = fakeDb({ caseTeams: [TEAM_A, TEAM_B, TEAM_C], caseAdminOf: [CASE], myTeams: [TEAM_A, TEAM_B], outsideOf: [PERSON_OUT] });
+    await serviceOf(db).changes(changesQuery({ nLimit: 50 }), false);
+
+    expect(db.rowQuery).toHaveBeenCalledWith(CASE_ADMIN_ROW_SQL, [CASE, ME, CASE_ADMIN_ROLE_ID]);
+    expect(db.rowQuery).toHaveBeenCalledWith(CASE_ACCESS_ENDED_SQL, [ME, CASE]);
+    expect(db.rowQuery).toHaveBeenCalledWith(CALLER_TEAMS_SQL, [CASE, ME]);
+    expect(db.executeRef).toHaveBeenCalledWith('case_overview_changes',
+      { nCaseid: CASE, bSuper: false, jTeams: [TEAM_A, TEAM_B], nLimit: 50 });
+  });
+
+  it('Case Admin, second guard: no import row, no other team\'s row, no person outside their teams, even if the function sends them', async () => {
+    const db = fakeDb({ caseAdminOf: [CASE], myTeams: [TEAM_A], outsideOf: [PERSON_OUT] });
+    const res = await serviceOf(db).changes(changesQuery({ nLimit: 50 }), false);
+
+    expect(res.data.map((r) => r.cText)).toEqual([
+      "Sam Admin changed when In Person's access ends",
+      'Sam Admin changed permissions for the team A',
+      'Someone changed permissions for In Person',
+      'Sam Admin created the role Witness',
+      'Sam Admin added 3 documents',
+    ]);
+    const text = JSON.stringify(res);
+    for (const hidden of [PERSON_OUT, TEAM_C, IMPORT_LOG, 'Out Person', 'from Excel']) expect(text).not.toContain(hidden);
+    // One lookup for every person named, the caller's own team rule (outsideCallerTeams).
+    const lookups = db.rowQuery.mock.calls.filter((c) => c[0] === OUTSIDE_CALLER_TEAMS_SQL);
+    expect(lookups).toHaveLength(1);
+    expect(lookups[0][1][0]).toBe(CASE);
+    expect(lookups[0][1][1]).toBe(ME);
+    expect([...(lookups[0][1][2] as string[])].sort()).toEqual([PERSON_IN, PERSON_OUT].sort());
+  });
+
+  it('Case Admin on no team: the case-level rows only (documents, roles), without asking about anyone', async () => {
+    const db = fakeDb({ caseAdminOf: [CASE], myTeams: [] });
+    const res = await serviceOf(db).changes(changesQuery({ nLimit: 50 }), false);
+    expect(db.executeRef.mock.calls[0][1]).toEqual({ nCaseid: CASE, bSuper: false, jTeams: [], nLimit: 50 });
+    expect(res.data.map((r) => r.cId)).toEqual(['role:17', `documents:${ACTOR}:2026-12-16`]);
+    expect(sqlAsked(db)).not.toContain(OUTSIDE_CALLER_TEAMS_SQL);
+  });
+
+  it('Case Admin: no person row in the answer, no lookup; a row of a kind it does not know, or a broken id, is dropped', async () => {
+    const changes = [
+      change('documents:none:2026-12-16', '2026-12-16T10:10:00.000Z', 'Someone added 1 document'),
+      change('unknown:1', '2026-12-16T10:09:00.000Z', 'Something else'),
+      change('person-permissions:broken', '2026-12-16T10:08:00.000Z', 'Sam Admin changed permissions for X'),
+      change(`team-permissions:${ACTOR}:${TEAM_A.toUpperCase()}:202612161007`, '2026-12-16T10:07:00.000Z', 'Sam Admin changed permissions for the team A'),
+      change('team-permissions:x', '2026-12-16T10:06:00.000Z', 'Sam Admin changed permissions for the team ?'),
+    ];
+    const db = fakeDb({ caseAdminOf: [CASE], myTeams: [TEAM_A], changes });
+    const res = await serviceOf(db).changes(changesQuery(), false);
+    expect(res.data.map((r) => r.cText)).toEqual(['Someone added 1 document', 'Sam Admin changed permissions for the team A']);
+    expect(sqlAsked(db)).not.toContain(OUTSIDE_CALLER_TEAMS_SQL);
+  });
+
+  it('a row without text, without an id or without a real time is dropped; nothing but the three fields leaves', async () => {
+    const changes = [
+      { cId: 'role:1', dWhen: new Date('2026-12-16T10:00:00.000Z'), cText: 'Sam Admin created the role Witness', nSecret: 1 },
+      { cId: 'role:2', dWhen: new Date('nope'), cText: 'Sam Admin created the role A' },
+      { cId: 'role:3', dWhen: null, cText: 'Sam Admin created the role B' },
+      { cId: 'role:4', dWhen: new Date('2026-12-16T09:00:00.000Z'), cText: null },
+      { cId: null, dWhen: new Date('2026-12-16T09:00:00.000Z'), cText: 'Sam Admin created the role C' },
+      null,
+    ];
+    const res = await serviceOf(fakeDb({ caseTeams: [TEAM_A], changes })).changes(changesQuery(), true);
+    expect(res.data).toEqual([{ cId: 'role:1', dWhen: '2026-12-16T10:00:00.000Z', cText: 'Sam Admin created the role Witness' }]);
+  });
+
+  it('a member who is not Case Admin, or a Case Admin of another case, gets 403 and the function is not called', async () => {
+    for (const opts of [{}, { caseAdminOf: [OTHER_CASE] }]) {
+      const db = fakeDb({ myTeams: [TEAM_A], ...opts });
+      const err = await refusal(serviceOf(db).changes(changesQuery(), false));
+      expect(err).toBeInstanceOf(ForbiddenException);
+      expect(err.getResponse()).toEqual({ msg: -1, value: 'Case Admin rights required' });
+      expect(db.executeRef).not.toHaveBeenCalled();
+    }
+  });
+
+  it('a Case Admin whose access has ended gets the ended 403', async () => {
+    const db = fakeDb({ caseAdminOf: [CASE], myTeams: [TEAM_A], ended: true });
+    const err = await refusal(serviceOf(db).changes(changesQuery(), false));
+    expect(err).toBeInstanceOf(ForbiddenException);
+    expect(err.getResponse()).toEqual(caseAccessException({ kind: 'ended', nCaseid: CASE })!.getResponse());
+    expect(db.executeRef).not.toHaveBeenCalled();
+  });
+
+  it('nLimit that is not a whole number from 1 to 50, or no case, gets 400 before anything is read', async () => {
+    const db = fakeDb({ caseTeams: [TEAM_A] });
+    for (const nLimit of [0, -1, 51, 1000, 2.5, Number.NaN, Number.POSITIVE_INFINITY, '5', null, true]) {
+      const err = await refusal(serviceOf(db).changes(changesQuery({ nLimit }), true));
+      expect(err).toBeInstanceOf(BadRequestException);
+      expect(err.getResponse()).toEqual({ msg: -1, value: 'Invalid limit' });
+    }
+    for (const nCaseid of [undefined, null, 'x']) {
+      const err = await refusal(serviceOf(db).changes(changesQuery({ nCaseid }), true));
+      expect(err).toBeInstanceOf(BadRequestException);
+      expect(err.getResponse()).toEqual({ msg: -1, value: 'Choose a case' });
+    }
+    expect(db.rowQuery).not.toHaveBeenCalled();
+    expect(db.executeRef).not.toHaveBeenCalled();
+  });
+
+  it('accepts nLimit 1 and 50', async () => {
+    for (const nLimit of [1, 50]) {
+      const db = fakeDb({ caseTeams: [TEAM_A] });
+      await serviceOf(db).changes(changesQuery({ nLimit }), true);
+      expect(db.executeRef.mock.calls[0][1]).toMatchObject({ nLimit });
+    }
+  });
+
+  it('the database failing gives 503 \'Try again\' with no database text', async () => {
+    const cases: Array<[FakeDbOptions, boolean]> = [
+      [{ caseTeams: [TEAM_A], spFails: true }, true],
+      [{ caseTeams: [TEAM_A], failing: ['caseTeams'] }, true],
+      [{ caseAdminOf: [CASE], myTeams: [TEAM_A], failing: ['ended'] }, false],
+      [{ caseAdminOf: [CASE], myTeams: [TEAM_A], failing: ['callerTeams'] }, false],
+      [{ caseAdminOf: [CASE], myTeams: [TEAM_A], failing: ['caseAdmin'] }, false],
+      // The second guard's lookup failing never lets a row through and never answers "no changes".
+      [{ caseAdminOf: [CASE], myTeams: [TEAM_A], failing: ['outside'] }, false],
+    ];
+    for (const [opts, isAdmin] of cases) {
+      const err = await refusal(serviceOf(fakeDb(opts)).changes(changesQuery(), isAdmin));
+      expect(err).toBeInstanceOf(ServiceUnavailableException);
+      expect(err.getResponse()).toEqual(tryAgainBody);
+      expect(JSON.stringify(err.getResponse())).not.toContain('connection refused');
+    }
+    const noCursor = fakeDb({ caseTeams: [TEAM_A] });
+    noCursor.executeRef.mockResolvedValueOnce({ success: true, data: [] } as never);
+    expect(await refusal(serviceOf(noCursor).changes(changesQuery(), true))).toBeInstanceOf(ServiceUnavailableException);
   });
 });
 

@@ -8,7 +8,7 @@ import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
 import { JwtMiddleware } from '@app/global/middleware/jwt.middleware';
 import { HttpErrorFilter } from '@app/global/middleware/exception';
 import { withActiveAccountCache } from '@app/global/middleware/account-status.testing';
-import { CALLER_TEAMS_SQL, CASE_ADMIN_ROLE_ID } from '@app/permissions';
+import { CALLER_TEAMS_SQL, CASE_ADMIN_ROLE_ID, OUTSIDE_CALLER_TEAMS_SQL } from '@app/permissions';
 import { CaseOverviewController } from './case-overview.controller';
 import {
     CASE_ACCESS_ENDED_SQL, CASE_ADMIN_ROW_SQL, CASE_ALLOWS_SQL, CASE_EXISTS_SQL, CaseOverviewService,
@@ -57,8 +57,18 @@ const summary = {
     people: { signedInWeek: 0 },
     work: [{ nTeamid: TEAM_A, facts: 1 }, { nTeamid: TEAM_B, facts: 2 }],
 };
+/** Recent changes (Task 6) as node-pg reads the cursor: OUTSIDER is on TEAM_B only, so not on ADMIN's team (A). */
+const OUTSIDER = '88888888-8888-4888-8888-888888888888';
+const CHANGES = [
+    { cId: `people-import:${KD_NEW}`, dWhen: new Date('2026-12-16T10:40:00.000Z'), cText: 'Sam Admin added 3 people from Excel' },
+    { cId: `person-permissions:${SUPER}:${OUTSIDER}:202612161030`, dWhen: new Date('2026-12-16T10:30:00.000Z'), cText: 'Sam Admin changed permissions for Out Sider' },
+    { cId: `team-permissions:${SUPER}:${TEAM_B}:202612161020`, dWhen: new Date('2026-12-16T10:20:00.000Z'), cText: 'Sam Admin changed permissions for the team B' },
+    { cId: `person-permissions:${SUPER}:${MEMBER}:202612161015`, dWhen: new Date('2026-12-16T10:15:00.000Z'), cText: 'Sam Admin changed permissions for Mem Ber' },
+    { cId: `documents:${MEMBER}:2026-12-16`, dWhen: new Date('2026-12-16T10:10:00.000Z'), cText: 'Mem Ber added 2 documents' },
+];
 const db = {
     executeRef: jest.fn(async (name: string, params: any) => {
+        if (name === 'case_overview_changes') return { success: true, data: [CHANGES] };
         // The key date functions (migration 2026-12-16b): only a live key date of the case named matches.
         const ours = params?.nCaseid === CASE && params?.nKeydateid === KD1;
         if (name === 'case_keydate_list') {
@@ -83,6 +93,11 @@ const db = {
         if (sql === CASE_ACCESS_ENDED_SQL) return { success: true, data: [{ bEnded: false }] };
         if (sql === CASE_ALLOWS_SQL) return { success: true, data: [{ ok: params[0] === CASE && (KEYS_ON[params[1]] ?? []).includes(params[2]) }] };
         if (sql === CASE_EXISTS_SQL) return { success: true, data: [{ bCase: params[0] === CASE }] };
+        // ADMIN and MEMBER share TEAM_A; OUTSIDER is on TEAM_B only.
+        if (sql === OUTSIDE_CALLER_TEAMS_SQL) {
+            const ids = (params[2] as string[]).filter((id) => params[0] !== CASE || params[1] !== ADMIN || ![ADMIN, MEMBER].includes(id));
+            return { success: true, data: ids.map((nUserid) => ({ nUserid })) };
+        }
         return { success: false, error: 'unexpected SQL' };
     }),
 };
@@ -174,6 +189,54 @@ describe('GET case-overview/summary (HTTP)', () => {
         await get(SUPER, `nCaseid=${CASE}&cDay=2026-12-16&cTz=Mars%2FOlympus`).expect(400);
         await get(SUPER, `nCaseid=nope&cDay=2026-12-16&cTz=UTC`).expect(400);
         expect(db.executeRef).not.toHaveBeenCalled();
+    });
+});
+
+describe('GET case-overview/changes (HTTP, Task 6)', () => {
+    const get = (userId: string, qs: string) =>
+        request(app.getHttpServer()).get(`/case-overview/changes?${qs}`).set('Authorization', `Bearer ${tokenOf(userId)}`);
+    const base = `nCaseid=${CASE}`;
+    const iso = (row: { cId: string; dWhen: Date; cText: string }) => ({ cId: row.cId, dWhen: row.dWhen.toISOString(), cText: row.cText });
+
+    it('needs a signed-in user and reads nothing without one', async () => {
+        await request(app.getHttpServer()).get(`/case-overview/changes?${base}`).expect(403);
+        expect(db.executeRef).not.toHaveBeenCalled();
+    });
+
+    it('gives the super admin every row, newest first, with the default of 8 asked for', async () => {
+        const res = await get(SUPER, base).expect(200);
+        expect(res.body).toEqual({ msg: 1, data: CHANGES.map(iso) });
+        expect(db.executeRef).toHaveBeenCalledWith('case_overview_changes', { nCaseid: CASE, bSuper: true, jTeams: [], nLimit: 8 });
+    });
+
+    it('gives a Case Admin the Task 2 scope (their own team) and drops the rows of other teams, people outside and imports', async () => {
+        const res = await get(ADMIN, `${base}&nLimit=20`).expect(200);
+        expect(db.executeRef).toHaveBeenCalledWith('case_overview_changes', { nCaseid: CASE, bSuper: false, jTeams: [TEAM_A], nLimit: 20 });
+        expect(res.body).toEqual({ msg: 1, data: [CHANGES[3], CHANGES[4]].map(iso) });
+        expect(JSON.stringify(res.body)).not.toMatch(new RegExp(`${OUTSIDER}|${TEAM_B}|from Excel|team B`));
+    });
+
+    it('refuses a member: 403 with the Case Admin body, nothing read', async () => {
+        const res = await get(MEMBER, base).expect(403);
+        expect(thrownBody(res)).toEqual({ msg: -1, value: 'Case Admin rights required' });
+        expect(db.executeRef).not.toHaveBeenCalled();
+    });
+
+    it('never takes the scope from the request, and checks the token\'s user', async () => {
+        await get(ADMIN, `${base}&bSuper=true`).expect(400);
+        await get(ADMIN, `${base}&jTeams=${TEAM_B}`).expect(400);
+        await get(MEMBER, `${base}&nMasterid=${ADMIN}`).expect(403);
+        expect(db.executeRef).not.toHaveBeenCalled();
+    });
+
+    it('nLimit must be a whole number from 1 to 50; no case or a broken one is 400', async () => {
+        for (const n of ['0', '51', '-3', '2.5', 'abc', '1e3']) await get(SUPER, `${base}&nLimit=${n}`).expect(400);
+        await get(SUPER, `${base}&nLimit=1&nLimit=2`).expect(400);
+        await get(SUPER, '').expect(400);
+        await get(SUPER, 'nCaseid=nope').expect(400);
+        expect(db.executeRef).not.toHaveBeenCalled();
+        await get(SUPER, `${base}&nLimit=50`).expect(200);
+        expect(db.executeRef.mock.calls[0][1]).toMatchObject({ nLimit: 50 });
     });
 });
 

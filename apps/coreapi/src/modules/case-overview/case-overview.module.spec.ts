@@ -39,12 +39,13 @@ describe('CaseOverviewModule middleware wiring', () => {
         expect(chains).toEqual([{ middleware: [JwtMiddleware], exclude: [], routes: [CaseOverviewController] }]);
     });
 
-    it('serves the summary and the three key date routes (Task 5)', () => {
+    it('serves the summary, the three key date routes (Task 5) and the recent changes (Task 6)', () => {
         expect(controllerRoutes()).toEqual([
             { path: 'case-overview/summary', method: RequestMethod.GET },
             { path: 'case-overview/keydates', method: RequestMethod.GET },
             { path: 'case-overview/keydate', method: RequestMethod.POST },
             { path: 'case-overview/keydate/remove', method: RequestMethod.POST },
+            { path: 'case-overview/changes', method: RequestMethod.GET },
         ]);
     });
 

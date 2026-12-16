@@ -1,9 +1,17 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsBoolean, IsOptional, IsString, Matches, MaxLength } from 'class-validator';
+import { Transform } from 'class-transformer';
+import { IsBoolean, IsInt, IsOptional, IsString, Matches, Max, MaxLength, Min } from 'class-validator';
 import { IsItUUID } from '@app/global/decorator/is-uuid-nullable.decorator';
 
 /** public.et_case_overview_summary (migration 2026-12-16a), called through executeRef. */
 export const CASE_OVERVIEW_SUMMARY_SP = 'case_overview_summary';
+
+/** public.et_case_overview_changes (migration 2026-12-16c), called through executeRef. */
+export const CASE_OVERVIEW_CHANGES_SP = 'case_overview_changes';
+
+/** Recent changes: how many rows when the request names no nLimit, and the most it may ask for. */
+export const CHANGES_LIMIT_DEFAULT = 8;
+export const CHANGES_LIMIT_MAX = 50;
 
 /** public.et_case_keydate_list / _save / _remove (migration 2026-12-16b), called through executeRef. */
 export const CASE_KEYDATE_LIST_SP = 'case_keydate_list';
@@ -64,6 +72,40 @@ export interface SummaryJson {
   realtime: { sessions: number; published: number; drafts: number; live: number; lastStart: string | null };
   people: { signedInWeek: number };
   work: OverviewWorkRow[];
+}
+
+/**
+ * GET case-overview/changes (Task 6): the newest changes of a case, read from the logs. Who: CaseOverviewService.scopeOf
+ * (as the summary); the scope is never a field here, so forbidNonWhitelisted refuses a request that names it.
+ */
+export class OverviewChangesReq {
+  @ApiProperty({ description: 'Case id', required: true })
+  @IsItUUID()
+  nCaseid: string;
+
+  /** Set by the JWT middleware from the token, never trusted from the client. */
+  @IsOptional()
+  @IsItUUID()
+  nMasterid?: string;
+
+  @ApiProperty({
+    description: `How many rows, a whole number from 1 to ${CHANGES_LIMIT_MAX} (default ${CHANGES_LIMIT_DEFAULT})`,
+    required: false,
+    example: CHANGES_LIMIT_DEFAULT,
+  })
+  @IsOptional()
+  @Transform(({ value }) => (value === undefined || value === '' ? undefined : Number(value)), { toClassOnly: true })
+  @IsInt()
+  @Min(1)
+  @Max(CHANGES_LIMIT_MAX)
+  nLimit?: number;
+}
+
+/** One recent change: dWhen is an instant as ISO 8601 UTC text; cText is plain text (never HTML). */
+export interface ChangeRow {
+  cId: string;
+  dWhen: string;
+  cText: string;
 }
 
 /** One key date as the Overview gets it (a live row of public."CaseKeyDate"; dDate is the day, YYYY-MM-DD). */
