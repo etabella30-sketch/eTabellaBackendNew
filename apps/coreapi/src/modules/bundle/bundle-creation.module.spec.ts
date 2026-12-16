@@ -8,7 +8,7 @@ import { JwtMiddleware } from '@app/global/middleware/jwt.middleware';
 import { AdminMiddleware } from '@app/global/middleware/admin.middleware';
 import {
     DocsColumnsMiddleware, DocsCopyMiddleware, DocsEditDetailsMiddleware, DocsFolderMiddleware, DocsImportTabsMiddleware,
-    DocsMoveMiddleware, DocsReferencesMiddleware, DocsRenameFileMiddleware,
+    DocsMoveMiddleware, DocsReferencesMiddleware, DocsRenameFileMiddleware, DocsSectionMiddleware,
 } from './documents-card.middleware';
 
 /** Records what configure() applies and binds, in order. */
@@ -39,16 +39,24 @@ describe('BundleCreationModule middleware (Documents card, plan 2026-12-11-docum
         expect(chains[0].routes).toEqual([BundlesController, BundleCreationController, AssignController, ExportController]);
     });
 
-    // H1 / H2 (found 2026-12-11, owner D3 (a)): no screen calls these two routes, and any member of a case could delete or
-    // rename any section but the Master Bundle (sectionbuilder: SectionMaster has no foreign key, its folders and files
-    // were orphaned) or give themselves access to hidden documents (setpermission). Super admin only now.
-    it('sectionbuilder and setpermission are super admin only, after the sign-in', () => {
+    // H2 (found 2026-12-11, owner D3 (a)): any member of a case could give themselves access to hidden documents
+    // (setpermission). Super admin only.
+    it('setpermission is super admin only, after the sign-in', () => {
         const admin = chains.findIndex(c => c.middleware.length === 1 && c.middleware[0] === AdminMiddleware);
         expect(admin).toBeGreaterThan(0);
         expect(chains[admin].routes.map(routeKey).sort()).toEqual([
-            `${RequestMethod.POST}:bundles-creations/sectionbuilder`,
             `${RequestMethod.POST}:bundles-creations/setpermission`,
         ]);
+    });
+
+    // H1 (2026-12-11) made sectionbuilder super admin only; owner 2026-12-16 ("as recommended"): the admin Documents tab
+    // makes and renames generic sections and Core Bundles for a super admin or a case admin with the key, never deletes.
+    it('sectionbuilder is behind its section middleware, after the sign-in, and no longer behind AdminMiddleware alone', () => {
+        const i = chains.findIndex(c => c.middleware.length === 1 && c.middleware[0] === DocsSectionMiddleware);
+        expect(i).toBeGreaterThan(0);
+        expect(chains[i].routes.map(routeKey)).toEqual([`${RequestMethod.POST}:bundles-creations/sectionbuilder`]);
+        const admin = chains.find(c => c.middleware[0] === AdminMiddleware)!;
+        expect(admin.routes.map(routeKey)).not.toContain(`${RequestMethod.POST}:bundles-creations/sectionbuilder`);
     });
 
     // Documents card S1 (owner D1 (a)): each Document Store write behind its key middleware, after the sign-in.
