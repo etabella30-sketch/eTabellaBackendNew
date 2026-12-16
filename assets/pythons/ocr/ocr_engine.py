@@ -13,6 +13,7 @@ import csv
 import os
 import statistics
 import subprocess
+import tempfile
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -93,6 +94,22 @@ class PpOcrEngine:
         else:
             self.name = f'{rec.ocr_version.lower()}-{rec.model_type}-{rec.lang_type}'
         self._fonts = None
+
+    def warm_up(self):
+        """Read one made-up A4 page with text now, through the same path as a real page. On 46.202 a reading
+        process's first page took 12 s and the next ones 5.5 s (models, text recognition and the text layer all start
+        on first use); a reading process calls this when it starts, so every process pays that once, side by side."""
+        with tempfile.TemporaryDirectory(prefix='etabella-ocr-warm-') as tmp:
+            doc = fitz.open()
+            try:
+                page = doc.new_page(width=595, height=842)
+                for k, line in enumerate(('Warm up page 1 of 1', 'Total due 12.34 on 01/03/2025',
+                                          'The parties agree to the terms set out below')):
+                    page.insert_text((72, 100 + 24 * k), line, fontsize=12)
+                png = render_page(page, 300, Path(tmp) / 'warm.png')
+            finally:
+                doc.close()
+            self.ocr(png, 300, Path(tmp) / 'warm.pdf')
 
     def _font_manager(self):
         if self._fonts is None:

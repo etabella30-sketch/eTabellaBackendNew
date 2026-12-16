@@ -104,3 +104,23 @@ def test_tesseract_reads_a_scanned_page(tmp_path, scan_png):
     assert found(res.text, fx.words_of()) >= 0.8
     with fitz.open(str(res.text_pdf)) as t:
         assert 'Invoice' in t[0].get_text()
+
+
+def test_warm_up_reads_a_made_up_page_with_text_through_the_same_path_as_a_real_page(monkeypatch):
+    # measured on 46.202 (2026-12-16): a reading process's first page took 12 s and the next ones 5.5 s; loading the
+    # models alone (a blank image) did not help, because text recognition first runs on a page that has text
+    eng = PpOcrEngine()
+    calls = []
+
+    def fake_ocr(image_path, dpi, out_pdf):
+        with Image.open(image_path) as img:
+            lo, hi = img.convert('L').getextrema()
+            calls.append((dpi, img.size, lo < 100 and hi > 200))
+        return None
+
+    monkeypatch.setattr(eng, 'ocr', fake_ocr)
+    eng.warm_up()
+    assert len(calls) == 1
+    dpi, (w, h), has_text = calls[0]
+    assert dpi == 300 and has_text
+    assert 2400 <= w <= 2600 and 3400 <= h <= 3600          # an A4 page at 300 dpi, the size real pages are read at

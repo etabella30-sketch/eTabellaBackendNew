@@ -18,7 +18,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import fixtures as fx  # noqa: E402
 from ocr_storage import FileChanged, StorageError  # noqa: E402
-from ocr_worker import Heartbeat, JobRunner, Progress, Settings, Worker  # noqa: E402
+import ocr_worker  # noqa: E402
+from ocr_engine import EngineSpec  # noqa: E402
+from ocr_worker import Heartbeat, JobError, JobRunner, Progress, Settings, Worker  # noqa: E402
 from test_ocr_document import FakeEngine  # noqa: E402
 
 
@@ -396,3 +398,134 @@ def test_the_page_being_read_is_reported_when_it_starts_not_after_it_is_done():
     last = db.of('ocr3_progress')[-1]
     assert last.get('nCurrentPage') == 2 and last.get('cCurrent') == 'A.pdf - page 2 of 2'
     assert [x['nPage'] for x in last.get('jPages') or []] == [1]      # page 1's result goes with it, once
+
+
+# ---- P1: the reading processes live as long as the worker; P2: restarts (2026-12-16) --------------------------------
+
+class FakePool:
+    made, closed = [], []
+
+    def __init__(self, engine, fallback, workers):
+        self.key = (engine, fallback, workers)
+        self.broken = False
+        FakePool.made.append(self)
+
+    def matches(self, engine, fallback, workers):
+        return self.key == (engine, fallback, workers)
+
+    def close(self):
+        FakePool.closed.append(self)
+
+
+@pytest.fixture
+def fake_pool(monkeypatch):
+    FakePool.made, FakePool.closed = [], []
+    monkeypatch.setattr(ocr_worker, 'PagePool', FakePool)
+    return FakePool
+
+
+def test_the_runner_keeps_one_pool_for_its_files_and_replaces_it_only_when_needed(tmp_path, fake_pool):
+    r = JobRunner(FakeDb(), None, Settings(worker_id='w1', work_dir=tmp_path, slots=3))
+    acc, quick = EngineSpec('ppocr'), EngineSpec('tesseract')
+    p1 = r.pool_for(acc, quick)
+    assert r.pool_for(acc, quick) is p1 and fake_pool.made == [p1]          # the next file: the same processes
+    p2 = r.pool_for(quick, None)                                           # the Quick engine: other processes
+    assert p2 is not p1 and fake_pool.closed == [p1] and p2.key == (quick, None, 3)
+    p2.broken = True                                                        # a reading process died
+    p3 = r.pool_for(quick, None)
+    assert p3 is not p2 and fake_pool.closed == [p1, p2]
+    assert r.has_pool()
+    r.close_pool()
+    assert fake_pool.closed[-1] is p3 and not r.has_pool()
+    r.close_pool()                                                          # closing twice is harmless
+    assert len(fake_pool.closed) == 3
+
+
+def test_one_slot_reads_in_the_worker_process_without_a_pool(tmp_path, fake_pool):
+    r = JobRunner(FakeDb(), None, Settings(worker_id='w1', work_dir=tmp_path, slots=1))
+    assert r.pool_for(EngineSpec('ppocr'), None) is None and fake_pool.made == []
+
+
+def test_each_file_gets_the_pool_and_a_broken_pool_is_dropped_with_a_clear_reason(tmp_path, fake_pool, monkeypatch):
+    from concurrent.futures.process import BrokenProcessPool
+    seen = []
+
+    def fake_ocr_document(src, dst, **kw):
+        seen.append(kw['pool'])
+        if len(seen) == 2:
+            raise BrokenProcessPool('a child process terminated abruptly')
+        return 'read'
+
+    monkeypatch.setattr(ocr_worker, 'ocr_document', fake_ocr_document)
+    r = JobRunner(FakeDb(), None, Settings(worker_id='w1', work_dir=tmp_path, slots=2))
+    kw = dict(engine=EngineSpec('ppocr'), fallback=EngineSpec('tesseract'), workers=2)
+    assert r._ocr('a.pdf', 'b.pdf', **kw) == 'read'
+    with pytest.raises(JobError, match='An OCR process stopped'):
+        r._ocr('a.pdf', 'b.pdf', **kw)
+    assert seen[0] is seen[1] and fake_pool.closed == [seen[0]] and not r.has_pool()
+
+
+class _PoolRunner:
+    """A runner stand-in: no jobs; counts how often its reading processes are let go."""
+
+    def __init__(self, tmp_path, pool_idle):
+        self.settings = Settings(worker_id='w1', work_dir=tmp_path, idle_seconds=0.01, heartbeat_seconds=60,
+                                 pool_idle_seconds=pool_idle)
+        self.pool, self.closed = object(), 0
+
+    def has_pool(self):
+        return self.pool is not None
+
+    def close_pool(self):
+        self.closed += 1
+        self.pool = None
+
+    def request_stop(self, reason='shutdown'):
+        pass
+
+
+def _run_worker_for(runner, seconds):
+    w = Worker(FakeDb(), runner)
+    t = threading.Thread(target=w.run_forever)
+    t.start()
+    time.sleep(seconds)
+    w.shutdown()
+    t.join(5)
+    assert not t.is_alive()
+
+
+def test_an_idle_worker_lets_its_reading_processes_go(tmp_path):
+    # P1: on the shared server the loaded models are not kept while there is nothing to read
+    r = _PoolRunner(tmp_path, pool_idle=0.05)
+    _run_worker_for(r, 0.4)
+    assert r.pool is None and r.closed >= 1
+
+
+def test_a_stopping_worker_closes_its_reading_processes(tmp_path):
+    r = _PoolRunner(tmp_path, pool_idle=1000)
+    _run_worker_for(r, 0.1)
+    assert r.closed == 1
+
+
+def test_settings_read_the_pool_idle_time_and_whether_the_worker_id_is_fixed():
+    # P2: a fixed OCR_WORKER_ID lets a restarted worker take back the file it had in hand at once
+    s = Settings.from_env({'OCR_WORKER_ID': 'ocr-46-202', 'OCR_POOL_IDLE_SECONDS': '120'})
+    assert s.worker_id == 'ocr-46-202' and s.fixed_id is True and s.pool_idle_seconds == 120
+    d = Settings.from_env({})
+    assert d.fixed_id is False and d.pool_idle_seconds == 300
+    with pytest.raises(ValueError):
+        Settings.from_env({'OCR_POOL_IDLE_SECONDS': '-1'})
+
+
+def test_reading_processes_that_cannot_start_fail_the_file_with_a_clear_reason(tmp_path, monkeypatch):
+    from concurrent.futures.process import BrokenProcessPool
+
+    class CannotStart:
+        def __init__(self, *a):
+            raise BrokenProcessPool('a child process terminated abruptly')
+
+    monkeypatch.setattr(ocr_worker, 'PagePool', CannotStart)
+    r = JobRunner(FakeDb(), None, Settings(worker_id='w1', work_dir=tmp_path, slots=2))
+    with pytest.raises(JobError, match='An OCR process stopped'):
+        r._ocr('a.pdf', 'b.pdf', engine=EngineSpec('ppocr'), fallback=None, workers=2)
+    assert not r.has_pool()

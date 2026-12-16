@@ -17,7 +17,9 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -115,8 +117,29 @@ _POOL = {}
 
 
 def _pool_init(engine_spec, fallback_spec):
+    # pm2 (tree kill) and Ctrl+C send the stop signal to every process of the worker. Only the main process decides:
+    # it stops handing out pages, and the pages already in hand are finished and kept (P2, 2026-12-16).
+    for name in ('SIGINT', 'SIGTERM'):
+        sig = getattr(signal, name, None)
+        if sig is not None:
+            try:
+                signal.signal(sig, signal.SIG_IGN)
+            except (OSError, ValueError):
+                pass
     _POOL['engine'] = make_engine(engine_spec)
     _POOL['fallback'] = make_engine(fallback_spec) if fallback_spec else None
+    for engine in (_POOL['engine'], _POOL['fallback']):
+        warm_up = getattr(engine, 'warm_up', None)
+        if warm_up is not None:
+            try:
+                warm_up()
+            except Exception:  # not fatal here: the first page reports the real reason (a missing model, ...)
+                pass
+    _POOL['inits'] = _POOL.get('inits', 0) + 1
+
+
+def _pool_ready():
+    return os.getpid()
 
 
 def _pool_read(src, index, dpi, work_dir):
@@ -124,6 +147,42 @@ def _pool_read(src, index, dpi, work_dir):
         return index, _read_page(src, index, dpi, Path(work_dir), _POOL['engine'], _POOL['fallback']), None
     except Exception as exc:  # reported back as a failed page, the run goes on
         return index, None, str(exc) or exc.__class__.__name__
+
+
+class PagePool:
+    """Reading processes kept from one file to the next (P1, 2026-12-16). Each process builds its engines once:
+    loading PP-OCRv6 takes seconds, and a new pool per file paid that again in every process for every file.
+    Close it when the worker stops or has been idle a while. A pool whose process died is marked broken."""
+
+    def __init__(self, engine, fallback, workers):
+        if not isinstance(engine, EngineSpec) or (fallback is not None and not isinstance(fallback, EngineSpec)):
+            raise ValueError('workers > 1 needs EngineSpec engines')
+        self.engine, self.fallback, self.workers = engine, fallback, int(workers)
+        self.broken = False
+        self._executor = ProcessPoolExecutor(max_workers=self.workers, initializer=_pool_init,
+                                             initargs=(engine, fallback))
+        # Python starts a pool process only when a page finds none idle, so small files each waited for new ones to
+        # load PP-OCRv6 (13-16 s a file on 46.202 instead of 6-8). Every process starts now and loads side by side.
+        try:
+            for ready in [self._executor.submit(_pool_ready) for _ in range(self.workers)]:
+                ready.result()
+        except BrokenProcessPool:
+            self.broken = True
+            self._executor.shutdown(wait=False, cancel_futures=True)
+            raise
+
+    def matches(self, engine, fallback, workers):
+        return (self.engine, self.fallback, self.workers) == (engine, fallback, int(workers))
+
+    def submit(self, fn, *args):
+        try:
+            return self._executor.submit(fn, *args)
+        except BrokenProcessPool:
+            self.broken = True
+            raise
+
+    def close(self):
+        self._executor.shutdown(wait=True, cancel_futures=True)
 
 
 # ---- the document -------------------------------------------------------------------------------------------------
@@ -137,11 +196,13 @@ def _words(text):
 
 
 def ocr_document(src, dst, *, engine, work_dir, fallback=None, pages=None, dpi=300, workers=1,
-                 on_event=None, should_stop=None):
+                 on_event=None, should_stop=None, pool=None):
     """OCR the scanned pages of `src` into the new file `dst`. See the module notes for the steps.
 
     engine / fallback: an engine object (with .name and .ocr) or an EngineSpec. workers > 1 needs EngineSpecs
-    (each process builds its own engine). pages: 0-based page numbers to consider, or None for all."""
+    (each process builds its own engine). pages: 0-based page numbers to consider, or None for all.
+    pool: a PagePool made for these engines and workers, kept by the caller for the next file (else one is made
+    for this file and closed at its end)."""
     src, dst, work_dir = Path(src), Path(dst), Path(work_dir)
     if src.resolve() == dst.resolve():
         raise ValueError('the searchable copy must be a new file: the original is kept')
@@ -189,6 +250,10 @@ def ocr_document(src, dst, *, engine, work_dir, fallback=None, pages=None, dpi=3
 
     def finished(i, res, error):
         if error is not None:
+            if stop():
+                # the stop signal also ends the page in hand (tesseract is a program of its own): not a failure,
+                # the page is read again when the file is taken up again (P2, 2026-12-16)
+                return
             result.failed_pages[i] = error
             emit('page_failed', {'page': i, 'error': error})
         else:
@@ -220,8 +285,13 @@ def ocr_document(src, dst, *, engine, work_dir, fallback=None, pages=None, dpi=3
     else:
         if not isinstance(engine, EngineSpec) or (fallback is not None and not isinstance(fallback, EngineSpec)):
             raise ValueError('workers > 1 needs EngineSpec engines')
+        own = pool is None
+        if own:
+            pool = PagePool(engine, fallback, workers)
+        elif not pool.matches(engine, fallback, workers):
+            raise ValueError('the page pool was made for other engines or another number of workers')
         queue = list(todo)
-        with ProcessPoolExecutor(max_workers=workers, initializer=_pool_init, initargs=(engine, fallback)) as pool:
+        try:
             running = set()
             while queue or running:
                 while queue and len(running) < workers and not stopped:
@@ -238,6 +308,12 @@ def ocr_document(src, dst, *, engine, work_dir, fallback=None, pages=None, dpi=3
                 ready, running = wait(running, return_when=FIRST_COMPLETED)
                 for fut in ready:
                     finished(*fut.result())
+        except BrokenProcessPool:
+            pool.broken = True             # a reading process died: the caller makes a new pool
+            raise
+        finally:
+            if own:
+                pool.close()
 
     result.ocr_pages = sorted(i for i, r in done.items() if r.text_pdf is not None)
     for i, r in done.items():

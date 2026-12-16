@@ -24,12 +24,13 @@ import tempfile
 import threading
 import time
 import uuid
+from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import fitz
 
-from ocr_document import DocumentError, ocr_document
+from ocr_document import DocumentError, PagePool, ocr_document
 from ocr_engine import EngineSpec
 from ocr_pages import parse_page_range
 from ocr_storage import FileChanged, StorageError
@@ -56,6 +57,8 @@ class Settings:
     heartbeat_seconds: float = 30.0
     idle_seconds: float = 10.0
     model_dir: str | None = None
+    pool_idle_seconds: float = 300.0     # P1: reading processes (models loaded) are let go after this long idle
+    fixed_id: bool = False               # P2: OCR_WORKER_ID set, so a restart takes back the file in hand at once
     extra: dict = field(default_factory=dict)
 
     @classmethod
@@ -63,10 +66,13 @@ class Settings:
         env = os.environ if env is None else env
         slots = int(env.get('OCR_SLOTS') or max(1, (os.cpu_count() or 2) - 1))
         dpi = int(env.get('OCR_DPI') or 300)
-        if slots < 1 or not 72 <= dpi <= 600:
-            raise ValueError('OCR_SLOTS must be 1 or more and OCR_DPI 72-600')
+        pool_idle = float(env.get('OCR_POOL_IDLE_SECONDS') or 300)
+        if slots < 1 or not 72 <= dpi <= 600 or pool_idle < 0:
+            raise ValueError('OCR_SLOTS must be 1 or more, OCR_DPI 72-600 and OCR_POOL_IDLE_SECONDS 0 or more')
+        fixed = (env.get('OCR_WORKER_ID') or '').strip()
         return cls(
-            worker_id=(env.get('OCR_WORKER_ID') or f'{socket.gethostname()}-{os.getpid()}')[:100],
+            worker_id=(fixed or f'{socket.gethostname()}-{os.getpid()}')[:100],
+            fixed_id=bool(fixed), pool_idle_seconds=pool_idle,
             work_dir=Path(env.get('OCR_WORK_DIR') or Path(tempfile.gettempdir()) / 'etabella-ocr'),
             slots=slots, dpi=dpi,
             flush_seconds=float(env.get('OCR_FLUSH_SECONDS') or 2),
@@ -241,6 +247,32 @@ class JobRunner:
         self.specs_for = specs_for or default_specs(settings)
         self.hb_db = hb_db
         self._current = None
+        self._pool = None
+
+    # ---- reading processes (P1, 2026-12-16): one pool for every file while the engines stay the same -------------
+    def pool_for(self, engine, fallback):
+        """The pool for these engines: kept from the last file, replaced when the engines differ or a process died.
+        None with one slot (pages are read in this process; its engines are kept by make_engine)."""
+        slots = self.settings.slots
+        if slots <= 1 or not isinstance(engine, EngineSpec) or (fallback is not None
+                                                                and not isinstance(fallback, EngineSpec)):
+            return None
+        if self._pool is not None and (self._pool.broken or not self._pool.matches(engine, fallback, slots)):
+            self.close_pool()
+        if self._pool is None:
+            self._pool = PagePool(engine, fallback, slots)
+        return self._pool
+
+    def has_pool(self):
+        return self._pool is not None
+
+    def close_pool(self):
+        pool, self._pool = self._pool, None
+        if pool is not None:
+            try:
+                pool.close()
+            except Exception as error:
+                log.warning('closing the reading processes: %s', error.__class__.__name__)
 
     def request_stop(self, reason='shutdown'):
         """Stops the job in hand between pages (it goes back to the queue)."""
@@ -275,7 +307,13 @@ class JobRunner:
         return outcome
 
     def _ocr(self, src, dst, **kw):
-        return ocr_document(src, dst, **kw)
+        try:
+            pool = self.pool_for(kw.get('engine'), kw.get('fallback'))
+            return ocr_document(src, dst, pool=pool, **kw)
+        except BrokenProcessPool as error:
+            self.close_pool()
+            raise JobError('An OCR process stopped while reading this file (the server may be short of memory). '
+                           'Run OCR on it again.') from error
 
     def _run(self, job, progress, job_dir):
         try:
@@ -453,21 +491,28 @@ class Worker:
     def run_forever(self):
         s = self.runner.settings
         last_beat, errors = 0.0, 0
-        while not self.halt.is_set():
-            try:
-                if self.run_once():
+        last_work = time.monotonic()
+        try:
+            while not self.halt.is_set():
+                try:
+                    if self.run_once():
+                        errors = 0
+                        last_work = time.monotonic()
+                        continue
                     errors = 0
-                    continue
-                errors = 0
-                if time.monotonic() - last_beat >= s.heartbeat_seconds:   # seen as alive while idle
-                    self.db.one('ocr3_heartbeat', {'cWorker': s.worker_id, 'nSlots': s.slots, 'cVersion': VERSION,
-                                                   'cHost': socket.gethostname()})
-                    last_beat = time.monotonic()
-                self.halt.wait(s.idle_seconds)
-            except Exception as error:
-                errors += 1
-                log.error('worker loop: %s (%s)', error.__class__.__name__, errors)
-                self.halt.wait(min(300, 5 * 2 ** min(errors, 6)))
+                    if self.runner.has_pool() and time.monotonic() - last_work >= s.pool_idle_seconds:
+                        self.runner.close_pool()      # nothing to read: the loaded models leave the shared server
+                    if time.monotonic() - last_beat >= s.heartbeat_seconds:   # seen as alive while idle
+                        self.db.one('ocr3_heartbeat', {'cWorker': s.worker_id, 'nSlots': s.slots, 'cVersion': VERSION,
+                                                       'cHost': socket.gethostname()})
+                        last_beat = time.monotonic()
+                    self.halt.wait(s.idle_seconds)
+                except Exception as error:
+                    errors += 1
+                    log.error('worker loop: %s (%s)', error.__class__.__name__, errors)
+                    self.halt.wait(min(300, 5 * 2 ** min(errors, 6)))
+        finally:
+            self.runner.close_pool()
 
     def shutdown(self, *_):
         self.halt.set()
@@ -505,10 +550,16 @@ def main(argv=None):
     signal.signal(signal.SIGTERM, worker.shutdown)
     signal.signal(signal.SIGINT, worker.shutdown)
     log.info('OCR worker %s started: %s slots, %s dpi', settings.worker_id, settings.slots, settings.dpi)
-    if args.once:
-        worker.run_once()
-    else:
-        worker.run_forever()
+    if not settings.fixed_id:
+        log.warning('OCR_WORKER_ID is not set: after a restart, the file this worker had in hand waits 5 minutes '
+                    'before it is read again (set one fixed name per worker)')
+    try:
+        if args.once:
+            worker.run_once()
+        else:
+            worker.run_forever()
+    finally:
+        runner.close_pool()
     log.info('OCR worker %s stopped', settings.worker_id)
 
 

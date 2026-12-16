@@ -11,11 +11,17 @@ Scenarios:
   B  pause after 2 pages, check nothing was saved and the run shows paused, resume, check only the missing pages were
      read and the file was saved once
   C  cancel after the first page: nothing saved, run cancelled
+  D  (P1) the reading processes of scenario A were made once for its files: each process built its engines once
+  E  (P2) the real worker (its own process, fixed OCR_WORKER_ID) is killed hard after 2 pages; a worker with another
+     name leaves the file alone; the same worker started again takes it back at once (not after 5 minutes), counted
+     as lost once, keeps the pages read before the kill, and saves the file once
 """
 import argparse
 import io
 import json
 import os
+import signal
+import subprocess
 import sys
 import threading
 import time
@@ -78,6 +84,29 @@ def sample():
     data = tmp.read_bytes()
     tmp.unlink()
     return data
+
+
+def _child_inits():
+    """Run inside a reading process: its id and how many times it built its engines."""
+    import ocr_document
+    return os.getpid(), ocr_document._POOL.get('inits')
+
+
+WORKER_PROCESS = r'''
+import sys
+sys.path.insert(0, sys.argv[1])
+import ocr_worker
+ocr_worker.main([])
+'''
+
+
+def kill_tree(p):
+    """A hard stop, like a crash or a lost server: nothing is finished or written."""
+    if os.name == 'nt':
+        subprocess.run(['taskkill', '/F', '/T', '/PID', str(p.pid)], capture_output=True)
+    else:
+        os.killpg(p.pid, signal.SIGKILL)
+    p.wait(60)
 
 
 def main():
@@ -210,6 +239,16 @@ def main():
         check('A: task carries the saved numbers and style', jd[0]['cRefpage'] == '12-15' and jd[0]['jPagination'].get('label') == 'both', jd[0]['cRefpage'])
         proc('ocr3_repaginate_done', {'nJobid': str(rp[0]['nJobid']), 'cResult': 'done'})
 
+    # ---- D: one set of reading processes for every file of scenario A (P1) -------------------------------------------
+    if a.slots > 1:
+        pool = w.runner._pool
+        stats = {pool.submit(_child_inits).result() for _ in range(4 * a.slots)} if pool is not None else set()
+        check('D: the reading processes were kept after the files', pool is not None and not pool.broken)
+        check('D: each reading process built its engines once for all files',
+              bool(stats) and {n for _, n in stats} == {1} and len({pid for pid, _ in stats}) <= a.slots, sorted(stats))
+        w.runner.close_pool()
+        check('D: closing lets them go', not w.runner.has_pool())
+
     # ---- B: pause and resume ----------------------------------------------------------------------------------------
     f_long = add_file('long', pdf_bytes(scans(6)))
     run_b = new_run([f_long])
@@ -261,6 +300,62 @@ def main():
     check('C: cancelled between pages, nothing saved', job == 'cancelled' and len(versions(f_cut['key'])) == 1, job)
     check('C: run cancelled', run == 'cancelled', run)
     check('C: no work folders left', not any((work / 'jobs').glob('*')) if (work / 'jobs').exists() else True)
+
+    # ---- E: the worker is killed and started again under its fixed name (P2) -------------------------------------
+    f_kill = add_file('killed', pdf_bytes(scans(6)))
+    run_e = new_run([f_kill])
+    wid = f'it-{tag}-restart'
+    child_env = {**os.environ,
+                 'OCR_DB_DSN': f"host=127.0.0.1 port={a.pg_port} dbname={a.db} user=postgres password={env['ISO_PG_PASSWORD']}",
+                 'DO_SPACES_ENDPOINT': a.s3, 'DO_SPACES_KEY': env['ISO_MINIO_USER'], 'DO_SPACES_SECRET': env['ISO_MINIO_PASS'],
+                 'DO_SPACES_BUCKET_NAME': BUCKET, 'DO_S3': 'MINIO', 'DO_SPACES_REGION': 'us-east-1',
+                 'OCR_WORKER_ID': wid, 'OCR_SLOTS': '2', 'OCR_DPI': '200', 'OCR_IDLE_SECONDS': '1',
+                 'OCR_FLUSH_SECONDS': '0.5', 'OCR_HEARTBEAT_SECONDS': '5', 'OCR_NICE': '0',
+                 'OCR_WORK_DIR': str(work / 'restart')}
+
+    def start_worker():
+        kw = {'start_new_session': True} if os.name != 'nt' else {}
+        return subprocess.Popen([sys.executable, '-c', WORKER_PROCESS, str(HERE.parent)], env=child_env,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **kw)
+
+    def job_e():
+        return q('SELECT "nJobid", "cStatus", "cWorker", "nLost", "nPagesDone", "dStartDt", "cNewVer" FROM "OcrJob" '
+                 'WHERE "nProcessid" = %s', run_e)[0]
+
+    first = start_worker()
+    deadline = time.monotonic() + 600
+    while time.monotonic() < deadline and job_e()[4] < 2:
+        time.sleep(0.3)
+    kill_tree(first)
+    before = job_e()
+    check('E: killed after 2+ pages, the file still marked as being read by that worker',
+          before[1] == 'running' and before[2] == wid and 2 <= before[4] < 6, before[1:5])
+    other = OcrDb(lambda: psycopg2.connect(**dsn), (psycopg2.OperationalError, psycopg2.InterfaceError))
+    claim = other.one('ocr3_claim', {'cWorker': f'it-{tag}-other'})
+    other.close()
+    check('E: a worker with another name leaves the file alone (heartbeat still fresh)',
+          (claim or {}).get('msg') == 0 and job_e()[2] == wid, (claim or {}).get('value'))
+    t_restart = time.monotonic()
+    second = start_worker()
+    taken = None
+    while time.monotonic() < t_restart + 120:
+        j = job_e()
+        if j[3] == 1:
+            taken = time.monotonic() - t_restart
+            break
+        time.sleep(0.3)
+    check('E: the same worker started again takes its file back at once, counted as lost once',
+          taken is not None and taken < 60, f'{taken:.1f} s' if taken is not None else 'not taken in 120 s')
+    deadline = time.monotonic() + 600
+    while time.monotonic() < deadline and job_e()[1] in ('queued', 'running'):
+        time.sleep(0.5)
+    kill_tree(second)
+    after = job_e()
+    kept = q('SELECT count(*) FROM "OcrEvent" WHERE "nProcessid" = %s AND "cText" LIKE %s', run_e, '%before the pause%')[0][0]
+    check('E: finished with all 6 pages', after[1] == 'done' and after[4] == 6, after[1:5])
+    check('E: pages read before the kill were kept, not read again', kept >= 2, f'{kept} kept')
+    check('E: saved once, original kept', len(versions(f_kill['key'])) == 2
+          and body(f_kill['key'], f_kill['v1']) == f_kill['data'])
 
     sql.close()
     tx.close()

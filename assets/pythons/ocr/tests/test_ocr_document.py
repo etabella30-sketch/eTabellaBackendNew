@@ -17,7 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import fixtures as fx  # noqa: E402
 import ocr_document as document_module  # noqa: E402
-from ocr_document import DocumentError, ocr_document  # noqa: E402
+from ocr_document import DocumentError, PagePool, ocr_document  # noqa: E402
 from ocr_engine import EngineSpec, PageOcr, PpOcrEngine  # noqa: E402
 
 
@@ -225,3 +225,91 @@ def test_two_workers_give_the_same_pages(src, tmp_path):
     assert res.status == 'done'
     assert res.ocr_pages == [1, 2]
     assert {'Invoice', 'Exhibit'} <= page_words(res.output, 2)
+
+
+# ---- P1: one set of reading processes for many files; P2: a stop never loses or fails a page (2026-12-16) ----------
+
+def _child_stats():
+    import ocr_document as d
+    return os.getpid(), d._POOL.get('inits')
+
+
+def _models_loaded():
+    from ocrmypdf.rapidocr import engine as rapid
+    return len(getattr(rapid._thread_engines, 'engines', None) or {})
+
+
+def _signal_state():
+    import signal as s
+    return s.getsignal(s.SIGINT) == s.SIG_IGN, s.getsignal(s.SIGTERM) == s.SIG_IGN
+
+
+def test_a_page_pool_reads_many_files_and_builds_its_engines_once(src, tmp_path, monkeypatch):
+    # P1: a new pool per file loaded PP-OCRv6 again in every process for every file
+    import ocr_document as od
+    pool = PagePool(EngineSpec('ppocr'), None, 2)
+    try:
+        # measured on 46.202: RapidOCR loads PP-OCRv6 on a process's first page, so the first file a process read
+        # was 7 s slower; the models now load while the pool starts, every process side by side
+        assert {pool.submit(_models_loaded).result() for _ in range(4)} == {1}
+
+        def no_new_pool(*a, **k):
+            raise AssertionError('a new pool was made for a file')
+        monkeypatch.setattr(od, 'ProcessPoolExecutor', no_new_pool)
+        for n in (1, 2):
+            res = ocr_document(src, tmp_path / f'out{n}.pdf', engine=EngineSpec('ppocr'), work_dir=tmp_path / f'work{n}',
+                               workers=2, pool=pool)
+            assert res.status == 'done' and res.ocr_pages == [1, 2]
+        stats = {pool.submit(_child_stats).result() for _ in range(6)}
+        assert {inits for _, inits in stats} == {1}
+        assert len({pid for pid, _ in stats}) <= 2
+    finally:
+        pool.close()
+
+
+def test_a_pool_made_for_other_engines_is_refused(src, tmp_path):
+    pool = PagePool(EngineSpec('tesseract'), None, 2)
+    try:
+        with pytest.raises(ValueError, match='other engines'):
+            ocr_document(src, tmp_path / 'out.pdf', engine=EngineSpec('ppocr'), work_dir=tmp_path / 'w', workers=2, pool=pool)
+    finally:
+        pool.close()
+
+
+def test_reading_processes_ignore_stop_signals_so_the_main_process_decides():
+    # P2: pm2 (tree kill) and Ctrl+C send the stop signal to every process of the worker; the pages in hand are finished
+    pool = PagePool(EngineSpec('tesseract'), None, 2)
+    try:
+        assert pool.submit(_signal_state).result() == (True, True)
+    finally:
+        pool.close()
+
+
+def test_a_page_that_fails_while_stopping_is_read_again_next_time(src, tmp_path):
+    # P2: the stop signal also ends the tesseract program of the page in hand; that page is not "failed"
+    stop = {'now': False}
+
+    class KilledWithTheStop(FakeEngine):
+        def ocr(self, image_path, dpi, out_pdf):
+            stop['now'] = True
+            raise RuntimeError('tesseract exit -2')
+
+    events = []
+    res = run(src, tmp_path, KilledWithTheStop(), on_event=lambda kind, data: events.append(kind),
+              should_stop=lambda: stop['now'])
+    assert res.status == 'stopped'
+    assert res.failed_pages == {}
+    assert 'page_failed' not in events
+    again = FakeEngine()
+    res = run(src, tmp_path, again)
+    assert res.status == 'done' and again.calls == 2 and res.ocr_pages == [1, 2]
+
+
+def test_a_new_pool_starts_all_its_reading_processes_at_once():
+    # measured on 46.202 (2026-12-16): Python starts pool processes only when a page finds none idle, so the first
+    # five small files each waited for new processes to load PP-OCRv6; all of them now load side by side, once
+    pool = PagePool(EngineSpec('tesseract'), None, 3)
+    try:
+        assert len(pool._executor._processes) == 3
+    finally:
+        pool.close()
