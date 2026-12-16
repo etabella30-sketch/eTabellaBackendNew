@@ -1,5 +1,9 @@
 -- =====================================================================================================================
--- NOT APPLIED to etabella_tech_uuid. Needs the owner's approval of this exact script before it is run there.
+-- APPLIED on production (etabella_tech_uuid) 2026-12-16 17:43:09 IST, on the owner's yes in chat ("Yes, after the check"),
+-- after the fix-wave re-review passed. File applied = this script as committed in 175fcc50e (LF, file md5 91452c57...;
+-- this header is the only later change). psql -v ON_ERROR_STOP=1, one transaction, exit 0. Before: no Overview
+-- functions, no CaseKeyDate, S1 helper et_case_home_visible_docs(uuid,uuid) present. After (read-only check):
+-- et_case_overview_summary 04b68f52, jit=off. A timing run in a rolled-back transaction came first (largest case ~0.75 s summary).
 --
 -- Admin > Case > Overview (plan .superpowers/sdd/2026-12-16-case-overview, Task 1): every count the Overview page
 -- needs for one case, in one call. Called by coreapi GET case-overview/summary (Task 2), which decides the scope from

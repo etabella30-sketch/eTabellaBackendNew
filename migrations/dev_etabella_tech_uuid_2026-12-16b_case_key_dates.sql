@@ -1,6 +1,9 @@
 -- =====================================================================================================================
--- NOT YET APPLIED on etabella_tech_uuid (production). Applied only on the isolated test database (etabella) so far.
--- Apply to production only after the owner says yes to this migration.
+-- APPLIED on production (etabella_tech_uuid) 2026-12-16 17:43:11 IST, on the owner's yes in chat ("Yes, after the check"),
+-- after the fix-wave re-review passed. File applied = this script as committed in 175fcc50e (LF, file md5 871a3430...;
+-- this header is the only later change). psql -v ON_ERROR_STOP=1, one transaction, exit 0. Before: no Overview
+-- functions, no CaseKeyDate, S1 helper et_case_home_visible_docs(uuid,uuid) present. After (read-only check):
+-- CaseKeyDate created, 0 rows; et_case_keydate_list 2b2e3b4e, _save 20ff44f9, _remove 482812e8. A timing run in a rolled-back transaction came first (largest case ~0.75 s summary).
 --
 -- Case overview, Key dates (hearing timetable items of a case; plan 2026-12-16-case-overview, Task 4).
 -- NEW table (empty when the script runs; nothing existing is changed or written):

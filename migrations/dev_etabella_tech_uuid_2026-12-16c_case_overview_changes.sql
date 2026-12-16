@@ -1,6 +1,9 @@
 -- =====================================================================================================================
--- NOT APPLIED to etabella_tech_uuid. Needs the owner's approval of this exact script before it is run there.
--- Applied only on the isolated test database (etabella) so far.
+-- APPLIED on production (etabella_tech_uuid) 2026-12-16 17:43:12 IST, on the owner's yes in chat ("Yes, after the check"),
+-- after the fix-wave re-review passed. File applied = this script as committed in 175fcc50e (LF, file md5 8cb7ed3c...;
+-- this header is the only later change). psql -v ON_ERROR_STOP=1, one transaction, exit 0. Before: no Overview
+-- functions, no CaseKeyDate, S1 helper et_case_home_visible_docs(uuid,uuid) present. After (read-only check):
+-- et_case_overview_changes c5fe7c72, jit=off. A timing run in a rolled-back transaction came first (largest case ~0.75 s summary).
 --
 -- Admin > Case > Overview, "Recent changes" (plan .superpowers/sdd/2026-12-16-case-overview, Task 6): the newest
 -- changes of one case, read from the logs that are written today. No general audit log exists; "team created" and
