@@ -1,5 +1,12 @@
 -- 2026-12-09_team_side_description.up.sql
 --
+-- APPLIED on etabella_tech_uuid (Vultr, 3.0 production) 2026-12-16 15:15:22 IST on the owner's "Yes, apply it", after
+-- the owner reported that a team's Side did not save (the old et_teambuilder ignored cSide and still answered msg 1).
+-- Run with psql -v ON_ERROR_STOP=1, one transaction, exit 0; file md5 845262c9d00e4927ffef05fc45dafa5c (= commit
+-- c79e7d35d). Test re-run the same day on a throwaway scratch database: ALL TESTS PASSED.
+-- Before (read-only check): et_teambuilder 49144d1b, et_teams 84f75f88 ('previous'), no cSide / cDescription column.
+-- After (read-only check): et_teambuilder a0ff2c55, et_teams 14dbf3e1 ('already'), columns cSide and cDescription.
+--
 -- Why
 -- ---
 -- Admin 3.0 Teams (owner 2026-12-09): a team of a case has a SIDE and a DESCRIPTION. Both are labels shown in the team
