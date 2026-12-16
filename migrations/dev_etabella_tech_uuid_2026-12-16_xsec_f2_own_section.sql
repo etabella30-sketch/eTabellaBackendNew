@@ -1,5 +1,8 @@
 -- =====================================================================================================================
--- NOT APPLIED to etabella_tech_uuid. Needs the owner's approval of this exact script before it is run there.
+-- APPLIED on etabella_tech_uuid (Vultr, 3.0 production) 2026-12-16 14:04:54 IST on the owner's "Yes, apply F2" typed in
+-- the xsec session. Dry run first (rolled back), then commit; both runs printed current_database() = etabella_tech_uuid.
+-- Before: md5(pg_get_functiondef) move 8cac5fc4 / copy 92a57f00. After (read-only check): move 639af9ae / copy
+-- 940f5125, the same as the tested scratch copy; owner vultradmin, grants and settings unchanged.
 --
 -- F2, 2026-12-16: Admin > Case > Documents Move and Copy carry only the folders and documents of the picked folder's
 -- own section. Replaces public.et_admin_move_bundles(json, refcursor) and public.et_admin_copy_bundles(json, refcursor)
