@@ -22,7 +22,11 @@
 #      other members' private sections and documents whose own folder is hidden). The script lives on the S2 branch
 #      (fix/s2-search-folder-hides, commit 92cfdaebf, not merged here yet): LISTING_SQL=<path> names a copy; the script
 #      itself must have md5 76f7afa3 (LF, as applied), so only production's exact script is accepted;
-#   8. a read-only parity report (check-prod-parity.sql).
+#   8. PROD_STATE=1526 (default) also applies the S2 DOC-OPEN script exactly as production ran it at 2026-12-16
+#      15:26:10 IST (new et_doc_visible and et_can_access_filedata gate; et_individual_doc_info leaves out documents the
+#      caller may not see), with the script's own production checks switched on (etabella.s2_prod_guard=on). Also on
+#      fix/s2-search-folder-hides (bfca0acea), not merged here: DOC_OPEN_SQL=<path> names a copy; md5 97bc9a9c (LF) only;
+#   9. a read-only parity report (check-prod-parity.sql).
 # Then it is ready for a test fixture (the permission matrix loads its own: e2e-real/permission-matrix in the front end).
 #
 # Safety:
@@ -55,15 +59,22 @@ psql_q() { docker exec -i "$PG" psql -U postgres -v ON_ERROR_STOP=1 -X -q "$@"; 
 exists="$(docker exec "$PG" psql -U postgres -X -Atc "select count(*) from pg_database where datname = '$NAME'")"
 [[ "$exists" == "0" ]] || die "database $NAME already exists; nothing was changed (this script never drops or overwrites; pick a new name)"
 
-PROD_STATE="${PROD_STATE:-1511}"
-[[ "$PROD_STATE" == "1511" || "$PROD_STATE" == "1425" || "$PROD_STATE" == "1100" ]] \
-  || die "PROD_STATE must be 1511 (default), 1425 or 1100; got '$PROD_STATE'"
-if [[ "$PROD_STATE" == "1511" ]]; then
+PROD_STATE="${PROD_STATE:-1526}"
+[[ "$PROD_STATE" == "1526" || "$PROD_STATE" == "1511" || "$PROD_STATE" == "1425" || "$PROD_STATE" == "1100" ]] \
+  || die "PROD_STATE must be 1526 (default), 1511, 1425 or 1100; got '$PROD_STATE'"
+if [[ "$PROD_STATE" == "1511" || "$PROD_STATE" == "1526" ]]; then
   LISTING_SQL="${LISTING_SQL:-$BE_ROOT/migrations/dev_etabella_tech_uuid_2026-12-16_folder_hides_listing.sql}"
   [[ -f "$LISTING_SQL" ]] || die "PROD_STATE=1511 needs the S2 listing script (missing: $LISTING_SQL). It is on fix/s2-search-folder-hides (92cfdaebf), not merged here yet: pass LISTING_SQL=<a copy of it>, or PROD_STATE=1425. Nothing was changed"
   lmd5="$(tr -d '\r' < "$LISTING_SQL" | md5sum | cut -c1-32)"
   [[ "$lmd5" == "76f7afa34b45caba3a5ab8a6a985d3e1" ]] \
     || die "LISTING_SQL is not the script production ran at 15:11 (md5 $lmd5, want 76f7afa34b45caba3a5ab8a6a985d3e1). Nothing was changed"
+fi
+if [[ "$PROD_STATE" == "1526" ]]; then
+  DOC_OPEN_SQL="${DOC_OPEN_SQL:-$BE_ROOT/migrations/dev_etabella_tech_uuid_2026-12-16_folder_hides_doc_open.sql}"
+  [[ -f "$DOC_OPEN_SQL" ]] || die "PROD_STATE=1526 needs the S2 doc-open script (missing: $DOC_OPEN_SQL). It is on fix/s2-search-folder-hides (bfca0acea), not merged here yet: pass DOC_OPEN_SQL=<a copy of it>, or PROD_STATE=1511. Nothing was changed"
+  dmd5="$(tr -d '\r' < "$DOC_OPEN_SQL" | md5sum | cut -c1-32)"
+  [[ "$dmd5" == "97bc9a9cb3c9bf971572d0ef33aeaf23" ]] \
+    || die "DOC_OPEN_SQL is not the script production ran at 15:26 (md5 $dmd5, want 97bc9a9cb3c9bf971572d0ef33aeaf23 from bfca0acea; the earlier versions were refused on production). Nothing was changed"
 fi
 if [[ "$PROD_STATE" == "1100" ]]; then
   # production at 11:00 is only reproducible while the isolated copy itself predates production's 14:04 folder code:
@@ -105,7 +116,7 @@ sed "s/current_database() <> 'etabella_tech_uuid' AND/current_database() NOT IN 
 case "$PROD_STATE" in
   1100)
     echo "== PROD_STATE=1100: production as of 2026-12-16 11:00 (the 13:52-14:25 migrations are NOT applied)" ;;
-  1425|1511)
+  1425|1511|1526)
     for step in \
       "13:52:40 dev_etabella_tech_uuid_2026-12-16_search_folder_hides.sql" \
       "14:02:35 dev_etabella_tech_uuid_2026-12-16_xsec_section_guard_index.sql" \
@@ -129,7 +140,7 @@ case "$PROD_STATE" in
     want="et_admin_copy_bundles=940f5125 et_admin_move_bundles=0d65f1d7 et_bundledetail=087cc9f0 et_bundledetail_search=a10cb75b fn_bundledetail_section_guard=3ee5802f fn_bundlemaster_section_guard=3c64a931"
     [[ "$got" == "$want" ]] || die "bodies differ from production 14:25: got [$got], want [$want]"
     echo "== bodies = production 2026-12-16 14:25 ($want)"
-    if [[ "$PROD_STATE" == "1511" ]]; then
+    if [[ "$PROD_STATE" != "1425" ]]; then
       echo "== production 15:11:28: S2 folder-hides listing ($LISTING_SQL)"
       # the script admits etabella_tech_uuid, etabella_rg, etabella and etabella_scratch_s2*; admit exactly <name> instead
       tr -d '\r' < "$LISTING_SQL" \
@@ -143,6 +154,20 @@ case "$PROD_STATE" in
       want="elastic.et_bundles=4e9ac798 public.et_bundle_search=b2909acc public.et_bundledetail=45cba4fc public.et_bundles=ba03f025"
       [[ "$got" == "$want" ]] || die "listing bodies differ from production 15:11: got [$got], want [$want]"
       echo "== bodies = production 2026-12-16 15:11 ($want)"
+    fi
+    if [[ "$PROD_STATE" == "1526" ]]; then
+      echo "== production 15:26:10: S2 folder-hides doc open ($DOC_OPEN_SQL), with its production checks on"
+      # same guard shape as the listing script; etabella.s2_prod_guard=on runs its production before-body checks here too
+      tr -d '\r' < "$DOC_OPEN_SQL" \
+        | sed -E "s/current_database\(\) NOT IN \('etabella_tech_uuid', 'etabella_rg', 'etabella'\) AND current_database\(\) NOT LIKE 'etabella\\\\_scratch\\\\_s2%'/current_database() <> '$NAME'/" \
+        | docker exec -i -e PGOPTIONS='-c etabella.s2_prod_guard=on' "$PG" psql -U postgres -v ON_ERROR_STOP=1 -X -q -d "$NAME"
+      got="$(docker exec "$PG" psql -U postgres -X -At -d "$NAME" -c "
+        SELECT string_agg(p.proname || '=' || left(md5(replace(pg_get_functiondef(p.oid), E'\\r', '')), 8), ' ' ORDER BY p.proname)
+          FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace
+           AND p.proname IN ('et_can_access_filedata', 'et_doc_visible', 'et_individual_doc_info')")"
+      want="et_can_access_filedata=30c406e9 et_doc_visible=c62e2080 et_individual_doc_info=587c6ff8"
+      [[ "$got" == "$want" ]] || die "doc-open bodies differ from production 15:26: got [$got], want [$want]"
+      echo "== bodies = production 2026-12-16 15:26 ($want)"
     fi
     ;;
 esac
