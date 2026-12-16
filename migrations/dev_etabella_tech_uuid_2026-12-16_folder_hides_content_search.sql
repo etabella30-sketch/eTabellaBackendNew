@@ -1,5 +1,13 @@
 -- =====================================================================================================================
--- NOT APPLIED anywhere but scratch copies. Production needs the owner's yes on this exact script.
+-- APPLIED on production (etabella_tech_uuid) 2026-12-16 15:33:54-15:33:55 IST, from the S2 session, on the owner's yes in
+-- chat ("Yes, apply", content-search script). File applied = this script as committed in 2d8448fd9 (LF, file md5
+-- a6152614f653cf21f8d474d3b5b9f930; this header is the only later change). Its production-only guard was first run on a
+-- copy in production's state (forced). Read-only checks: before 15:33:38 et_advance_search 85f8241a, et_doc_visible
+-- c62e2080; after 635c462f, jit=off, owner vultradmin. Live probe (read only, 31 calls, 15:33:39 and 15:34:10 IST): members
+-- without hides got byte-identical rows (16 calls, 100-1000 hits), a whole-case search lost only 3 other members' private
+-- documents, calls without nMasterid unchanged (4), super admin unchanged; folder hiders 50 -> 0 and 100 -> 50 (only
+-- the hidden folders' 50 dropped), file hides 27 -> 0, other members' private sections 16 -> 0. About 0.35 ms more per
+-- hit (1000 hits: 0.41 s -> 0.77 s). Rollback not run. STILL TO CHECK IN THE APP: see CHECK AFTER APPLYING below.
 --
 -- Finding S2 (High, 2026-12-16; FE side-session note S2-folder-hides-ignored-findings-2026-12-16.md), Phase 2 part 3 =
 -- the content (full-text) search list. Owner 2026-12-16 added content search to Phase 2 ("Yes, send both").
