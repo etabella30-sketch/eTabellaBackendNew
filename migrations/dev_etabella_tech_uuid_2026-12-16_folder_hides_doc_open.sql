@@ -1,5 +1,12 @@
 -- =====================================================================================================================
--- NOT APPLIED anywhere but scratch copies. Production needs the owner's yes on this exact script.
+-- APPLIED on production (etabella_tech_uuid) 2026-12-16 15:26:10-15:26:11 IST, from the S2 session, on the owner's yes in
+-- chat ("Yes, apply fixed file"). File applied = this script as committed in bfca0acea (LF, file md5
+-- 97bc9a9cb3c9bf971572d0ef33aeaf23; this header is the only later change). Read-only checks: before 15:25:54 doc info
+-- 0df06e49, gate and et_doc_visible absent; after, the three "after" md5s below, jit=off, owner vultradmin.
+-- Live probe (read only, 50 calls, 15:25:56 and 15:26:29 IST): 27 calls for documents the caller may see gave the same
+-- doc-info row and the gate allows them; 8 documents in hidden folders and 9 in other members' private sections lost
+-- their row (1 -> 0) and the gate refuses them; 6 with no row before (file hides, not on the case) still none.
+-- DOC_ACCESS_GUARD_ENABLED is still off: the gate decides nothing yet. Rollback not run.
 -- 2026-12-16 15:19:07 IST: the first production run (owner's yes) stopped in this guard and changed nothing ("function
 -- public.et_can_access_filedata(json,refcursor) does not exist"): the guard named a function that does not exist yet
 -- as a '...'::regprocedure constant, which Postgres resolves before IF can skip it. The production branch never ran in
