@@ -194,6 +194,14 @@ BEGIN
   sz := pg_temp.sizes(jsonb_build_object('nCaseid', 'c9000000-0000-4000-8000-000000000000', 'nMasterid', a));
   PERFORM pg_temp.ok('empty case: no sizes rows', sz = '[]'::jsonb, sz);
 
+  -- The two functions coreapi calls run without JIT: on production (jit on, jit_above_cost 100000) JIT compiling
+  -- cost ~1 s per call against ~10 ms of work (dry run 2026-12-16). The helpers carry no SET so they stay inlined.
+  PERFORM pg_temp.ok('coreapi entry points run with jit off; helpers stay inlinable (no SET)',
+    (SELECT bool_and(p.proconfig @> ARRAY['jit=off']) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace
+      AND p.proname IN ('et_activity_bundledata_scoped', 'et_case_bundle_sizes_scoped'))
+    AND (SELECT bool_and(p.proconfig IS NULL) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace
+      AND p.proname IN ('et_case_home_visible_folders', 'et_case_home_visible_docs')));
+
   -- The old function is left untouched, and no row was written.
   PERFORM pg_temp.ok('old et_activity_bundledata unchanged',
     (SELECT h FROM old_defs WHERE proname = 'et_activity_bundledata')

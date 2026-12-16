@@ -23,6 +23,9 @@
 -- parameter: {"nCaseid": uuid, "nMasterid": uuid} (nMasterid = the signed-in caller, stamped by the sign-in
 -- middleware); either missing: the function raises and nothing is answered (fail closed).
 --
+-- The two entry points run with "SET jit = off": on production (jit on, jit_above_cost 100000) the planner's estimate
+-- for these queries crossed the JIT threshold and compiling cost ~1 s per call against ~10 ms of work (dry run in a
+-- rolled-back transaction on etabella_tech_uuid, 2026-12-16). The two helpers carry no SET so they stay inlined.
 -- The old et_activity_bundledata and et_case_bundle_sizes are NOT touched (the new coreapi stops calling them).
 -- Re-runnable (CREATE OR REPLACE). Refuses to run on any database but etabella_tech_uuid and the test database.
 -- ROLLBACK: dev_etabella_tech_uuid_2026-12-16_case_home_scoped_counts_rollback.sql (drops the 4 new functions only;
@@ -99,6 +102,7 @@ $function$;
 CREATE OR REPLACE FUNCTION public.et_activity_bundledata_scoped(parameter json, ref1 refcursor, ref2 refcursor)
  RETURNS SETOF refcursor
  LANGUAGE plpgsql
+ SET jit = off
 AS $function$
 DECLARE
   p_case uuid := NULLIF(parameter ->> 'nCaseid', '')::uuid;
@@ -134,6 +138,7 @@ $function$;
 CREATE OR REPLACE FUNCTION public.et_case_bundle_sizes_scoped(parameter json, ref refcursor)
  RETURNS refcursor
  LANGUAGE plpgsql
+ SET jit = off
 AS $function$
 DECLARE
   p_case uuid := NULLIF(parameter ->> 'nCaseid', '')::uuid;
