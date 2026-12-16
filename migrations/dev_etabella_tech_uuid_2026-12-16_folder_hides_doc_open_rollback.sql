@@ -5,6 +5,8 @@
 -- refuses every document.
 -- Puts back production's et_individual_doc_info of 2026-12-16 unchanged, then drops the two functions the migration
 -- created (et_can_access_filedata, et_doc_visible: functions only, no table, no row). The Phase 1 helpers stay.
+-- It refuses while any other function calls et_doc_visible or et_can_access_filedata (the content-search script
+-- does): roll that back first.
 -- Re-runnable. On production it refuses unless each body is the one before or the migration's own (md5 of
 -- pg_get_functiondef with carriage returns removed):
 --   public.et_individual_doc_info(json,refcursor)  before 0df06e49791704103938bac78f4b663d  after 587c6ff82e80f743e846bd1e7e18d473
@@ -20,6 +22,20 @@ DO $guard$
 BEGIN
   IF current_database() NOT IN ('etabella_tech_uuid', 'etabella_rg', 'etabella') AND current_database() NOT LIKE 'etabella\_scratch\_s2%' THEN
     RAISE EXCEPTION 'This script is for the eTabella 3.0 database (etabella_tech_uuid); it refuses to run on "%".', current_database();
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_proc p
+              WHERE p.prosrc ~* 'et_doc_visible|et_can_access_filedata'
+                AND p.pronamespace::regnamespace::text NOT LIKE 'pg\_temp%'
+                AND p.oid NOT IN (coalesce(to_regprocedure('public.et_can_access_filedata(json,refcursor)')::oid, 0),
+                                  coalesce(to_regprocedure('public.et_doc_visible(uuid,uuid)')::oid, 0),
+                                  coalesce(to_regprocedure('public.et_individual_doc_info(json,refcursor)')::oid, 0))) THEN
+    RAISE EXCEPTION 'Roll back first what uses et_doc_visible / et_can_access_filedata: %; nothing changed.',
+      (SELECT string_agg(p.oid::regprocedure::text, ', ') FROM pg_proc p
+        WHERE p.prosrc ~* 'et_doc_visible|et_can_access_filedata'
+          AND p.pronamespace::regnamespace::text NOT LIKE 'pg\_temp%'
+          AND p.oid NOT IN (coalesce(to_regprocedure('public.et_can_access_filedata(json,refcursor)')::oid, 0),
+                            coalesce(to_regprocedure('public.et_doc_visible(uuid,uuid)')::oid, 0),
+                            coalesce(to_regprocedure('public.et_individual_doc_info(json,refcursor)')::oid, 0)));
   END IF;
   IF current_database() = 'etabella_tech_uuid' THEN
     IF md5(replace(pg_get_functiondef('public.et_individual_doc_info(json,refcursor)'::regprocedure), chr(13), '')) NOT IN ('0df06e49791704103938bac78f4b663d', '587c6ff82e80f743e846bd1e7e18d473') THEN
