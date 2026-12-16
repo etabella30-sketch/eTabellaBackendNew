@@ -1,6 +1,6 @@
 import { Caller, SpExecutor, SpOutcome } from '@app/api-kernel';
 
-import { DOCUMENTS_FAILED, DOCUMENTS_SP, DocumentsService, FILE_NOT_ACCESSIBLE, sortSections, withSearchBundleScope } from './documents.service';
+import { DOCUMENTS_FAILED, DOCUMENTS_SP, DocumentsOptions, DocumentsService, FILE_NOT_ACCESSIBLE, sortSections, withSearchBundleScope } from './documents.service';
 import { CONFORMANCE_BUNDLE, CONFORMANCE_CALLER, CONFORMANCE_CASE, CONFORMANCE_FILE, CONFORMANCE_SECTION, expectConformantSections, FILE_ROW, SECTION_ROWS } from './testing/conformance';
 
 /*
@@ -12,7 +12,7 @@ import { CONFORMANCE_BUNDLE, CONFORMANCE_CALLER, CONFORMANCE_CASE, CONFORMANCE_F
 
 const caller: Caller = { userId: CONFORMANCE_CALLER, family: 'cloud-jwt', isPlatformAdmin: false, caseScope: 'membership' };
 
-function world(answers: Record<string, SpOutcome<unknown>> = {}, options?: { fileAccessGuard: boolean }) {
+function world(answers: Record<string, SpOutcome<unknown>> = {}, options?: DocumentsOptions) {
   const calls: unknown[][] = [];
   const sp: SpExecutor = {
     call: async (fn, params, schema) => {
@@ -110,6 +110,84 @@ describe('DocumentsService (the live executor)', () => {
     const empty = world(answers, { fileAccessGuard: true });
     await empty.service.fileData(caller, { nBundledetailid: CONFORMANCE_FILE, cTab: '', nCaseid: CONFORMANCE_CASE });
     expect(empty.calls[0]).toEqual([DOCUMENTS_SP.fileAccess, { nMasterid: CONFORMANCE_CALLER, nBundledetailid: CONFORMANCE_FILE }, undefined]);
+  });
+
+  describe('fileData signed links (signed-doc-links plan, Phase 2)', () => {
+    const SECOND_ROW = Object.freeze({ ...FILE_ROW, nBundledetailid: 'second', cPath: 'doc/case139/dc_01714564036291.pdf' });
+    const allowedAnswers = (rows: unknown) => ({
+      [DOCUMENTS_SP.fileAccess]: { ok: true, cursors: [[{ allowed: true }]] },
+      [DOCUMENTS_SP.fileData]: { ok: true, cursors: [rows] },
+    } as Record<string, SpOutcome<unknown>>);
+    function signer(answer: (key: string) => Promise<string | null> = async (key) => `https://signed.test/${key}`) {
+      const keys: string[] = [];
+      return { keys, linkSigner: { sign: async (key: string) => { keys.push(key); return answer(key); } } };
+    }
+
+    it('adds cUrl to every row the signer signs, keeps cPath, only after the gate allowed the document', async () => {
+      const s = signer();
+      const w = world(allowedAnswers([FILE_ROW, SECOND_ROW]), { fileAccessGuard: true, linkSigner: s.linkSigner });
+      await expect(w.service.fileData(caller, { nBundledetailid: CONFORMANCE_FILE })).resolves.toEqual([
+        { ...FILE_ROW, cUrl: `https://signed.test/${FILE_ROW.cPath}` },
+        { ...SECOND_ROW, cUrl: 'https://signed.test/doc/case139/dc_01714564036291.pdf' },
+      ]);
+      expect(w.calls.map((c) => c[0])).toEqual([DOCUMENTS_SP.fileAccess, DOCUMENTS_SP.fileData]);
+      expect(s.keys).toEqual([FILE_ROW.cPath, SECOND_ROW.cPath]);
+    });
+
+    it('issues no link while the per-document gate is off, even with a signer (owner D9)', async () => {
+      const s = signer();
+      const w = world({ [DOCUMENTS_SP.fileData]: { ok: true, cursors: [[FILE_ROW]] } }, { fileAccessGuard: false, linkSigner: s.linkSigner });
+      await expect(w.service.fileData(caller, { nBundledetailid: CONFORMANCE_FILE })).resolves.toEqual([FILE_ROW]);
+      expect(s.keys).toEqual([]);
+    });
+
+    it('signs nothing for a refused document', async () => {
+      const s = signer();
+      const w = world({ [DOCUMENTS_SP.fileAccess]: { ok: true, cursors: [[{ allowed: false }]] } }, { fileAccessGuard: true, linkSigner: s.linkSigner });
+      await expect(w.service.fileData(caller, { nBundledetailid: CONFORMANCE_FILE })).resolves.toEqual({ msg: -1, value: FILE_NOT_ACCESSIBLE });
+      expect(s.keys).toEqual([]);
+    });
+
+    it('leaves a row without cUrl when the signer gives no link or fails, and never fails the read', async () => {
+      const s = signer(async (key) => {
+        if (key === FILE_ROW.cPath) return null;
+        throw new Error('signer broke');
+      });
+      const w = world(allowedAnswers([FILE_ROW, SECOND_ROW]), { fileAccessGuard: true, linkSigner: s.linkSigner });
+      const answer = (await w.service.fileData(caller, { nBundledetailid: CONFORMANCE_FILE })) as Array<Record<string, unknown>>;
+      expect(answer).toEqual([FILE_ROW, SECOND_ROW]);
+      expect(answer.every((row) => !('cUrl' in row))).toBe(true);
+    });
+
+    it('signs only string paths, and never overwrites a cUrl the procedure gave', async () => {
+      const s = signer();
+      const rows = [{ ...FILE_ROW, cPath: null }, { ...FILE_ROW, cPath: 42 }, { ...SECOND_ROW, cUrl: 'from-sp' }, 'not a row', null];
+      const w = world(allowedAnswers(rows), { fileAccessGuard: true, linkSigner: s.linkSigner });
+      await expect(w.service.fileData(caller, { nBundledetailid: CONFORMANCE_FILE })).resolves.toEqual(rows);
+      expect(s.keys).toEqual([]);
+    });
+
+    it('answers exactly as before with no signer, and leaves a cursor that is not a list alone', async () => {
+      const plain = world(allowedAnswers([FILE_ROW]), { fileAccessGuard: true });
+      const rows = await plain.service.fileData(caller, { nBundledetailid: CONFORMANCE_FILE });
+      expect(rows).toEqual([FILE_ROW]);
+      expect((rows as unknown[])[0]).toBe(FILE_ROW);
+      const s = signer();
+      const odd = world(allowedAnswers({ msg: 1 }), { fileAccessGuard: true, linkSigner: s.linkSigner });
+      await expect(odd.service.fileData(caller, { nBundledetailid: CONFORMANCE_FILE })).resolves.toEqual({ msg: 1 });
+      expect(s.keys).toEqual([]);
+    });
+
+    it('with a tab, the gate is asked about the tab before any link is signed, and a refused tab gets none', async () => {
+      const s = signer();
+      const refused = world({ [DOCUMENTS_SP.fileAccess]: { ok: true, cursors: [[{ allowed: false }]] } }, { fileAccessGuard: true, linkSigner: s.linkSigner });
+      await expect(refused.service.fileData(caller, { nBundledetailid: CONFORMANCE_FILE, cTab: 'D-14', nCaseid: CONFORMANCE_CASE })).resolves.toEqual({ msg: -1, value: FILE_NOT_ACCESSIBLE });
+      expect(refused.calls).toEqual([[DOCUMENTS_SP.fileAccess, { nMasterid: CONFORMANCE_CALLER, cTab: 'D-14', nCaseid: CONFORMANCE_CASE }, undefined]]);
+      expect(s.keys).toEqual([]);
+      const allowed = world(allowedAnswers([FILE_ROW]), { fileAccessGuard: true, linkSigner: s.linkSigner });
+      await expect(allowed.service.fileData(caller, { nBundledetailid: CONFORMANCE_FILE, cTab: 'D-14', nCaseid: CONFORMANCE_CASE })).resolves.toEqual([{ ...FILE_ROW, cUrl: `https://signed.test/${FILE_ROW.cPath}` }]);
+      expect(allowed.calls[0]).toEqual([DOCUMENTS_SP.fileAccess, { nMasterid: CONFORMANCE_CALLER, cTab: 'D-14', nCaseid: CONFORMANCE_CASE }, undefined]);
+    });
   });
 
   it('a failed call is upstream with what the SP said', async () => {
