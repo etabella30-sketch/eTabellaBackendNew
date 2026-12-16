@@ -1,5 +1,9 @@
 -- =====================================================================================================================
--- NOT APPLIED to etabella_tech_uuid. Needs the owner's approval of this exact script before it is run there.
+-- APPLIED on etabella_tech_uuid (Vultr, 3.0 production) 2026-12-16 14:25:28 IST on the owner's "Yes, apply XS-B1" typed
+-- in the xsec session. Dry run first (rolled back), then commit; both runs printed current_database() = etabella_tech_uuid.
+-- Before: md5(pg_get_functiondef) move 639af9ae (F2). After (read-only check): move 0d65f1d7, the same as the tested
+-- scratch copy and the permission-matrix scratch copy; copy 940f5125 unchanged; owner vultradmin, grants and settings
+-- unchanged; section guard and folder-move triggers unchanged.
 --
 -- XS-B1, 2026-12-16: Admin > Case > Documents "Move" of a folder that has sub-folders failed whenever the folder's
 -- parent changed (into another folder, or from inside a folder to the top of a section), with SQLSTATE 27000 "tuple to
