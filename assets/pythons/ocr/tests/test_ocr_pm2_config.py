@@ -33,3 +33,15 @@ def test_no_secret_is_written_in_the_config():
     t = text().lower()
     for word in ('password', 'secret', 'do_spaces_key', 'ocr_db_dsn', 'postgres://', 'postgresql://'):
         assert word not in t, word
+
+
+def test_the_interpreter_path_does_not_depend_on_the_folder_pm2_runs_in():
+    """pm2 checks the interpreter with path.resolve(), against the folder pm2 itself was started from. After a reboot
+    pm2 brings its apps back from another folder, so './venv/bin/python' would be 'NOT AVAILABLE' and the worker
+    would not come back. The path is built from this file's own folder (found installing on 46.202, 2026-12-16)."""
+    t = text()
+    line = next((l.strip() for l in t.splitlines() if l.strip().startswith('interpreter:')), None)
+    assert line, 'no interpreter in the config'
+    value = line[len('interpreter:'):].strip().rstrip(',').strip()
+    assert re.fullmatch(r"path\.join\(__dirname,\s*'venv',\s*'bin',\s*'python'\)", value), value
+    assert "const path = require('path');" in t

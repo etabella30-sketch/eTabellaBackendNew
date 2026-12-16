@@ -1,5 +1,6 @@
 // pm2 config of the OCR worker (plan: FE qa-reports/ocr-cpu-2026-12-16; P2, 2026-12-16).
-// NOT started anywhere yet: installing it on 46.202.166.124 (or the separate OCR server) needs the owner's yes.
+// Installed on 46.202.166.124 in /opt/etabella-ocr, pm2 app 'ocr-worker', 2026-12-16 (owner's yes). The separate OCR
+// server later gets the same folder, its own OCR_WORKER_ID and OCR_SLOTS.
 // Never start, restart or edit the old pm2 app 'ocr' (backapi/ocrProcess): it overwrites originals.
 //
 //   cd <this folder>; pm2 start ocr-worker.pm2.config.js
@@ -16,13 +17,17 @@
 //   unfinished file at once (migration 16g) instead of after 5 minutes without a heartbeat.
 // OCR_SLOTS 7 of the 8 vCPUs and nice 19: the API apps on the same server always come first.
 // OCR_POOL_IDLE_SECONDS: the reading processes (with the models loaded) are let go after 5 idle minutes.
+// interpreter: an absolute path from this file's folder. pm2 checks it with path.resolve() against the folder pm2
+//   itself runs in; after a reboot pm2 restores its apps from another folder, and './venv/bin/python' failed there.
+const path = require('path');
+
 module.exports = {
   apps: [
     {
       name: 'ocr-worker',
       script: 'ocr_worker.py',
       args: '--env-file .env.ocr',
-      interpreter: './venv/bin/python',
+      interpreter: path.join(__dirname, 'venv', 'bin', 'python'),
       cwd: __dirname,
       instances: 1,
       exec_mode: 'fork',
