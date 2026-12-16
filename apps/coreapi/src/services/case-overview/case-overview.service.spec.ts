@@ -1,7 +1,14 @@
-import { BadRequestException, ForbiddenException, HttpException, ServiceUnavailableException } from '@nestjs/common';
+import * as fs from 'fs';
+import * as path from 'path';
+import {
+  BadRequestException, ForbiddenException, HttpException, NotFoundException, ServiceUnavailableException,
+} from '@nestjs/common';
+import { caseAccessException } from '@app/global/case-access';
 import { CALLER_TEAMS_SQL, CASE_ADMIN_ROLE_ID } from '@app/permissions';
 import { CASE_TEAMS_SQL } from '../team/team-case-scope';
-import { CASE_ACCESS_ENDED_SQL, CaseOverviewService } from './case-overview.service';
+import {
+  CASE_ACCESS_ENDED_SQL, CASE_ADMIN_ROW_SQL, CASE_ALLOWS_SQL, CASE_EXISTS_SQL, CaseOverviewService,
+} from './case-overview.service';
 
 /**
  * GET case-overview/summary (plan .superpowers/sdd/2026-12-16-case-overview, Task 2): every count of the case Overview
@@ -29,6 +36,22 @@ const SUMMARY = {
   work: [workRow(TEAM_A, 1), workRow(TEAM_B, 2), workRow(TEAM_C, 3)],
 };
 
+/** Key dates (Task 5): KD1 is a live key date of CASE, KD_OTHER one of OTHER_CASE; KD_NEW is the id an add gets. */
+const KD1 = 'd1d1d1d1-0000-4000-8000-0000000000d1';
+const KD_OTHER = 'd2d2d2d2-0000-4000-8000-0000000000d2';
+const KD_NEW = 'd3d3d3d3-0000-4000-8000-0000000000d3';
+const EDIT_KEY = 'case.edit_case_details';
+interface KeyDateFixture { nCaseid: string; nKeydateid: string; dDate: string; cTitle: string; bDone: boolean }
+const KEY_DATES: KeyDateFixture[] = [
+  { nCaseid: CASE, nKeydateid: KD1, dDate: '2027-01-15', cTitle: 'Expert reports', bDone: false },
+  { nCaseid: OTHER_CASE, nKeydateid: KD_OTHER, dDate: '2027-02-01', cTitle: 'Other case date', bDone: true },
+];
+/** node-pg reads a `date` column as a Date at LOCAL midnight of that day (postgres-date), not as text. */
+const pgDate = (day: string) => {
+  const [y, m, d] = day.split('-').map(Number);
+  return new Date(y, m - 1, d);
+};
+
 interface FakeDbOptions {
   /** Cases where ME holds the Case Admin role on an active row. */
   caseAdminOf?: string[];
@@ -41,11 +64,19 @@ interface FakeDbOptions {
   /** The SP's jSummary (null: no row). */
   summary?: unknown;
   spFails?: boolean;
+  /** Any SP fails with this database error (text, or an error object with a SQLSTATE code). */
+  spError?: unknown;
+  /** Keys et_my_case_allows(CASE, ME, key) says are on (it says nothing of the Case Admin role). */
+  keysOn?: string[];
+  /** Cases that exist (CaseMaster). Default: CASE and OTHER_CASE. */
+  cases?: string[];
+  /** Live key dates (not removed). Default: KEY_DATES. */
+  keyDates?: KeyDateFixture[];
   /** Which lookups answer { success: false }. */
-  failing?: Array<'caseTeams' | 'callerTeams' | 'ended'>;
+  failing?: Array<'caseTeams' | 'callerTeams' | 'ended' | 'caseAdmin' | 'allows' | 'caseExists'>;
 }
 
-/** Fake DbService: rowQuery answers the scope lookups by their SQL; executeRef answers the SP. */
+/** Fake DbService: rowQuery answers the scope lookups by their SQL; executeRef answers the SPs by name. */
 function fakeDb(o: FakeDbOptions = {}) {
   const failing = new Set(o.failing ?? []);
   return {
@@ -55,6 +86,7 @@ function fakeDb(o: FakeDbOptions = {}) {
         return { success: true, data: params[0] === CASE ? (o.caseTeams ?? []).map((nTeamid) => ({ nTeamid })) : [] };
       }
       if (params?.[2] === CASE_ADMIN_ROLE_ID) {
+        if (failing.has('caseAdmin')) return { success: false, error: 'db' };
         const admin = params[1] === ME && (o.caseAdminOf ?? []).includes(params[0] as string);
         return { success: true, data: admin ? [{ '?column?': 1 }] : [] };
       }
@@ -66,12 +98,35 @@ function fakeDb(o: FakeDbOptions = {}) {
         if (failing.has('ended')) return { success: false, error: 'db' };
         return { success: true, data: [{ bEnded: o.ended === true }] };
       }
+      if (sql === CASE_ALLOWS_SQL) {
+        if (failing.has('allows')) return { success: false, error: 'db' };
+        return { success: true, data: [{ ok: params[0] === CASE && params[1] === ME && (o.keysOn ?? []).includes(params[2] as string) }] };
+      }
+      if (sql === CASE_EXISTS_SQL) {
+        if (failing.has('caseExists')) return { success: false, error: 'db' };
+        return { success: true, data: [{ bCase: (o.cases ?? [CASE, OTHER_CASE]).includes(params[0] as string) }] };
+      }
       return { success: false, error: `unexpected SQL ${sql}` };
     }),
-    executeRef: jest.fn(async (_fn: string, _params: Record<string, unknown>) => {
+    executeRef: jest.fn(async (fn: string, p: Record<string, any>) => {
       if (o.spFails) return { success: false, error: 'connection refused' };
-      const summary = o.summary === undefined ? SUMMARY : o.summary;
-      return { success: true, data: [summary === null ? [] : [{ jSummary: summary }]] };
+      if (o.spError !== undefined) return { success: false, error: o.spError };
+      if (fn === 'case_overview_summary') {
+        const summary = o.summary === undefined ? SUMMARY : o.summary;
+        return { success: true, data: [summary === null ? [] : [{ jSummary: summary }]] };
+      }
+      // The key date functions of migration 2026-12-16b: only live rows of the case named, never another case's.
+      const mine = (o.keyDates ?? KEY_DATES).filter((k) => k.nCaseid === p.nCaseid);
+      const hit = mine.find((k) => k.nKeydateid === p.nKeydateid);
+      if (fn === 'case_keydate_list') {
+        return { success: true, data: [mine.map((k) => ({ nKeydateid: k.nKeydateid, dDate: pgDate(k.dDate), cTitle: k.cTitle, bDone: k.bDone }))] };
+      }
+      if (fn === 'case_keydate_save') {
+        const id = p.nKeydateid == null ? KD_NEW : hit?.nKeydateid;
+        return { success: true, data: [id ? [{ nKeydateid: id, nCaseid: p.nCaseid, dDate: pgDate(p.dDate), cTitle: p.cTitle, bDone: p.bDone }] : []] };
+      }
+      if (fn === 'case_keydate_remove') return { success: true, data: [hit ? [{ nKeydateid: hit.nKeydateid }] : []] };
+      return { success: false, error: `unexpected SP ${fn}` };
     }),
   };
 }
@@ -177,6 +232,33 @@ describe('CaseOverviewService.summary', () => {
     expect(db.executeRef).not.toHaveBeenCalled();
   });
 
+  it('the ended refusal is the case-access interceptor\'s own, with the case id lower-cased as the interceptor sends it', async () => {
+    // Task 2 review N1: built by caseAccessException, not by hand, so the two can never drift apart.
+    const upper = CASE.toUpperCase();
+    const db = fakeDb({ caseAdminOf: [upper], myTeams: [TEAM_A], ended: true });
+    const err = await refusal(serviceOf(db).summary(query({ nCaseid: upper }), false));
+
+    const interceptors = caseAccessException({ kind: 'ended', nCaseid: CASE })!;
+    expect(err).toBeInstanceOf(ForbiddenException);
+    expect(err.getStatus()).toBe(interceptors.getStatus());
+    expect(err.getResponse()).toEqual(interceptors.getResponse());
+    expect(err.getResponse()).toEqual({ message: 'Your access to this case has ended.', cCode: 'case_access_ended', nCaseid: CASE });
+    expect(db.executeRef).not.toHaveBeenCalled();
+  });
+
+  it('a database error while checking the Case Admin role gives 503, not 403', async () => {
+    // Task 2 review N2: isCaseAdmin() reads a failed lookup as "not a Case Admin"; a genuine Case Admin must not be
+    // told they have no rights because the database blinked.
+    const db = fakeDb({ caseAdminOf: [CASE], myTeams: [TEAM_A], failing: ['caseAdmin'] });
+    const err = await refusal(serviceOf(db).summary(query(), false));
+
+    expect(err).toBeInstanceOf(ServiceUnavailableException);
+    expect(err.getResponse()).toEqual({ msg: -1, value: 'Try again' });
+    expect(db.rowQuery).toHaveBeenCalledWith(CASE_ADMIN_ROW_SQL, [CASE, ME, CASE_ADMIN_ROLE_ID]);
+    expect(sqlAsked(db)).not.toContain(CASE_ACCESS_ENDED_SQL);
+    expect(db.executeRef).not.toHaveBeenCalled();
+  });
+
   it('a signed-in user id that is missing or not a uuid gets 403 unless super admin', async () => {
     const db = fakeDb({ caseAdminOf: [CASE], myTeams: [TEAM_A] });
     expect(await refusal(serviceOf(db).summary(query({ nMasterid: undefined }), false))).toBeInstanceOf(ForbiddenException);
@@ -252,5 +334,388 @@ describe('CaseOverviewService.scopeOf', () => {
     await expect(serviceOf(db).scopeOf(CASE, ME, true)).resolves.toEqual({ scope: 'case', teamIds: [TEAM_A, TEAM_B] });
     await expect(serviceOf(db).scopeOf(CASE, ME, false)).resolves.toEqual({ scope: 'team', teamIds: [TEAM_B] });
     await expect(serviceOf(fakeDb({ myTeams: [TEAM_B] })).scopeOf(CASE, ME, false)).rejects.toBeInstanceOf(ForbiddenException);
+  });
+});
+
+/*
+ * Key dates (plan .superpowers/sdd/2026-12-16-case-overview, Task 5) over the functions of migration 2026-12-16b.
+ * Read (D3): scopeOf - the super admin, or a Case Admin of the case whose access has not ended. Write (D2):
+ * canEditKeyDates - the super admin, or a Case Admin of the case with Edit case details on. The input is checked before
+ * any database call; the case must exist and the key date must be a live one of THAT case, else 404. Nothing is ever
+ * deleted: remove is the function that only sets bRemoved.
+ */
+const keyDatesQuery = (over: Record<string, unknown> = {}) => ({ nCaseid: CASE, nMasterid: ME, ...over }) as never;
+const saveBody = (over: Record<string, unknown> = {}) =>
+  ({ nCaseid: CASE, nMasterid: ME, dDate: '2027-03-10', cTitle: 'Witness statements', bDone: false, ...over }) as never;
+const removeBody = (over: Record<string, unknown> = {}) => ({ nCaseid: CASE, nMasterid: ME, nKeydateid: KD1, ...over }) as never;
+const editRefused = { msg: -1, value: 'You cannot edit key dates in this case' };
+const tryAgainBody = { msg: -1, value: 'Try again' };
+const spNames = (db: FakeDb) => db.executeRef.mock.calls.map((c) => c[0]);
+/** ME as a Case Admin of CASE with Edit case details on. */
+const editorDb = (over: FakeDbOptions = {}) => fakeDb({ caseAdminOf: [CASE], myTeams: [TEAM_A], keysOn: [EDIT_KEY], ...over });
+
+describe('CaseOverviewService.keyDates (GET case-overview/keydates)', () => {
+  it('super admin reads the live key dates of the case; each date leaves as YYYY-MM-DD, not a shifted instant', async () => {
+    const db = fakeDb({ caseTeams: [TEAM_A] });
+    const res = await serviceOf(db).keyDates(keyDatesQuery(), true);
+
+    expect(db.executeRef).toHaveBeenCalledWith('case_keydate_list', { nCaseid: CASE });
+    // node-pg gives a `date` as a Date at local midnight: as JSON that is the day before anywhere east of UTC (IST).
+    expect(res).toEqual({ msg: 1, data: [{ nKeydateid: KD1, dDate: '2027-01-15', cTitle: 'Expert reports', bDone: false }] });
+    expect(JSON.stringify(res)).not.toContain(KD_OTHER);
+  });
+
+  it('a Case Admin of the case reads them, with or without Edit case details', async () => {
+    for (const keysOn of [[], [EDIT_KEY]]) {
+      const db = fakeDb({ caseAdminOf: [CASE], myTeams: [TEAM_A], keysOn });
+      const res = await serviceOf(db).keyDates(keyDatesQuery(), false);
+      expect(res.data).toEqual([{ nKeydateid: KD1, dDate: '2027-01-15', cTitle: 'Expert reports', bDone: false }]);
+    }
+  });
+
+  it('passes on the four fields only, and a date already given as text unchanged', async () => {
+    const db = fakeDb();
+    db.executeRef.mockResolvedValueOnce({ success: true, data: [[
+      { nKeydateid: KD1, dDate: '2027-01-15', cTitle: 'Expert reports', bDone: true, nCaseid: CASE, bRemoved: false, nCreateId: ME },
+    ]] } as never);
+    const res = await serviceOf(db).keyDates(keyDatesQuery(), true);
+    expect(res.data).toEqual([{ nKeydateid: KD1, dDate: '2027-01-15', cTitle: 'Expert reports', bDone: true }]);
+  });
+
+  it('a member who is not Case Admin, or a Case Admin of another case, gets 403 and nothing is read', async () => {
+    for (const opts of [{ keysOn: [EDIT_KEY] }, { caseAdminOf: [OTHER_CASE], keysOn: [EDIT_KEY] }]) {
+      const db = fakeDb({ myTeams: [TEAM_A], ...opts });
+      const err = await refusal(serviceOf(db).keyDates(keyDatesQuery(), false));
+      expect(err).toBeInstanceOf(ForbiddenException);
+      expect(err.getResponse()).toEqual({ msg: -1, value: 'Case Admin rights required' });
+      expect(db.executeRef).not.toHaveBeenCalled();
+    }
+  });
+
+  it('a Case Admin whose access has ended gets the ended 403', async () => {
+    const db = fakeDb({ caseAdminOf: [CASE], ended: true });
+    const err = await refusal(serviceOf(db).keyDates(keyDatesQuery(), false));
+    expect(err).toBeInstanceOf(ForbiddenException);
+    expect(err.getResponse()).toEqual(caseAccessException({ kind: 'ended', nCaseid: CASE })!.getResponse());
+    expect(db.executeRef).not.toHaveBeenCalled();
+  });
+
+  it('no case gives 400 before anything is read', async () => {
+    const db = fakeDb();
+    for (const nCaseid of [undefined, null, 'x']) {
+      const err = await refusal(serviceOf(db).keyDates(keyDatesQuery({ nCaseid }), true));
+      expect(err).toBeInstanceOf(BadRequestException);
+      expect(err.getResponse()).toEqual({ msg: -1, value: 'Choose a case' });
+    }
+    expect(db.rowQuery).not.toHaveBeenCalled();
+    expect(db.executeRef).not.toHaveBeenCalled();
+  });
+
+  it('a read the database cannot answer gives 503 \'Try again\' with no database text', async () => {
+    const cases: Array<[FakeDbOptions, boolean]> = [
+      [{ spFails: true }, true],
+      [{ caseAdminOf: [CASE], failing: ['caseAdmin'] }, false],
+      [{ caseAdminOf: [CASE], failing: ['ended'] }, false],
+    ];
+    for (const [opts, isAdmin] of cases) {
+      const err = await refusal(serviceOf(fakeDb(opts)).keyDates(keyDatesQuery(), isAdmin));
+      expect(err).toBeInstanceOf(ServiceUnavailableException);
+      expect(err.getResponse()).toEqual(tryAgainBody);
+    }
+    const noCursor = fakeDb();
+    noCursor.executeRef.mockResolvedValueOnce({ success: true, data: [] } as never);
+    expect(await refusal(serviceOf(noCursor).keyDates(keyDatesQuery(), true))).toBeInstanceOf(ServiceUnavailableException);
+  });
+});
+
+describe('CaseOverviewService.canEditKeyDates (D2)', () => {
+  it('super admin: yes, without reading anything', async () => {
+    const db = fakeDb();
+    await expect(serviceOf(db).canEditKeyDates(CASE, ME, true)).resolves.toBe(true);
+    expect(db.rowQuery).not.toHaveBeenCalled();
+  });
+
+  it('a Case Admin of the case: yes only while Edit case details is on for them', async () => {
+    const on = fakeDb({ caseAdminOf: [CASE], keysOn: [EDIT_KEY] });
+    await expect(serviceOf(on).canEditKeyDates(CASE, ME, false)).resolves.toBe(true);
+    expect(on.rowQuery).toHaveBeenCalledWith(CASE_ADMIN_ROW_SQL, [CASE, ME, CASE_ADMIN_ROLE_ID]);
+    expect(on.rowQuery).toHaveBeenCalledWith(CASE_ALLOWS_SQL, [CASE, ME, EDIT_KEY]);
+    for (const keysOn of [[], ['case.view_case']]) {
+      await expect(serviceOf(fakeDb({ caseAdminOf: [CASE], keysOn })).canEditKeyDates(CASE, ME, false)).resolves.toBe(false);
+    }
+  });
+
+  it('a member with the key on, a Case Admin of another case, or no signed-in id: no', async () => {
+    await expect(serviceOf(fakeDb({ keysOn: [EDIT_KEY] })).canEditKeyDates(CASE, ME, false)).resolves.toBe(false);
+    await expect(serviceOf(fakeDb({ caseAdminOf: [OTHER_CASE], keysOn: [EDIT_KEY] })).canEditKeyDates(CASE, ME, false)).resolves.toBe(false);
+    for (const userId of ['', 'not-a-uuid']) {
+      await expect(serviceOf(fakeDb({ caseAdminOf: [CASE], keysOn: [EDIT_KEY] })).canEditKeyDates(CASE, userId, false)).resolves.toBe(false);
+    }
+  });
+
+  it('a check the database cannot answer is 503, never a yes and never a 403', async () => {
+    for (const failing of [['caseAdmin'], ['allows']] as Array<FakeDbOptions['failing']>) {
+      const err = await refusal(serviceOf(fakeDb({ caseAdminOf: [CASE], keysOn: [EDIT_KEY], failing })).canEditKeyDates(CASE, ME, false));
+      expect(err).toBeInstanceOf(ServiceUnavailableException);
+      expect(err.getResponse()).toEqual(tryAgainBody);
+    }
+  });
+});
+
+describe('CaseOverviewService.saveKeyDate (POST case-overview/keydate)', () => {
+  it('super admin adds a key date: the title saved trimmed, the caller as nMasterid, the row as the list gives it', async () => {
+    const db = fakeDb();
+    const res = await serviceOf(db).saveKeyDate(saveBody({ cTitle: '  Witness statements\t\n' }), true);
+
+    expect(db.rowQuery).toHaveBeenCalledWith(CASE_EXISTS_SQL, [CASE]);
+    expect(askedCaseAdmin(db)).toBe(false);
+    expect(db.executeRef).toHaveBeenCalledTimes(1);
+    expect(db.executeRef).toHaveBeenCalledWith('case_keydate_save',
+      { nCaseid: CASE, nKeydateid: null, dDate: '2027-03-10', cTitle: 'Witness statements', bDone: false, nMasterid: ME });
+    expect(res).toEqual({ msg: 1, data: { nKeydateid: KD_NEW, dDate: '2027-03-10', cTitle: 'Witness statements', bDone: false } });
+  });
+
+  it('super admin changes a key date of the case', async () => {
+    const db = fakeDb();
+    const res = await serviceOf(db).saveKeyDate(saveBody({ nKeydateid: KD1, bDone: true }), true);
+    expect(db.executeRef.mock.calls[0][1]).toEqual(
+      { nCaseid: CASE, nKeydateid: KD1, dDate: '2027-03-10', cTitle: 'Witness statements', bDone: true, nMasterid: ME });
+    expect(res.data).toEqual({ nKeydateid: KD1, dDate: '2027-03-10', cTitle: 'Witness statements', bDone: true });
+  });
+
+  it('a Case Admin of the case with Edit case details on saves', async () => {
+    const db = editorDb();
+    const res = await serviceOf(db).saveKeyDate(saveBody({ nKeydateid: KD1 }), false);
+    expect(db.rowQuery).toHaveBeenCalledWith(CASE_ALLOWS_SQL, [CASE, ME, EDIT_KEY]);
+    expect(db.executeRef).toHaveBeenCalledWith('case_keydate_save', expect.objectContaining({ nCaseid: CASE, nKeydateid: KD1, nMasterid: ME }));
+    expect(res).toEqual({ msg: 1, data: { nKeydateid: KD1, dDate: '2027-03-10', cTitle: 'Witness statements', bDone: false } });
+  });
+
+  it('a Case Admin without Edit case details gets 403 and nothing is saved', async () => {
+    const db = editorDb({ keysOn: [] });
+    const err = await refusal(serviceOf(db).saveKeyDate(saveBody(), false));
+    expect(err).toBeInstanceOf(ForbiddenException);
+    expect(err.getResponse()).toEqual(editRefused);
+    expect(db.executeRef).not.toHaveBeenCalled();
+  });
+
+  it('a member (even with the key on) or a Case Admin of another case gets 403 for save and remove', async () => {
+    for (const opts of [{ keysOn: [EDIT_KEY] }, { caseAdminOf: [OTHER_CASE], keysOn: [EDIT_KEY] }]) {
+      const db = fakeDb({ myTeams: [TEAM_A], ...opts });
+      const saved = await refusal(serviceOf(db).saveKeyDate(saveBody({ nKeydateid: KD1 }), false));
+      const removed = await refusal(serviceOf(db).removeKeyDate(removeBody(), false));
+      for (const err of [saved, removed]) {
+        expect(err).toBeInstanceOf(ForbiddenException);
+        expect(err.getResponse()).toEqual(editRefused);
+      }
+      expect(db.executeRef).not.toHaveBeenCalled();
+      // Refused before the case is looked up: a refusal says nothing about which cases exist.
+      expect(sqlAsked(db)).not.toContain(CASE_EXISTS_SQL);
+    }
+  });
+
+  it('a write with no signed-in user id is refused (the author must be the caller), even with the super admin flag', async () => {
+    for (const nMasterid of [undefined, '', 'not-a-uuid']) {
+      const db = fakeDb();
+      expect(await refusal(serviceOf(db).saveKeyDate(saveBody({ nMasterid }), true))).toBeInstanceOf(ForbiddenException);
+      expect(await refusal(serviceOf(db).removeKeyDate(removeBody({ nMasterid }), true))).toBeInstanceOf(ForbiddenException);
+      expect(db.executeRef).not.toHaveBeenCalled();
+    }
+  });
+
+  it('a date that is not a real day, not YYYY-MM-DD, or outside 1900-01-01..2200-12-31 gets 400 before anything is read', async () => {
+    const db = editorDb();
+    for (const dDate of ['2026-13-01', '2026-02-30', '2027-02-29', '1899-12-31', '2201-01-01', '0000-01-01',
+      '2026-12-20T00:00:00Z', '2026-12-20 ', '20261220', '2026-1-5', '', undefined, null, 20261220]) {
+      const err = await refusal(serviceOf(db).saveKeyDate(saveBody({ dDate }), false));
+      expect(err).toBeInstanceOf(BadRequestException);
+      expect(err.getResponse()).toEqual({ msg: -1, value: 'Invalid date' });
+    }
+    expect(db.rowQuery).not.toHaveBeenCalled();
+    expect(db.executeRef).not.toHaveBeenCalled();
+  });
+
+  it('accepts the first and the last day of the range, and a leap day', async () => {
+    for (const dDate of ['1900-01-01', '2200-12-31', '2028-02-29']) {
+      const db = fakeDb();
+      await expect(serviceOf(db).saveKeyDate(saveBody({ dDate }), true)).resolves.toMatchObject({ msg: 1, data: { dDate } });
+      expect(db.executeRef.mock.calls[0][1]).toMatchObject({ dDate });
+    }
+  });
+
+  it('a title blank after trimming (spaces, tabs, newlines) or over 200 characters gets 400 before anything is read', async () => {
+    const db = editorDb();
+    for (const cTitle of ['', '   ', '\t', '\t\t', '\n', ' \r\n\t ', '\u00a0', 'x'.repeat(201), `  ${'x'.repeat(201)}  `,
+      undefined, null, 42]) {
+      const err = await refusal(serviceOf(db).saveKeyDate(saveBody({ cTitle }), false));
+      expect(err).toBeInstanceOf(BadRequestException);
+      expect(err.getResponse()).toEqual({ msg: -1, value: 'Enter a title of 1 to 200 characters' });
+    }
+    expect(db.rowQuery).not.toHaveBeenCalled();
+    expect(db.executeRef).not.toHaveBeenCalled();
+  });
+
+  it('a title of 1 to 200 characters (as Postgres counts them) is saved, trimmed', async () => {
+    const long = 'x'.repeat(200);
+    const calendars = '\u{1F4C5}'.repeat(200); // 200 characters, 400 UTF-16 code units
+    for (const [cTitle, saved] of [[`\t ${long} \n`, long], [calendars, calendars], ['A', 'A'], [' Day 1 \t begins ', 'Day 1 \t begins']]) {
+      const db = fakeDb();
+      await serviceOf(db).saveKeyDate(saveBody({ cTitle }), true);
+      expect(db.executeRef.mock.calls[0][1]).toMatchObject({ cTitle: saved });
+    }
+  });
+
+  it('no case, a key date id that is not a uuid, or a done flag that is not true / false gets 400', async () => {
+    const db = editorDb();
+    for (const nCaseid of [undefined, null, 'x']) {
+      const err = await refusal(serviceOf(db).saveKeyDate(saveBody({ nCaseid }), false));
+      expect(err).toBeInstanceOf(BadRequestException);
+      expect(err.getResponse()).toEqual({ msg: -1, value: 'Choose a case' });
+    }
+    for (const nKeydateid of ['x', 42, `${KD1}0`, '']) {
+      const err = await refusal(serviceOf(db).saveKeyDate(saveBody({ nKeydateid }), false));
+      expect(err).toBeInstanceOf(BadRequestException);
+      expect(err.getResponse()).toEqual({ msg: -1, value: 'Choose a key date' });
+    }
+    for (const bDone of [undefined, null, 'true', 1]) {
+      const err = await refusal(serviceOf(db).saveKeyDate(saveBody({ bDone }), false));
+      expect(err).toBeInstanceOf(BadRequestException);
+      expect(err.getResponse()).toEqual({ msg: -1, value: 'Done must be true or false' });
+    }
+    expect(db.rowQuery).not.toHaveBeenCalled();
+    expect(db.executeRef).not.toHaveBeenCalled();
+  });
+
+  it('an id of another case gets 404, and the function was asked for this case only', async () => {
+    const db = fakeDb();
+    const err = await refusal(serviceOf(db).saveKeyDate(saveBody({ nKeydateid: KD_OTHER }), true));
+    expect(err).toBeInstanceOf(NotFoundException);
+    expect(err.getResponse()).toEqual({ msg: -1, value: 'Key date not found' });
+    // Its update matches "nKeydateid" AND "nCaseid" = this case: no row matched, nothing of the other case changed.
+    expect(db.executeRef).toHaveBeenCalledWith('case_keydate_save', expect.objectContaining({ nCaseid: CASE, nKeydateid: KD_OTHER }));
+  });
+
+  it('a removed or unknown key date gets 404', async () => {
+    const err = await refusal(serviceOf(fakeDb({ keyDates: [] })).saveKeyDate(saveBody({ nKeydateid: KD1 }), true));
+    expect(err).toBeInstanceOf(NotFoundException);
+    expect(err.getResponse()).toEqual({ msg: -1, value: 'Key date not found' });
+  });
+
+  it('an unknown case gets 404 before the function runs (a super admin passes the case gate for any id)', async () => {
+    for (const [opts, isAdmin] of [[{ cases: [] }, true], [{ cases: [], caseAdminOf: [CASE], keysOn: [EDIT_KEY] }, false]] as Array<[FakeDbOptions, boolean]>) {
+      const db = fakeDb(opts);
+      const err = await refusal(serviceOf(db).saveKeyDate(saveBody(), isAdmin));
+      expect(err).toBeInstanceOf(NotFoundException);
+      expect(err.getResponse()).toEqual({ msg: -1, value: 'Case not found' });
+      expect(db.rowQuery).toHaveBeenCalledWith(CASE_EXISTS_SQL, [CASE]);
+      expect(db.executeRef).not.toHaveBeenCalled();
+    }
+  });
+
+  it('the database refusing the title or the date gives 400, not 503, with no database text', async () => {
+    const refusedByDb: unknown[] = [
+      'new row for relation "CaseKeyDate" violates check constraint "CaseKeyDate_cTitle_check"',
+      'value too long for type character varying(200)',
+      'null value in column "dDate" of relation "CaseKeyDate" violates not-null constraint',
+      Object.assign(new Error('check'), { code: '23514' }),
+      Object.assign(new Error('too long'), { code: '22001' }),
+      Object.assign(new Error('not null'), { code: '23502' }),
+    ];
+    for (const spError of refusedByDb) {
+      const err = await refusal(serviceOf(fakeDb({ spError })).saveKeyDate(saveBody(), true));
+      expect(err).toBeInstanceOf(BadRequestException);
+      expect(err.getResponse()).toEqual({ msg: -1, value: 'Check the date and title' });
+    }
+  });
+
+  it('any other failure gives 503 \'Try again\' with no database text', async () => {
+    const cases: Array<[FakeDbOptions, boolean]> = [
+      [{ spFails: true }, true],
+      [{ spError: Object.assign(new Error('terminating connection'), { code: '57P01' }) }, true],
+      [{ failing: ['caseExists'] }, true],
+      [{ caseAdminOf: [CASE], keysOn: [EDIT_KEY], failing: ['caseAdmin'] }, false],
+      [{ caseAdminOf: [CASE], keysOn: [EDIT_KEY], failing: ['allows'] }, false],
+    ];
+    for (const [opts, isAdmin] of cases) {
+      const err = await refusal(serviceOf(fakeDb(opts)).saveKeyDate(saveBody(), isAdmin));
+      expect(err).toBeInstanceOf(ServiceUnavailableException);
+      expect(err.getResponse()).toEqual(tryAgainBody);
+      expect(JSON.stringify(err.getResponse())).not.toContain('connection');
+    }
+    // An add that answers no row: the function always returns the row it inserted, so this is a failure, not a 404.
+    const noRow = fakeDb();
+    noRow.executeRef.mockResolvedValueOnce({ success: true, data: [[]] } as never);
+    expect(await refusal(serviceOf(noRow).saveKeyDate(saveBody(), true))).toBeInstanceOf(ServiceUnavailableException);
+  });
+});
+
+describe('CaseOverviewService.removeKeyDate (POST case-overview/keydate/remove)', () => {
+  it('super admin removes through case_keydate_remove (the soft remove), with the caller as nMasterid', async () => {
+    const db = fakeDb();
+    const res = await serviceOf(db).removeKeyDate(removeBody(), true);
+    expect(res).toEqual({ msg: 1 });
+    expect(spNames(db)).toEqual(['case_keydate_remove']);
+    expect(db.executeRef).toHaveBeenCalledWith('case_keydate_remove', { nCaseid: CASE, nKeydateid: KD1, nMasterid: ME });
+    expect(db.rowQuery).toHaveBeenCalledWith(CASE_EXISTS_SQL, [CASE]);
+    // Never a DELETE: no statement the service sends names one.
+    for (const sql of sqlAsked(db)) expect(sql).not.toMatch(/\bDELETE\b|\bTRUNCATE\b/i);
+  });
+
+  it('a Case Admin with Edit case details removes; without it 403 and nothing is removed', async () => {
+    const allowed = editorDb();
+    await expect(serviceOf(allowed).removeKeyDate(removeBody(), false)).resolves.toEqual({ msg: 1 });
+    expect(allowed.executeRef).toHaveBeenCalledWith('case_keydate_remove', { nCaseid: CASE, nKeydateid: KD1, nMasterid: ME });
+
+    const db = editorDb({ keysOn: [] });
+    const err = await refusal(serviceOf(db).removeKeyDate(removeBody(), false));
+    expect(err).toBeInstanceOf(ForbiddenException);
+    expect(err.getResponse()).toEqual(editRefused);
+    expect(db.executeRef).not.toHaveBeenCalled();
+  });
+
+  it('a missing, already removed or other case\'s key date gives 404', async () => {
+    for (const [opts, nKeydateid] of [[{}, KD_OTHER], [{ keyDates: [] }, KD1], [{}, KD_NEW]] as Array<[FakeDbOptions, string]>) {
+      const db = fakeDb(opts);
+      const err = await refusal(serviceOf(db).removeKeyDate(removeBody({ nKeydateid }), true));
+      expect(err).toBeInstanceOf(NotFoundException);
+      expect(err.getResponse()).toEqual({ msg: -1, value: 'Key date not found' });
+      expect(db.executeRef).toHaveBeenCalledWith('case_keydate_remove', { nCaseid: CASE, nKeydateid, nMasterid: ME });
+    }
+  });
+
+  it('an unknown case gives 404 before the function runs', async () => {
+    const db = fakeDb({ cases: [] });
+    const err = await refusal(serviceOf(db).removeKeyDate(removeBody(), true));
+    expect(err).toBeInstanceOf(NotFoundException);
+    expect(err.getResponse()).toEqual({ msg: -1, value: 'Case not found' });
+    expect(db.executeRef).not.toHaveBeenCalled();
+  });
+
+  it('no case or no key date id (or one that is not a uuid) gives 400 before anything is read', async () => {
+    const db = editorDb();
+    for (const nKeydateid of [undefined, null, '', 'x']) {
+      const err = await refusal(serviceOf(db).removeKeyDate(removeBody({ nKeydateid }), false));
+      expect(err).toBeInstanceOf(BadRequestException);
+      expect(err.getResponse()).toEqual({ msg: -1, value: 'Choose a key date' });
+    }
+    const noCase = await refusal(serviceOf(db).removeKeyDate(removeBody({ nCaseid: null }), false));
+    expect(noCase.getResponse()).toEqual({ msg: -1, value: 'Choose a case' });
+    expect(db.rowQuery).not.toHaveBeenCalled();
+    expect(db.executeRef).not.toHaveBeenCalled();
+  });
+
+  it('a remove the database cannot answer gives 503 \'Try again\'', async () => {
+    for (const opts of [{ spFails: true }, { failing: ['caseExists'] }] as FakeDbOptions[]) {
+      const err = await refusal(serviceOf(fakeDb(opts)).removeKeyDate(removeBody(), true));
+      expect(err).toBeInstanceOf(ServiceUnavailableException);
+      expect(err.getResponse()).toEqual(tryAgainBody);
+    }
+  });
+});
+
+describe('key dates: nothing is ever deleted', () => {
+  it('the service source holds no DELETE, TRUNCATE or ORM delete', () => {
+    const source = fs.readFileSync(path.join(__dirname, 'case-overview.service.ts'), 'utf8');
+    expect(source).not.toMatch(/\bDELETE\s+FROM\b|\bTRUNCATE\b|\.(delete|remove|destroy)\w*\(/i);
   });
 });

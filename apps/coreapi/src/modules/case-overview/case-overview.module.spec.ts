@@ -39,8 +39,13 @@ describe('CaseOverviewModule middleware wiring', () => {
         expect(chains).toEqual([{ middleware: [JwtMiddleware], exclude: [], routes: [CaseOverviewController] }]);
     });
 
-    it('serves GET case-overview/summary', () => {
-        expect(controllerRoutes()).toEqual([{ path: 'case-overview/summary', method: RequestMethod.GET }]);
+    it('serves the summary and the three key date routes (Task 5)', () => {
+        expect(controllerRoutes()).toEqual([
+            { path: 'case-overview/summary', method: RequestMethod.GET },
+            { path: 'case-overview/keydates', method: RequestMethod.GET },
+            { path: 'case-overview/keydate', method: RequestMethod.POST },
+            { path: 'case-overview/keydate/remove', method: RequestMethod.POST },
+        ]);
     });
 
     it('is not exempt from the per-case access gate', () => {
