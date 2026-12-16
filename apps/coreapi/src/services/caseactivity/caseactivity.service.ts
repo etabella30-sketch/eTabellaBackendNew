@@ -8,9 +8,6 @@ import { ACT, actAllowedCases, assertActKey } from '@app/global/utility/module-p
 import { ACTIVE_CASE_MEMBER_SQL, caseMemberParams, hasCaseMemberRow, isUuidText } from '@app/permissions';
 import { DownloadexcelService } from './downloadexcel/downloadexcel.service';
 import { parseCaseActivityDownload, resolveInsideAssets } from './caseactivity-download-path';
-import { S3Client, ListObjectsV2Command, HeadObjectCommand } from '@aws-sdk/client-s3';
-import { Agent } from 'https';
-import { NodeHttpHandler } from '@aws-sdk/node-http-handler';
 import { ConfigService } from '@nestjs/config';
 
 /** GET caseactivity/download: its own reply bodies (never a path or an error text) and its log. */
@@ -23,6 +20,19 @@ const downloadFailed = () => ({ msg: -1, value: 'Could not download the file.' }
 /** D5 (a), finding Y1: getuserlog shows a sign-in and activity log to its own person or to a super admin only. */
 export const OWN_LOG_ONLY = 'You can view only your own activity log.';
 const ownLogOnly = () => new ForbiddenException({ msg: -1, value: OWN_LOG_ONLY, message: OWN_LOG_ONLY, cCode: 'permission_denied' });
+
+/**
+ * Finding S1 (2026-12-16, owner: Option B, D1-D3 a): Case Home's figures (getBundledata, getBundlesizes,
+ * getStoragedata) count only what the signed-in caller can open: the case's shared Master Bundle minus the folders and
+ * files hidden from the caller (functions in migrations/dev_etabella_tech_uuid_2026-12-16_case_home_scoped_counts.sql).
+ * nMasterid is the caller (the sign-in middleware stamps it over the query); without a caller or a case id: 403 before
+ * any query. D2 (a): no View case activity check, the figures describe only what the caller can already open.
+ */
+function scopedCountsParams(body: { nCaseid?: unknown; nMasterid?: unknown }): { nCaseid: string; nMasterid: string } {
+    const nCaseid = body?.nCaseid, nMasterid = body?.nMasterid;
+    if (!isUuidText(nCaseid) || !isUuidText(nMasterid)) throw new ForbiddenException(caseRefused());
+    return { nCaseid, nMasterid };
+}
 
 @Injectable()
 export class CaseactivityService {
@@ -75,29 +85,8 @@ export class CaseactivityService {
         return { ...result.data[0], page, pageSize: 50 };
     }
 
-    private readonly s3Client: S3Client;
-    bucketName: string = this.config.get('DO_SPACES_BUCKET_NAME');
-
     filepath: string = this.config.get<string>('ASSETS');
-    constructor(private db: DbService, private dwexcel: DownloadexcelService, private config: ConfigService, private gate: CaseAccessGateService) {
-        const agent = new Agent({ keepAlive: true, maxSockets: 50, keepAliveMsecs: 60000 });
-        this.s3Client = new S3Client({
-            region: 'sgp1', // Set your DigitalOcean region
-            endpoint: this.config.get('DO_SPACES_ENDPOINT'),   // e.g., 'https://nyc3.digitaloceanspaces.com'
-            credentials: {
-                accessKeyId: this.config.get('DO_SPACES_KEY'),
-                secretAccessKey: this.config.get('DO_SPACES_SECRET'),
-            },
-            maxAttempts: 5, // Retry up to 3 times
-            retryMode: 'standard', // Use the standard retry mode
-            forcePathStyle: this.config.get('DO_S3') == 'MINIO', // Required for MinIO
-            requestHandler: new NodeHttpHandler({
-                httpsAgent: agent,
-                connectionTimeout: 60000, // 30 seconds for connection
-                socketTimeout: 60000,     // 30 seconds for socket
-            }),
-        });
-    }
+    constructor(private db: DbService, private dwexcel: DownloadexcelService, private config: ConfigService, private gate: CaseAccessGateService) { }
 
 
 
@@ -167,9 +156,13 @@ export class CaseactivityService {
         }
     }
 
+    /**
+     * Case Home's Total documents / PDF / other / folders (finding S1, scopedCountsParams): `et_activity_bundledata_scoped`,
+     * cursor 1 the count per file type, cursor 2 one row `nBids` (D1 a: the shared Master Bundle folders the caller
+     * can see), `nBDids`, `nBytes`.
+     */
     async getBundledata(body: UserLSReq): Promise<any> {
-        body['ref'] = 2;
-        let res = await this.db.executeRef('activity_bundledata', body);
+        let res = await this.db.executeRef('activity_bundledata_scoped', { ...scopedCountsParams(body), ref: 2 });
         if (res.success) {
             return res.data;
         } else {
@@ -214,13 +207,13 @@ export class CaseactivityService {
     }
 
     /**
-     * `et_case_bundle_sizes` — one row per top-level Master Bundle folder
-     * (`nBundleid`, `cBundletag`, `cBundlename`, `nDocs`, `nBytes`, counted
-     * through every sub-folder) plus a trailing `nBundleid = null` row for
-     * documents filed outside any bundle. Same population as getBundledata.
+     * `et_case_bundle_sizes_scoped` (finding S1, scopedCountsParams) — one row per top-level shared Master Bundle folder
+     * the caller can see (`nBundleid`, `cBundletag`, `cBundlename`, `nDocs`, `nBytes`, counted through its visible
+     * sub-folders) plus a trailing `nBundleid = null` row for visible documents filed outside any folder. Same
+     * population as getBundledata.
      */
     async getBundleSizes(body: UserLSReq): Promise<any> {
-        let res = await this.db.executeRef('case_bundle_sizes', body);
+        let res = await this.db.executeRef('case_bundle_sizes_scoped', scopedCountsParams(body));
         if (res.success) {
             return res.data[0];
         } else {
@@ -228,47 +221,16 @@ export class CaseactivityService {
         }
     }
 
-    async getStorageSize(body): Promise<any> {
-        const folderpath = `doc/case${body.nCaseid}/`;
-        console.log('folderpath', folderpath)
-        const res = await this.getFolderSize(folderpath);
-        return res
-    }
-
-
-
-    async getFolderSize(folderPath: string): Promise<any> {
-        try {
-            let continuationToken: string | undefined = undefined;
-            let totalSize = 0;
-
-            do {
-                // List objects in the bucket (with prefix for folder)
-                const response = await this.s3Client.send(
-                    new ListObjectsV2Command({
-                        Bucket: this.bucketName,
-                        Prefix: folderPath,
-                        ContinuationToken: continuationToken,
-                        Delimiter: "/",
-                    }),
-                );
-
-                // Add up the size of each object in the folder
-                console.log(response.Contents.length)
-                response.Contents?.forEach((object) => {
-                    totalSize += object.Size || 0;
-                });
-
-                // Check if there are more objects to fetch
-                continuationToken = response.NextContinuationToken;
-            } while (continuationToken);
-            console.log('totalSize', totalSize)
-            return { msg: 1, totalSize: totalSize };
-        } catch (error) {
-            console.error('Error fetching folder size from S3:', error);
-            //   throw new InternalServerErrorException('Failed to get folder size');
-            return { msg: -1 };
-        }
+    /**
+     * Case Home's Total bundle size (finding S1, D3 a): the recorded file sizes of the documents the caller can open
+     * (`nBytes` of et_activity_bundledata_scoped), the same total as the getBundlesizes rows. It replaced an S3 listing
+     * of the whole case prefix (every team's uploads), which could not be scoped to a person. `{msg:-1}` when unknown.
+     */
+    async getStorageSize(body: UserLSReq): Promise<{ msg: number; totalSize?: number }> {
+        const res = await this.db.executeRef('activity_bundledata_scoped', { ...scopedCountsParams(body), ref: 2 });
+        const raw = res.success ? res.data?.[1]?.[0]?.nBytes : undefined;
+        const bytes = raw === undefined || raw === null || raw === '' ? NaN : Number(raw);
+        return Number.isFinite(bytes) && bytes >= 0 ? { msg: 1, totalSize: bytes } : { msg: -1 };
     }
 
     /**
