@@ -421,6 +421,33 @@ describe('CaseOverviewService.changes (GET case-overview/changes)', () => {
       { nCaseid: CASE, bSuper: false, jTeams: [TEAM_A, TEAM_B], nLimit: 50 });
   });
 
+  it('the function gets exactly nCaseid, bSuper, jTeams and nLimit, built here; anything else in the query never reaches it', async () => {
+    // The SQL is the guard for actors (task review fix 1: unnamed actors are "Someone" and "none" in the cId), so the
+    // scope it gets must be the server's own: the caller's bSuper / jTeams / extra fields, and nMasterid (set from the
+    // token), are never passed on.
+    const sneaky = { bSuper: true, jTeams: [TEAM_C], cExtra: 'x', nLimit: 5 };
+    const caseAdmin = fakeDb({ caseAdminOf: [CASE], myTeams: [TEAM_A] });
+    await serviceOf(caseAdmin).changes(changesQuery(sneaky), false);
+    expect(caseAdmin.executeRef).toHaveBeenCalledTimes(1);
+    expect(caseAdmin.executeRef.mock.calls[0][0]).toBe('case_overview_changes');
+    expect(caseAdmin.executeRef.mock.calls[0][1]).toStrictEqual({ nCaseid: CASE, bSuper: false, jTeams: [TEAM_A], nLimit: 5 });
+
+    const superAdmin = fakeDb({ caseTeams: [TEAM_A, TEAM_B] });
+    await serviceOf(superAdmin).changes(changesQuery({ ...sneaky, bSuper: false }), true);
+    expect(superAdmin.executeRef.mock.calls[0][1]).toStrictEqual({ nCaseid: CASE, bSuper: true, jTeams: [], nLimit: 5 });
+  });
+
+  it('Case Admin: the function\'s unnamed-actor rows (Someone, "none") are answered as they are, not rewritten', async () => {
+    const changes = [
+      change('documents:none:2026-12-16', '2026-12-16T10:10:00.000Z', 'Someone added 3 documents'),
+      change('role:9', '2026-12-16T10:09:00.000Z', 'Someone created the role Witness'),
+      change(`team-permissions:none:${TEAM_A}:202612161008`, '2026-12-16T10:08:00.000Z', 'Someone changed permissions for the team A'),
+    ];
+    const db = fakeDb({ caseAdminOf: [CASE], myTeams: [TEAM_A], changes });
+    const res = await serviceOf(db).changes(changesQuery(), false);
+    expect(res).toEqual({ msg: 1, data: changes.map(answered) });
+  });
+
   it('Case Admin, second guard: no import row, no other team\'s row, no person outside their teams, even if the function sends them', async () => {
     const db = fakeDb({ caseAdminOf: [CASE], myTeams: [TEAM_A], outsideOf: [PERSON_OUT] });
     const res = await serviceOf(db).changes(changesQuery({ nLimit: 50 }), false);

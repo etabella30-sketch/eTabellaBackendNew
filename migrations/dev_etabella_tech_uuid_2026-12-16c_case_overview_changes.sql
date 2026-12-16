@@ -18,6 +18,14 @@
 -- nLimit. Names are "cFname" || ' ' || "cLname", trimmed; a user who is not there is 'Someone' (actor) or 'someone'
 -- (person). Text only: nothing here is HTML.
 --
+-- Actors (who did it; task review fix 1, controller ruling): when bSuper is false an actor is named only if they are a
+-- super admin ("UserMaster"."isAdmin", the flag coreapi's JwtMiddleware reads for @IsAdmin()) or an active member of
+-- a jTeams team in THIS case, and are still a user. Every other actor (another team's people, someone on no team, an
+-- actor who is no user) is 'Someone', and their id is "none" in the cId. Documents are grouped by that masked actor,
+-- so one day's uploads by unnamed actors are one row ("Someone added N documents"); named uploaders keep their own
+-- rows. The same masking for the permission rows (grouped by masked actor), roles and access ends. bSuper true: every
+-- actor as before.
+--
 --   Source                                         cText                                         Case admin sees it when
 --   "BundleDetail" in scope (as 2026-12-16a: Master <Name> added <N> documents / 1 document    always (case-level)
 --     Bundle sections, not private, live, index     one row per creator and server-local day;
@@ -42,6 +50,7 @@
 --   documents:<creator|none>:<YYYY-MM-DD>   role:<nLogid>   people-import:<nLogid>   access-end:<nLogid>:<person|none>
 --   person-permissions:<actor|none>:<person>:<UTC minute YYYYMMDDHH24MI>
 --   team-permissions:<actor|none>:<team>:<UTC minute YYYYMMDDHH24MI>
+--   ("none" = no actor, or an actor the team view may not name.)
 --
 -- Times: "BundleDetail"."dCreateDt", "CaseRoleLog"."dUpdateDt" and "UserLog"."dCreateDt" are server-local wall times
 -- (timestamp without time zone, written with now()): they are returned with the server's zone attached
@@ -103,13 +112,20 @@ BEGIN
          AND tr."cStatus" = 'A'
          AND tr."nTeamid" = ANY (teamIds)
          AND tr."nUserid" IS NOT NULL
+    ), seen AS (
+      -- The actors a team view may name: users who are an active member of jTeams in THIS case, or a super admin.
+      SELECT um."nUserid" AS who
+        FROM "UserMaster" um
+       WHERE um."nUserid" IN (SELECT m.who FROM members m)
+          OR um."isAdmin" IS TRUE
     ), documents AS (
       SELECT 'documents:' || coalesce(g.who::text, 'none') || ':' || to_char(g.day, 'YYYY-MM-DD') AS cid,
              g.last_at AT TIME ZONE cZone AS at_,
              g.who AS actor,
              ' added ' || CASE WHEN g.n = 1 THEN '1 document' ELSE g.n || ' documents' END AS verb,
              false AS bperson, NULL::uuid AS person, ''::text AS tail
-        FROM (SELECT bd."nCreateId" AS who, date_trunc('day', bd."dCreateDt") AS day,
+        FROM (SELECT CASE WHEN bSuper OR bd."nCreateId" IN (SELECT v.who FROM seen v) THEN bd."nCreateId" END AS who,
+                     date_trunc('day', bd."dCreateDt") AS day,
                      count(*) AS n, max(bd."dCreateDt") AS last_at
                 FROM "BundleDetail" bd
                 JOIN "SectionMaster" s ON s."nSectionid" = bd."nSectionid" AND s."cFoldertype" = 'MB'
@@ -126,7 +142,7 @@ BEGIN
     ), roles AS (
       SELECT 'role:' || l."nLogid" AS cid,
              l."dUpdateDt" AT TIME ZONE cZone AS at_,
-             l."nUpdateid" AS actor,
+             CASE WHEN bSuper OR l."nUpdateid" IN (SELECT v.who FROM seen v) THEN l."nUpdateid" END AS actor,
              CASE l."cAction" WHEN 'create' THEN ' created ' WHEN 'reset' THEN ' reset ' ELSE ' changed ' END
                || CASE WHEN coalesce(btrim(l."cRole"), '') = '' THEN 'a role' ELSE 'the role ' || btrim(l."cRole") END AS verb,
              false AS bperson, NULL::uuid AS person, ''::text AS tail
@@ -141,7 +157,8 @@ BEGIN
              g.who AS actor,
              ' changed permissions for ' AS verb,
              true AS bperson, g.whom AS person, ''::text AS tail
-        FROM (SELECT x.who, x.whom, date_trunc('minute', x.at_) AS minute, max(x.at_) AS last_at
+        FROM (SELECT CASE WHEN bSuper OR x.who IN (SELECT v.who FROM seen v) THEN x.who END AS who,
+                     x.whom, date_trunc('minute', x.at_) AS minute, max(x.at_) AS last_at
                 FROM (SELECT l."nMasterid" AS who, l."nUserid" AS whom, l."dLogDt" AS at_
                         FROM "UserCatalogueOverrideLog" l
                        WHERE l."nCaseid" = nCaseid
@@ -161,7 +178,8 @@ BEGIN
              CASE WHEN coalesce(btrim(t."cTeamname"), '') = '' THEN ' changed permissions for a team'
                   ELSE ' changed permissions for the team ' || btrim(t."cTeamname") END AS verb,
              false AS bperson, NULL::uuid AS person, ''::text AS tail
-        FROM (SELECT x.who, x.team, date_trunc('minute', x.at_) AS minute, max(x.at_) AS last_at
+        FROM (SELECT CASE WHEN bSuper OR x.who IN (SELECT v.who FROM seen v) THEN x.who END AS who,
+                     x.team, date_trunc('minute', x.at_) AS minute, max(x.at_) AS last_at
                 FROM (SELECT l."nMasterid" AS who, l."nTeamid" AS team, l."dLogDt" AS at_
                         FROM "TeamCatalogueOverrideLog" l
                        WHERE l."nCaseid" = nCaseid
@@ -189,7 +207,7 @@ BEGIN
     ), access_ends AS (
       SELECT 'access-end:' || u."nLogid" || ':' || coalesce(p.whom::text, 'none') AS cid,
              u."dCreateDt" AT TIME ZONE cZone AS at_,
-             u."nUserid" AS actor,
+             CASE WHEN bSuper OR u."nUserid" IN (SELECT v.who FROM seen v) THEN u."nUserid" END AS actor,
              ' changed when ' AS verb,
              true AS bperson, p.whom AS person, '''s access ends'::text AS tail
         FROM "UserLog" u

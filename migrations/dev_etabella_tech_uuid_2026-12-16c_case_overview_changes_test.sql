@@ -75,9 +75,12 @@ END $f$;
 
 -- =====================================================================================================================
 -- 1. One fixture case with every source. Teams A and B.
---    Ann A (A), Bob B (B), Cat AB (A and B), Dan A (A; INACTIVE on B), Eve (no last name, not on a team),
---    Sam Admin (the actor of most changes, on no team), and an actor id that is no user at all ("Someone").
+--    Ann A (A), Bob B (B), Cat AB (A and B), Dan A (A; INACTIVE on B), Lee Lead (A: team A's Case Admin),
+--    Eve (no last name, on no team, not a super admin), Sam Admin (a super admin: "UserMaster"."isAdmin", on no team),
+--    a "ghost" (an ACTIVE member of B who is no user), and an id that is no user at all.
 --    Ann is also active on B, but in ANOTHER case: that never makes her visible to team B here.
+--    The actor rule (task review fix 1): a team view (bSuper false) names an actor only when the actor is a super admin
+--    or an active member of one of its teams in this case, and is a user; anyone else is "Someone" and "none" in the cId.
 --    All times are server-local (Asia/Kolkata) on 2001-03-01 unless said; each row's time is in its comment.
 -- =====================================================================================================================
 DO $changes$
@@ -86,27 +89,30 @@ DECLARE
   tA uuid := gen_random_uuid(); tB uuid := gen_random_uuid(); tGone uuid := gen_random_uuid();
   uA uuid := gen_random_uuid(); uB uuid := gen_random_uuid(); uAB uuid := gen_random_uuid(); uAI uuid := gen_random_uuid();
   uEve uuid := gen_random_uuid(); uSam uuid := gen_random_uuid(); uNone uuid := gen_random_uuid();
+  uLead uuid := gen_random_uuid(); uGhost uuid := gen_random_uuid();
   pubSec uuid := gen_random_uuid(); privSec uuid := gen_random_uuid(); plainSec uuid := gen_random_uuid();
   otherSec uuid := gen_random_uuid(); folder uuid := gen_random_uuid();
-  allRows jsonb; teamB jsonb; teamA jsonb; caseOnly jsonb; s jsonb; caseLevel jsonb;
+  allRows jsonb; teamB jsonb; teamA jsonb; caseOnly jsonb; s jsonb;
 BEGIN
   INSERT INTO "CaseMaster" ("nCaseid", "cCasename") VALUES (cs, 'CHG test case'), (oc, 'CHG other case');
   INSERT INTO "TeamMaster" ("nTeamid", "nCaseid", "cTeamname") VALUES (tA, cs, 'CHG A'), (tB, cs, ' CHG B ');
-  INSERT INTO "UserMaster" ("nUserid", "cFname", "cLname", "cEmail") VALUES
-    (uA,   'Ann', 'A',    'chg-a@test.invalid'),
-    (uB,   'Bob', 'B',    'chg-b@test.invalid'),
-    (uAB,  'Cat', 'AB',   'chg-ab@test.invalid'),
-    (uAI,  'Dan', 'A',    'chg-ai@test.invalid'),
-    (uEve, ' Eve', NULL,  'chg-eve@test.invalid'),
-    (uSam, 'Sam', 'Admin','chg-sam@test.invalid');
+  INSERT INTO "UserMaster" ("nUserid", "cFname", "cLname", "cEmail", "isAdmin") VALUES
+    (uA,    'Ann', 'A',    'chg-a@test.invalid',    false),
+    (uB,    'Bob', 'B',    'chg-b@test.invalid',    false),
+    (uAB,   'Cat', 'AB',   'chg-ab@test.invalid',   false),
+    (uAI,   'Dan', 'A',    'chg-ai@test.invalid',   false),
+    (uEve,  ' Eve', NULL,  'chg-eve@test.invalid',  false),
+    (uSam,  'Sam', 'Admin','chg-sam@test.invalid',  true),
+    (uLead, 'Lee', 'Lead', 'chg-lead@test.invalid', NULL);
   INSERT INTO "TeamRelation" ("nCaseid", "nTeamid", "nUserid", "cStatus") VALUES
     (cs, tA, uA, 'A'), (cs, tB, uB, 'A'), (cs, tA, uAB, 'A'), (cs, tB, uAB, 'A'),
     (cs, tA, uAI, 'A'), (cs, tB, uAI, 'I'),
+    (cs, tA, uLead, 'A'), (cs, tB, uGhost, 'A'),
     (oc, tB, uA, 'A');
 
   -- Documents (BundleDetail.dCreateDt is server-local). Grouped by creator and server-local day:
   --   Ann: 00:10, 09:00, 09:30 on 03-01 (one group of 3; 00:10 IST is 02-28 in UTC) and 23:50 on 02-28 (a group of 1).
-  --   Bob: 10:00 (the known time: 04:30 UTC). Nobody (nCreateId NULL): 08:00.
+  --   Dan: 22:00 on 02-28. Bob: 10:00 (the known time: 04:30 UTC). Nobody (nCreateId NULL): 08:00 on 02-27.
   --   Out of scope (Bob, 09:40-09:45): private section, not a Master Bundle section, deleted, index file, folder gone,
   --   another case's section.
   INSERT INTO "SectionMaster" ("nSectionid", "nCaseid", "cFolder", "cFoldertype", "nUserid") VALUES
@@ -120,8 +126,9 @@ BEGIN
     (pubSec,   NULL,   'a2.pdf', 'pdf', 'C', false, uA,   '2001-03-01 09:00'),
     (pubSec,   folder, 'a3.pdf', 'pdf', 'C', false, uA,   '2001-03-01 09:30'),
     (pubSec,   NULL,   'a0.pdf', 'pdf', 'C', false, uA,   '2001-02-28 23:50'),
+    (pubSec,   NULL,   'd0.pdf', 'pdf', 'C', false, uAI,  '2001-02-28 22:00'),
     (pubSec,   NULL,   'b1.pdf', 'pdf', 'C', false, uB,   '2001-03-01 10:00'),
-    (pubSec,   NULL,   'n1.pdf', 'pdf', 'C', false, NULL, '2001-03-01 08:00'),
+    (pubSec,   NULL,   'n1.pdf', 'pdf', 'C', false, NULL, '2001-02-27 08:00'),
     (privSec,  NULL,   'p.pdf',  'pdf', 'C', false, uB,   '2001-03-01 09:40'),
     (plainSec, NULL,   'm.pdf',  'pdf', 'C', false, uB,   '2001-03-01 09:41'),
     (pubSec,   NULL,   'd.pdf',  'pdf', 'D', false, uB,   '2001-03-01 09:42'),
@@ -129,35 +136,38 @@ BEGIN
     (pubSec,   gen_random_uuid(), 'o.pdf', 'pdf', 'C', false, uB, '2001-03-01 09:44'),
     (otherSec, NULL,   'x.pdf',  'pdf', 'C', false, uB,   '2001-03-01 09:45');
 
-  -- Case roles (CaseRoleLog.dUpdateDt is server-local): create 11:00, save 11:10, reset 11:20; another case 11:30.
+  -- Case roles (CaseRoleLog.dUpdateDt is server-local): create by team A's Case Admin 11:00, create by the super admin
+  -- 11:05, save by Eve 11:10, reset by no user 11:20; another case 11:30.
   INSERT INTO "CaseRoleLog" ("nCaseid", "nRoleid", "cRole", "cAction", "jAdded", "jRemoved", "nUpdateid", "dUpdateDt") VALUES
-    (cs, gen_random_uuid(), 'Witness', 'create', '[]', '[]', uSam,  '2001-03-01 11:00'),
+    (cs, gen_random_uuid(), 'Witness', 'create', '[]', '[]', uLead, '2001-03-01 11:00'),
+    (cs, gen_random_uuid(), 'Judge',   'create', '[]', '[]', uSam,  '2001-03-01 11:05'),
     (cs, gen_random_uuid(), 'Witness', 'save',   '[]', '[]', uEve,  '2001-03-01 11:10'),
     (cs, gen_random_uuid(), 'Expert',  'reset',  '[]', '[]', uNone, '2001-03-01 11:20'),
     (oc, gen_random_uuid(), 'Other',   'create', '[]', '[]', uSam,  '2001-03-01 11:30');
 
   -- Person permissions (dLogDt timestamptz, written here in the session zone): Ann 12:00:10 + 12:00:40 (catalogue and
-  -- permission log, one minute: ONE row) and 12:05; Bob 12:10; Cat 12:15; Dan 12:20; a person who is no user 12:25;
-  -- Bob in another case 12:30.
+  -- permission log, one minute: ONE row) and 12:05; Bob 12:10; Bob by the ghost 12:12; Cat by team A's Case Admin
+  -- 12:15; Dan 12:20; a person who is no user 12:25; Bob in another case 12:30. The rest by the super admin.
   INSERT INTO "UserCatalogueOverrideLog" ("nCaseid", "nUserid", "cKey", "cAction", "nMasterid", "dLogDt") VALUES
-    (cs, uA,  'case.view_case', 'allow', uSam, '2001-03-01 12:00:10'),
-    (cs, uA,  'case.view_case', 'deny',  uSam, '2001-03-01 12:05:00'),
-    (cs, uAB, 'case.view_case', 'allow', uSam, '2001-03-01 12:15:00'),
-    (oc, uB,  'case.view_case', 'allow', uSam, '2001-03-01 12:30:00');
+    (cs, uA,  'case.view_case', 'allow', uSam,  '2001-03-01 12:00:10'),
+    (cs, uA,  'case.view_case', 'deny',  uSam,  '2001-03-01 12:05:00'),
+    (cs, uAB, 'case.view_case', 'allow', uLead, '2001-03-01 12:15:00'),
+    (oc, uB,  'case.view_case', 'allow', uSam,  '2001-03-01 12:30:00');
   INSERT INTO "UserPermissionOverrideLog" ("nCaseid", "nUserid", "nPMid", "cAction", "nMasterid", "dLogDt") VALUES
-    (cs, uA,    1, 'allow', uSam, '2001-03-01 12:00:40'),
-    (cs, uB,    1, 'deny',  uSam, '2001-03-01 12:10:00'),
-    (cs, uAI,   1, 'allow', uSam, '2001-03-01 12:20:00'),
-    (cs, uNone, 1, 'allow', uSam, '2001-03-01 12:25:00');
+    (cs, uA,    1, 'allow', uSam,   '2001-03-01 12:00:40'),
+    (cs, uB,    1, 'deny',  uSam,   '2001-03-01 12:10:00'),
+    (cs, uB,    2, 'deny',  uGhost, '2001-03-01 12:12:00'),
+    (cs, uAI,   1, 'allow', uSam,   '2001-03-01 12:20:00'),
+    (cs, uNone, 1, 'allow', uSam,   '2001-03-01 12:25:00');
 
-  -- Team permissions: A 13:00:00 + 13:00:30 (ONE row), B 13:10, a team no longer in TeamMaster 13:30, B in another
-  -- case 13:20.
+  -- Team permissions: A 13:00:00 + 13:00:30 (ONE row), B by team A's Case Admin 13:10, a team no longer in TeamMaster
+  -- 13:30, B in another case 13:20.
   INSERT INTO "TeamCatalogueOverrideLog" ("nCaseid", "nTeamid", "cKey", "cAction", "nMasterid", "dLogDt") VALUES
     (cs, tA, 'case.view_case', 'allow', uSam, '2001-03-01 13:00:00'),
     (oc, tB, 'case.view_case', 'allow', uSam, '2001-03-01 13:20:00');
   INSERT INTO "TeamPermissionOverrideLog" ("nCaseid", "nTeamid", "nPMid", "cAction", "nMasterid", "dLogDt") VALUES
-    (cs, tA,    1, 'deny',  uSam, '2001-03-01 13:00:30'),
-    (cs, tB,    1, 'allow', uSam, '2001-03-01 13:10:00'),
+    (cs, tA,    1, 'deny',  uSam,  '2001-03-01 13:00:30'),
+    (cs, tB,    1, 'allow', uLead, '2001-03-01 13:10:00'),
     (cs, tGone, 1, 'allow', uSam, '2001-03-01 13:30:00');
 
   -- Excel imports (dCreateDt timestamptz): 3 people 14:00, 1 person 14:10, nobody added 14:20 (no change), another
@@ -170,13 +180,14 @@ BEGIN
 
   -- Access ends: UserLog category 22, jOther as access-limit-audit.ts writes it (cKind 'case_access_limit', nCaseid
   -- and nUserid lower-case, cResult), dCreateDt server-local, nUserid = the actor. Bob 15:00 (set), Ann 15:10
-  -- (cleared), Cat 15:50 (case id upper-case: still this case). Not changes: Ann refused 15:20, Ann failed 15:25.
+  -- (cleared), Cat 15:50 by team A's Case Admin (case id upper-case: still this case). Not changes: Ann refused 15:20,
+  -- Ann failed 15:25.
   -- Not this case: 15:30. Not an access limit: a legacy category 22 row (no cKind) 15:40, the same jOther in
   -- category 21 15:45.
   INSERT INTO "UserLog" ("nLCatid", "cRemark", "dCreateDt", "jOther", "nUserid") VALUES
     (22, 'Case access limit set',     '2001-03-01 15:00', jsonb_build_object('cKind', 'case_access_limit', 'nActorid', uSam, 'nCaseid', cs, 'nUserid', uB, 'cResult', 'updated', 'cCode', 'set'), uSam),
     (22, 'Case access limit cleared', '2001-03-01 15:10', jsonb_build_object('cKind', 'case_access_limit', 'nActorid', uSam, 'nCaseid', cs, 'nUserid', uA, 'cResult', 'updated', 'cCode', 'cleared'), uSam),
-    (22, 'Case access limit set',     '2001-03-01 15:50', jsonb_build_object('cKind', 'case_access_limit', 'nActorid', uSam, 'nCaseid', upper(cs::text), 'nUserid', upper(uAB::text), 'cResult', 'updated', 'cCode', 'set'), uSam),
+    (22, 'Case access limit set',     '2001-03-01 15:50', jsonb_build_object('cKind', 'case_access_limit', 'nActorid', uLead, 'nCaseid', upper(cs::text), 'nUserid', upper(uAB::text), 'cResult', 'updated', 'cCode', 'set'), uLead),
     (22, 'Case access limit refused: self', '2001-03-01 15:20', jsonb_build_object('cKind', 'case_access_limit', 'nCaseid', cs, 'nUserid', uA, 'cResult', 'refused', 'cCode', 'self'), uSam),
     (22, 'Case access limit failed: x',     '2001-03-01 15:25', jsonb_build_object('cKind', 'case_access_limit', 'nCaseid', cs, 'nUserid', uA, 'cResult', 'failed', 'cCode', 'x'), uSam),
     (22, 'Case access limit set',     '2001-03-01 15:30', jsonb_build_object('cKind', 'case_access_limit', 'nCaseid', oc, 'nUserid', uB, 'cResult', 'updated', 'cCode', 'set'), uSam),
@@ -187,28 +198,31 @@ BEGIN
 
   -- ------------------------------------------------------------------ super admin: everything of this case, newest first
   allRows := pg_temp.chg(jsonb_build_object('nCaseid', cs, 'bSuper', true, 'nLimit', 50));
-  PERFORM pg_temp.eq('super: every change of the case, newest first', pg_temp.texts(allRows), jsonb_build_array(
-    'Sam Admin changed when Cat AB''s access ends',          -- 15:50
+  PERFORM pg_temp.eq('super: every change of the case, newest first, every actor named', pg_temp.texts(allRows), jsonb_build_array(
+    'Lee Lead changed when Cat AB''s access ends',           -- 15:50
     'Sam Admin changed when Ann A''s access ends',           -- 15:10
     'Sam Admin changed when Bob B''s access ends',           -- 15:00
     'Sam Admin added 1 person from Excel',                   -- 14:10
     'Sam Admin added 3 people from Excel',                   -- 14:00
     'Sam Admin changed permissions for a team',              -- 13:30 (team gone)
-    'Sam Admin changed permissions for the team CHG B',      -- 13:10
+    'Lee Lead changed permissions for the team CHG B',       -- 13:10
     'Sam Admin changed permissions for the team CHG A',      -- 13:00:30
     'Sam Admin changed permissions for someone',             -- 12:25 (no such user)
     'Sam Admin changed permissions for Dan A',               -- 12:20
-    'Sam Admin changed permissions for Cat AB',              -- 12:15
+    'Lee Lead changed permissions for Cat AB',               -- 12:15
+    'Someone changed permissions for Bob B',                 -- 12:12 (the ghost: no such user)
     'Sam Admin changed permissions for Bob B',               -- 12:10
     'Sam Admin changed permissions for Ann A',               -- 12:05
     'Sam Admin changed permissions for Ann A',               -- 12:00:40
     'Someone reset the role Expert',                         -- 11:20
     'Eve changed the role Witness',                          -- 11:10
-    'Sam Admin created the role Witness',                    -- 11:00
+    'Sam Admin created the role Judge',                      -- 11:05
+    'Lee Lead created the role Witness',                     -- 11:00
     'Bob B added 1 document',                                -- 10:00
     'Ann A added 3 documents',                               -- 09:30
-    'Someone added 1 document',                              -- 08:00
-    'Ann A added 1 document'));                              -- 02-28 23:50
+    'Ann A added 1 document',                                -- 02-28 23:50
+    'Dan A added 1 document',                                -- 02-28 22:00
+    'Someone added 1 document'));                            -- 02-27 08:00 (no creator)
   PERFORM pg_temp.ok('super: newest first by dWhen', pg_temp.newest_first(allRows));
   PERFORM pg_temp.ok('super: every cId once', pg_temp.ids_unique(allRows));
 
@@ -218,7 +232,7 @@ BEGIN
   PERFORM pg_temp.ok('dWhen of a document group = its latest document (09:30 IST)',
     pg_temp.when_of(allRows, 'Ann A added 3 documents') = '2001-03-01 04:00:00+00'::timestamptz);
   PERFORM pg_temp.ok('dWhen of a role change = its server-local time (11:00 IST = 05:30 UTC)',
-    pg_temp.when_of(allRows, 'Sam Admin created the role Witness') = '2001-03-01 05:30:00+00'::timestamptz);
+    pg_temp.when_of(allRows, 'Lee Lead created the role Witness') = '2001-03-01 05:30:00+00'::timestamptz);
   PERFORM pg_temp.ok('dWhen of an access end = its server-local time (15:00 IST = 09:30 UTC)',
     pg_temp.when_of(allRows, 'Sam Admin changed when Bob B''s access ends') = '2001-03-01 09:30:00+00'::timestamptz);
   PERFORM pg_temp.ok('dWhen of a grouped permission change = the latest in its minute (12:00:40 IST)',
@@ -231,18 +245,21 @@ BEGIN
   PERFORM pg_temp.eq('cId of a document group = documents:<creator>:<server-local day>',
     to_jsonb(pg_temp.id_of(allRows, 'Ann A added 3 documents')), to_jsonb('documents:' || uA || ':2001-03-01'));
   PERFORM pg_temp.eq('cId of a document group with no creator', to_jsonb(pg_temp.id_of(allRows, 'Someone added 1 document')),
-    '"documents:none:2001-03-01"');
+    '"documents:none:2001-02-27"');
   PERFORM pg_temp.ok('cId of a role change = role:<log id>',
-    pg_temp.id_of(allRows, 'Sam Admin created the role Witness') =
-      (SELECT 'role:' || "nLogid" FROM "CaseRoleLog" WHERE "nCaseid" = cs AND "cAction" = 'create'));
+    pg_temp.id_of(allRows, 'Lee Lead created the role Witness') =
+      (SELECT 'role:' || "nLogid" FROM "CaseRoleLog" WHERE "nCaseid" = cs AND "cRole" = 'Witness' AND "cAction" = 'create'));
   PERFORM pg_temp.eq('cId of a person permission change = person-permissions:<actor>:<person>:<UTC minute>',
     to_jsonb(pg_temp.id_of(allRows, 'Sam Admin changed permissions for Bob B')),
     to_jsonb('person-permissions:' || uSam || ':' || uB || ':200103010640'));
+  PERFORM pg_temp.eq('super view unchanged: an actor who is no user is "Someone" but keeps the id in the cId',
+    to_jsonb(pg_temp.id_of(allRows, 'Someone changed permissions for Bob B')),
+    to_jsonb('person-permissions:' || uGhost || ':' || uB || ':200103010642'));
   PERFORM pg_temp.eq('cId of a team permission change = team-permissions:<actor>:<team>:<UTC minute>',
-    to_jsonb(pg_temp.id_of(allRows, 'Sam Admin changed permissions for the team CHG B')),
-    to_jsonb('team-permissions:' || uSam || ':' || tB || ':200103010740'));
+    to_jsonb(pg_temp.id_of(allRows, 'Lee Lead changed permissions for the team CHG B')),
+    to_jsonb('team-permissions:' || uLead || ':' || tB || ':200103010740'));
   PERFORM pg_temp.ok('cId of an access end = access-end:<log id>:<person> (the person lower-case)',
-    pg_temp.id_of(allRows, 'Sam Admin changed when Cat AB''s access ends') =
+    pg_temp.id_of(allRows, 'Lee Lead changed when Cat AB''s access ends') =
       (SELECT 'access-end:' || "nLogid" || ':' || uAB FROM "UserLog" WHERE "jOther" ->> 'nUserid' = upper(uAB::text)));
   PERFORM pg_temp.ok('cId of an import = people-import:<log id>',
     pg_temp.id_of(allRows, 'Sam Admin added 3 people from Excel') =
@@ -263,24 +280,60 @@ BEGIN
   s := pg_temp.chg(jsonb_build_object('nCaseid', cs, 'bSuper', true, 'nLimit', '5'));
   PERFORM pg_temp.eq('nLimit as text 5: the newest 5', to_jsonb(jsonb_array_length(s)), '5');
   s := pg_temp.chg(jsonb_build_object('nCaseid', cs, 'bSuper', true, 'nLimit', 1));
-  PERFORM pg_temp.eq('nLimit 1: the newest only', pg_temp.texts(s), '["Sam Admin changed when Cat AB''s access ends"]');
+  PERFORM pg_temp.eq('nLimit 1: the newest only', pg_temp.texts(s), '["Lee Lead changed when Cat AB''s access ends"]');
   PERFORM pg_temp.eq('nLimit 0, -1, 2.5, "abc", null, true, "": 8 each',
     (SELECT jsonb_agg(jsonb_array_length(pg_temp.chg(jsonb_build_object('nCaseid', cs, 'bSuper', true) || jsonb_build_object('nLimit', v))))
        FROM unnest(ARRAY['0', '-1', '2.5', '"abc"', 'null', 'true', '""']) v0, LATERAL (SELECT v0::jsonb AS v) x),
     '[8, 8, 8, 8, 8, 8, 8]');
 
   -- ------------------------------------------------------------------ team B (Case Admin of B)
-  caseLevel := jsonb_build_array(
-    'Someone reset the role Expert', 'Eve changed the role Witness', 'Sam Admin created the role Witness',
-    'Bob B added 1 document', 'Ann A added 3 documents', 'Someone added 1 document', 'Ann A added 1 document');
   teamB := pg_temp.chg(jsonb_build_object('nCaseid', cs, 'bSuper', false, 'jTeams', jsonb_build_array(tB), 'nLimit', 50));
+  -- The actor rule first (task review fix 1): team B never learns team A's people or what they did.
+  PERFORM pg_temp.ok('team B: Ann''s 3 uploads (Ann is on A only) read exactly "Someone added 3 documents"',
+    pg_temp.texts(teamB) @> '["Someone added 3 documents"]' AND NOT (pg_temp.texts(teamB)::text ~ 'Ann A'));
+  PERFORM pg_temp.eq('team B: the cId of Ann''s uploads carries "none", not her id',
+    to_jsonb(pg_temp.id_of(teamB, 'Someone added 3 documents')), '"documents:none:2001-03-01"');
+  PERFORM pg_temp.ok('team B: team A''s Case Admin creating a role reads "Someone created the role Witness"',
+    pg_temp.texts(teamB) @> '["Someone created the role Witness"]' AND NOT (pg_temp.texts(teamB)::text ~ 'Lee Lead'));
+  PERFORM pg_temp.eq('team B: Cat (A and B) changed by team A''s Case Admin = "Someone changed permissions for Cat AB", cId with none',
+    to_jsonb(pg_temp.id_of(teamB, 'Someone changed permissions for Cat AB')),
+    to_jsonb('person-permissions:none:' || uAB || ':200103010645'));
+  PERFORM pg_temp.ok('team B: team A''s Case Admin changing Cat''s access end = "Someone changed when Cat AB''s access ends"',
+    pg_temp.texts(teamB) @> '["Someone changed when Cat AB''s access ends"]');
+  PERFORM pg_temp.eq('team B: team A''s Case Admin changing team B''s permissions = Someone, cId with none',
+    to_jsonb(pg_temp.id_of(teamB, 'Someone changed permissions for the team CHG B')),
+    to_jsonb('team-permissions:none:' || tB || ':200103010740'));
+  PERFORM pg_temp.ok('team B: a super admin actor (Sam Admin, on no team) is named',
+    pg_temp.texts(teamB) @> '["Sam Admin changed permissions for Bob B", "Sam Admin created the role Judge", "Sam Admin changed when Bob B''s access ends"]');
+  PERFORM pg_temp.ok('team B: an actor who is on no team and no super admin (Eve) is Someone',
+    pg_temp.texts(teamB) @> '["Someone changed the role Witness"]' AND NOT (pg_temp.texts(teamB)::text ~ 'Eve'));
+  PERFORM pg_temp.eq('team B: an active member of B who is no user is Someone, and "none" in the cId',
+    to_jsonb(pg_temp.id_of(teamB, 'Someone changed permissions for Bob B')),
+    to_jsonb('person-permissions:none:' || uB || ':200103010642'));
+  PERFORM pg_temp.eq('team B: two unnamed uploaders on one day (Ann 23:50 and Dan, inactive on B, 22:00 on 02-28) = one row, counts summed',
+    (SELECT jsonb_agg(jsonb_build_array(e ->> 'cId', e ->> 'cText')) FROM jsonb_array_elements(teamB) e WHERE e ->> 'cId' LIKE 'documents:%:2001-02-28'),
+    '[["documents:none:2001-02-28", "Someone added 2 documents"]]');
+  PERFORM pg_temp.ok('team B: the merged row''s dWhen = its latest document (02-28 23:50 IST = 18:20 UTC)',
+    pg_temp.when_of(teamB, 'Someone added 2 documents') = '2001-02-28 18:20:00+00'::timestamptz);
+  PERFORM pg_temp.ok('team B: no id of an unnamed actor anywhere in the answer (Ann, Dan, Lee, Eve, the ghost)',
+    NOT (teamB::text ~* (uA || '|' || uAI || '|' || uLead || '|' || uEve || '|' || uGhost)));
   PERFORM pg_temp.eq('team B: own people and team, the case-level rows; no import, no team A, no Ann, no Dan', pg_temp.texts(teamB),
     jsonb_build_array(
-      'Sam Admin changed when Cat AB''s access ends',        -- Cat is on A AND B: shown to B
-      'Sam Admin changed when Bob B''s access ends',
-      'Sam Admin changed permissions for the team CHG B',
-      'Sam Admin changed permissions for Cat AB',
-      'Sam Admin changed permissions for Bob B') || caseLevel);
+      'Someone changed when Cat AB''s access ends',          -- 15:50 Cat is on A AND B: shown to B; Lee is not named
+      'Sam Admin changed when Bob B''s access ends',         -- 15:00
+      'Someone changed permissions for the team CHG B',      -- 13:10 by Lee
+      'Someone changed permissions for Cat AB',              -- 12:15 by Lee
+      'Someone changed permissions for Bob B',               -- 12:12 by the ghost
+      'Sam Admin changed permissions for Bob B',             -- 12:10
+      'Someone reset the role Expert',                       -- 11:20
+      'Someone changed the role Witness',                    -- 11:10 by Eve
+      'Sam Admin created the role Judge',                    -- 11:05
+      'Someone created the role Witness',                    -- 11:00 by Lee
+      'Bob B added 1 document',                              -- 10:00
+      'Someone added 3 documents',                           -- 09:30 Ann
+      'Someone added 2 documents',                           -- 02-28 23:50 Ann + Dan
+      'Someone added 1 document'));                          -- 02-27 no creator
+  PERFORM pg_temp.ok('team B: newest first, every cId once', pg_temp.newest_first(teamB) AND pg_temp.ids_unique(teamB));
   PERFORM pg_temp.ok('team B: a team A person''s permission change is not returned',
     NOT pg_temp.texts(teamB) @> '["Sam Admin changed permissions for Ann A"]');
   PERFORM pg_temp.ok('team B: an INACTIVE member of B (Dan, active on A only) is not shown',
@@ -293,21 +346,60 @@ BEGIN
 
   -- Team A.
   teamA := pg_temp.chg(jsonb_build_object('nCaseid', cs, 'bSuper', false, 'jTeams', jsonb_build_array(tA), 'nLimit', 50));
+  PERFORM pg_temp.ok('team A and the super admin: team A''s Case Admin is named on the role change',
+    pg_temp.texts(teamA) @> '["Lee Lead created the role Witness"]' AND pg_temp.texts(allRows) @> '["Lee Lead created the role Witness"]');
+  PERFORM pg_temp.eq('team A: Bob''s upload (Bob is on B only) = "Someone added 1 document", cId with none',
+    to_jsonb(pg_temp.id_of(teamA, 'Someone added 1 document')), '"documents:none:2001-03-01"');
+  PERFORM pg_temp.ok('team A: no id of an unnamed actor anywhere in the answer (Bob, Eve, the ghost)',
+    NOT (teamA::text ~* (uB || '|' || uEve || '|' || uGhost)));
   PERFORM pg_temp.eq('team A: Ann, Cat, Dan and team A; never Bob, team B or the import', pg_temp.texts(teamA),
     jsonb_build_array(
-      'Sam Admin changed when Cat AB''s access ends',
-      'Sam Admin changed when Ann A''s access ends',
-      'Sam Admin changed permissions for the team CHG A',
-      'Sam Admin changed permissions for Dan A',
-      'Sam Admin changed permissions for Cat AB',
-      'Sam Admin changed permissions for Ann A',
-      'Sam Admin changed permissions for Ann A') || caseLevel);
+      'Lee Lead changed when Cat AB''s access ends',         -- 15:50
+      'Sam Admin changed when Ann A''s access ends',         -- 15:10
+      'Sam Admin changed permissions for the team CHG A',    -- 13:00:30
+      'Sam Admin changed permissions for Dan A',             -- 12:20
+      'Lee Lead changed permissions for Cat AB',             -- 12:15
+      'Sam Admin changed permissions for Ann A',             -- 12:05
+      'Sam Admin changed permissions for Ann A',             -- 12:00:40
+      'Someone reset the role Expert',                       -- 11:20
+      'Someone changed the role Witness',                    -- 11:10 by Eve
+      'Sam Admin created the role Judge',                    -- 11:05
+      'Lee Lead created the role Witness',                   -- 11:00
+      'Someone added 1 document',                            -- 10:00 Bob
+      'Ann A added 3 documents',                             -- 09:30
+      'Ann A added 1 document',                              -- 02-28 23:50
+      'Dan A added 1 document',                              -- 02-28 22:00 (Dan is active on A)
+      'Someone added 1 document'));                          -- 02-27 no creator
 
-  -- Teams A and B together: both teams' rows, still no import and no team that is gone.
+  -- Teams A and B together: both teams' rows and people named, still no import, no team that is gone, and Eve and the
+  -- ghost unnamed.
   s := pg_temp.chg(jsonb_build_object('nCaseid', cs, 'bSuper', false, 'jTeams', jsonb_build_array(tA, tB), 'nLimit', 50));
   PERFORM pg_temp.eq('teams A and B: everything but the imports, the person who is no user and the team gone', pg_temp.texts(s),
-    (SELECT jsonb_agg(e ORDER BY i) FROM jsonb_array_elements(pg_temp.texts(allRows)) WITH ORDINALITY t(e, i)
-      WHERE e #>> '{}' !~ 'from Excel|for a team$|for someone$'));
+    jsonb_build_array(
+      'Lee Lead changed when Cat AB''s access ends',
+      'Sam Admin changed when Ann A''s access ends',
+      'Sam Admin changed when Bob B''s access ends',
+      'Lee Lead changed permissions for the team CHG B',
+      'Sam Admin changed permissions for the team CHG A',
+      'Sam Admin changed permissions for Dan A',
+      'Lee Lead changed permissions for Cat AB',
+      'Someone changed permissions for Bob B',
+      'Sam Admin changed permissions for Bob B',
+      'Sam Admin changed permissions for Ann A',
+      'Sam Admin changed permissions for Ann A',
+      'Someone reset the role Expert',
+      'Someone changed the role Witness',
+      'Sam Admin created the role Judge',
+      'Lee Lead created the role Witness',
+      'Bob B added 1 document',
+      'Ann A added 3 documents',
+      'Ann A added 1 document',
+      'Dan A added 1 document',
+      'Someone added 1 document'));
+  PERFORM pg_temp.eq('teams A and B: the named uploaders keep their own rows and ids',
+    (SELECT jsonb_agg(e ->> 'cId' ORDER BY e ->> 'cId') FROM jsonb_array_elements(s) e WHERE e ->> 'cId' LIKE 'documents:%'),
+    (SELECT jsonb_agg(x ORDER BY x) FROM unnest(ARRAY['documents:' || uB || ':2001-03-01', 'documents:' || uA || ':2001-03-01',
+      'documents:' || uA || ':2001-02-28', 'documents:' || uAI || ':2001-02-28', 'documents:none:2001-02-27']) x));
 
   -- jTeams as JSON text (QueryBuilder sends j-params as text).
   s := pg_temp.chg(jsonb_build_object('nCaseid', cs, 'bSuper', false, 'jTeams', jsonb_build_array(tB)::text, 'nLimit', 50));
@@ -317,7 +409,17 @@ BEGIN
   s := pg_temp.chg(jsonb_build_object('nCaseid', cs, 'jTeams', jsonb_build_array(tB), 'nLimit', 50));
   PERFORM pg_temp.eq('no bSuper: treated as a team view', s, teamB);
   caseOnly := pg_temp.chg(jsonb_build_object('nCaseid', cs, 'bSuper', false, 'jTeams', '[]'::jsonb, 'nLimit', 50));
-  PERFORM pg_temp.eq('empty jTeams, not super: the documents and roles only', pg_temp.texts(caseOnly), caseLevel);
+  PERFORM pg_temp.eq('empty jTeams, not super: the documents and roles only; only the super admin named', pg_temp.texts(caseOnly),
+    jsonb_build_array(
+      'Someone reset the role Expert',
+      'Someone changed the role Witness',
+      'Sam Admin created the role Judge',
+      'Someone created the role Witness',
+      'Someone added 4 documents',                           -- 03-01: Ann 3 + Bob 1, both unnamed
+      'Someone added 2 documents',                           -- 02-28: Ann 1 + Dan 1
+      'Someone added 1 document'));                          -- 02-27: no creator
+  PERFORM pg_temp.ok('empty jTeams: no user id anywhere in the answer',
+    NOT (caseOnly::text ~* (uA || '|' || uB || '|' || uAB || '|' || uAI || '|' || uLead || '|' || uEve || '|' || uSam || '|' || uGhost)));
   s := pg_temp.chg(jsonb_build_object('nCaseid', cs, 'bSuper', false, 'nLimit', 50));
   PERFORM pg_temp.eq('no jTeams, not super: the documents and roles only', s, caseOnly);
   s := pg_temp.chg(jsonb_build_object('nCaseid', cs, 'nLimit', 50));
