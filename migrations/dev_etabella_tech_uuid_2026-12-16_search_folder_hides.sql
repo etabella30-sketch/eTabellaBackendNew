@@ -1,5 +1,8 @@
 -- =====================================================================================================================
--- NOT APPLIED anywhere but scratch copies. Production needs the owner's yes on this exact script.
+-- APPLIED on production (etabella_tech_uuid) 2026-12-16 13:52:40-13:52:49 IST, from the S1 session, on the owner's "Yes,
+-- apply Phase 1": the committed blob of 5ef6643fd (LF, file md5 35298e1f). On production et_bundledetail_search went from
+-- md5 without CRs b3efceeb93f6091c84cb3a6605421756 (raw c44ef437711e32ae2b9b5ff09ddf6fe6) to a10cb75bcc86dbf8c780bd75bdaea8ed.
+-- Later edits (guards without CRs, guard inside the transaction) change no function body.
 --
 -- Finding S2 (High, 2026-12-16; FE side-session note S2-folder-hides-ignored-findings-2026-12-16.md), Phase 1 = search.
 -- Owner 2026-12-16: "Yes, Phase 1" (Option A; D2 (a), D3 (a), D4 (a)). Evidence search (and Admin > Case > Documents
@@ -35,6 +38,9 @@
 -- Test (new schema-only scratch database): dev_etabella_tech_uuid_2026-12-16_search_folder_hides_test.sql.
 -- =====================================================================================================================
 
+\set ON_ERROR_STOP on
+BEGIN;
+
 DO $guard$
 BEGIN
   IF current_database() NOT IN ('etabella_tech_uuid', 'etabella_rg', 'etabella') AND current_database() NOT LIKE 'etabella\_scratch\_s2%' THEN
@@ -46,8 +52,6 @@ BEGIN
   END IF;
 END
 $guard$;
-
-BEGIN;
 
 CREATE OR REPLACE FUNCTION public.et_hidden_folder_ids(p_user uuid)
  RETURNS SETOF uuid

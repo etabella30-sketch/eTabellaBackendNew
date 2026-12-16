@@ -8,6 +8,9 @@
 -- transaction by the S1 session (S2-phase1-rollback-prod-tested.sql in the notes folder, same guard). Search then leaks hidden folders and private sections again (S2): roll back only with the owner's yes.
 -- =====================================================================================================================
 
+\set ON_ERROR_STOP on
+BEGIN;
+
 DO $guard$
 BEGIN
   IF current_database() NOT IN ('etabella_tech_uuid', 'etabella_rg', 'etabella') AND current_database() NOT LIKE 'etabella\_scratch\_s2%' THEN
@@ -19,8 +22,6 @@ BEGIN
   END IF;
 END
 $guard$;
-
-BEGIN;
 
 CREATE OR REPLACE FUNCTION public.et_bundledetail_search(parameter json, ref1 refcursor)
  RETURNS SETOF refcursor

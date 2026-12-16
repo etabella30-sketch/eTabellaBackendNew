@@ -35,6 +35,9 @@
 -- Test (new schema-only scratch database): dev_etabella_tech_uuid_2026-12-16_folder_hides_doc_open_test.sql.
 -- =====================================================================================================================
 
+\set ON_ERROR_STOP on
+BEGIN;
+
 DO $guard$
 BEGIN
   IF current_database() NOT IN ('etabella_tech_uuid', 'etabella_rg', 'etabella') AND current_database() NOT LIKE 'etabella\_scratch\_s2%' THEN
@@ -56,8 +59,6 @@ BEGIN
     END IF;
   END IF;
 END $guard$;
-
-BEGIN;
 
 CREATE OR REPLACE FUNCTION public.et_doc_visible(p_user uuid, p_doc uuid)
  RETURNS boolean
