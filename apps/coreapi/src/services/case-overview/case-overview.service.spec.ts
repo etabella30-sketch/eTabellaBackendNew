@@ -67,6 +67,8 @@ const KD_NEW = 'd3d3d3d3-0000-4000-8000-0000000000d3';
 const EDIT_KEY = 'case.edit_case_details';
 const VIEW_KEY = 'case.view_case';
 const EDITOR_KEYS = [EDIT_KEY, VIEW_KEY];
+/** CaseViewMiddleware's 403 body (apps/coreapi/src/modules/case/case-card.middleware.ts), typed out to pin it. */
+const VIEW_DENIED = { message: 'You do not have permission to view this case.', cCode: 'permission_denied', cKey: VIEW_KEY };
 interface KeyDateFixture { nCaseid: string; nKeydateid: string; dDate: string; cTitle: string; bDone: boolean }
 const KEY_DATES: KeyDateFixture[] = [
   { nCaseid: CASE, nKeydateid: KD1, dDate: '2027-01-15', cTitle: 'Expert reports', bDone: false },
@@ -87,13 +89,17 @@ interface FakeDbOptions {
   caseTeams?: string[];
   /** et_case_access_ended(ME, CASE). */
   ended?: boolean;
+  /**
+   * Keys et_my_case_allows(CASE, ME, key) says are on (it says nothing of the Case Admin role). Default: View case only,
+   * a Case Admin who may open the case (final review FI1: every Overview read needs it); pass [] or [EDIT_KEY] for one
+   * who may not.
+   */
+  keysOn?: string[];
   /** The SP's jSummary (null: no row). */
   summary?: unknown;
   spFails?: boolean;
   /** Any SP fails with this database error (text, or an error object with a SQLSTATE code). */
   spError?: unknown;
-  /** Keys et_my_case_allows(CASE, ME, key) says are on (it says nothing of the Case Admin role). */
-  keysOn?: string[];
   /** Cases that exist (CaseMaster). Default: CASE and OTHER_CASE. */
   cases?: string[];
   /** Live key dates (not removed). Default: KEY_DATES. */
@@ -131,7 +137,7 @@ function fakeDb(o: FakeDbOptions = {}) {
       }
       if (sql === CASE_ALLOWS_SQL) {
         if (failing.has('allows')) return { success: false, error: 'db' };
-        return { success: true, data: [{ ok: params[0] === CASE && params[1] === ME && (o.keysOn ?? []).includes(params[2] as string) }] };
+        return { success: true, data: [{ ok: params[0] === CASE && params[1] === ME && (o.keysOn ?? [VIEW_KEY]).includes(params[2] as string) }] };
       }
       if (sql === CASE_EXISTS_SQL) {
         if (failing.has('caseExists')) return { success: false, error: 'db' };
@@ -285,6 +291,43 @@ describe('CaseOverviewService.summary', () => {
     expect(err.getResponse()).toEqual(interceptors.getResponse());
     expect(err.getResponse()).toEqual({ message: 'Your access to this case has ended.', cCode: 'case_access_ended', nCaseid: CASE });
     expect(db.executeRef).not.toHaveBeenCalled();
+  });
+
+  it('a Case Admin with View case off gets the View case 403 (CaseViewMiddleware\'s body) and nothing is read', async () => {
+    // Final review FI1: every Overview read needs View case, as the case read the board shows next to it does.
+    for (const keysOn of [[], [EDIT_KEY]]) {
+      const db = fakeDb({ caseAdminOf: [CASE], myTeams: [TEAM_A], keysOn });
+      const err = await refusal(serviceOf(db).summary(query(), false));
+
+      expect(err).toBeInstanceOf(ForbiddenException);
+      expect(err.getResponse()).toEqual(VIEW_DENIED);
+      expect(db.rowQuery).toHaveBeenCalledWith(CASE_ALLOWS_SQL, [CASE, ME, VIEW_KEY]);
+      expect(sqlAsked(db)).not.toContain(CALLER_TEAMS_SQL);
+      expect(db.executeRef).not.toHaveBeenCalled();
+    }
+  });
+
+  it('ended access is checked before View case: an ended Case Admin with View case off gets the ended 403', async () => {
+    const db = fakeDb({ caseAdminOf: [CASE], myTeams: [TEAM_A], ended: true, keysOn: [] });
+    const err = await refusal(serviceOf(db).summary(query(), false));
+
+    expect(err.getResponse()).toEqual({ message: 'Your access to this case has ended.', cCode: 'case_access_ended', nCaseid: CASE });
+    expect(sqlAsked(db)).not.toContain(CASE_ALLOWS_SQL);
+  });
+
+  it('a View case check the database cannot answer gives 503, never a 403 and never the figures', async () => {
+    const db = fakeDb({ caseAdminOf: [CASE], myTeams: [TEAM_A], failing: ['allows'] });
+    const err = await refusal(serviceOf(db).summary(query(), false));
+
+    expect(err).toBeInstanceOf(ServiceUnavailableException);
+    expect(err.getResponse()).toEqual({ msg: -1, value: 'Try again' });
+    expect(db.executeRef).not.toHaveBeenCalled();
+  });
+
+  it('super admin: View case is not asked (unchanged)', async () => {
+    const db = fakeDb({ caseTeams: [TEAM_A], keysOn: [] });
+    await expect(serviceOf(db).summary(query(), true)).resolves.toMatchObject({ msg: 1 });
+    expect(sqlAsked(db)).not.toContain(CASE_ALLOWS_SQL);
   });
 
   it('a database error while checking the Case Admin role gives 503, not 403', async () => {
@@ -514,6 +557,16 @@ describe('CaseOverviewService.changes (GET case-overview/changes)', () => {
     }
   });
 
+  it('a Case Admin with View case off gets the View case 403 and the function is not called (final review FI1)', async () => {
+    for (const keysOn of [[], [EDIT_KEY]]) {
+      const db = fakeDb({ caseAdminOf: [CASE], myTeams: [TEAM_A], keysOn });
+      const err = await refusal(serviceOf(db).changes(changesQuery(), false));
+      expect(err).toBeInstanceOf(ForbiddenException);
+      expect(err.getResponse()).toEqual(VIEW_DENIED);
+      expect(db.executeRef).not.toHaveBeenCalled();
+    }
+  });
+
   it('a Case Admin whose access has ended gets the ended 403', async () => {
     const db = fakeDb({ caseAdminOf: [CASE], myTeams: [TEAM_A], ended: true });
     const err = await refusal(serviceOf(db).changes(changesQuery(), false));
@@ -596,11 +649,21 @@ describe('CaseOverviewService.keyDates (GET case-overview/keydates)', () => {
     expect(JSON.stringify(res)).not.toContain(KD_OTHER);
   });
 
-  it('a Case Admin of the case reads them, with or without Edit case details', async () => {
-    for (const keysOn of [[], [EDIT_KEY]]) {
+  it('a Case Admin of the case with View case on reads them, with or without Edit case details', async () => {
+    for (const keysOn of [[VIEW_KEY], EDITOR_KEYS]) {
       const db = fakeDb({ caseAdminOf: [CASE], myTeams: [TEAM_A], keysOn });
       const res = await serviceOf(db).keyDates(keyDatesQuery(), false);
       expect(res.data).toEqual([{ nKeydateid: KD1, dDate: '2027-01-15', cTitle: 'Expert reports', bDone: false }]);
+    }
+  });
+
+  it('a Case Admin with View case off gets the View case 403 and nothing is read (final review FI1)', async () => {
+    for (const keysOn of [[], [EDIT_KEY]]) {
+      const db = fakeDb({ caseAdminOf: [CASE], myTeams: [TEAM_A], keysOn });
+      const err = await refusal(serviceOf(db).keyDates(keyDatesQuery(), false));
+      expect(err).toBeInstanceOf(ForbiddenException);
+      expect(err.getResponse()).toEqual(VIEW_DENIED);
+      expect(db.executeRef).not.toHaveBeenCalled();
     }
   });
 

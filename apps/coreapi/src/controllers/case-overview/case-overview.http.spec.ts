@@ -29,13 +29,18 @@ const MEMBER = '33333333-3333-4333-8333-333333333333';
 const ADMIN_NO_KEY = '55555555-5555-4555-8555-555555555555';
 /** Case Admin of CASE with Edit case details on but View case off (fix round 1 ruling: not allowed to edit). */
 const ADMIN_NO_VIEW = '77777777-7777-4777-8777-777777777777';
+/** Case Admin of CASE with View case on and Edit case details off: reads the Overview, edits nothing. */
+const ADMIN_VIEW_ONLY = '99999999-9999-4999-8999-999999999999';
 /** The keys on per person in CASE (et_my_case_allows); typed out to pin the key text. */
 const KEYS_ON: Record<string, string[]> = {
     [ADMIN]: ['case.edit_case_details', 'case.view_case'],
     [MEMBER]: ['case.edit_case_details', 'case.view_case'],
     [ADMIN_NO_VIEW]: ['case.edit_case_details'],
+    [ADMIN_VIEW_ONLY]: ['case.view_case'],
 };
-const CASE_ADMINS = [ADMIN, ADMIN_NO_KEY, ADMIN_NO_VIEW];
+const CASE_ADMINS = [ADMIN, ADMIN_NO_KEY, ADMIN_NO_VIEW, ADMIN_VIEW_ONLY];
+/** CaseViewMiddleware's 403 body (modules/case/case-card.middleware.ts), typed out to pin it. */
+const VIEW_DENIED = { message: 'You do not have permission to view this case.', cCode: 'permission_denied', cKey: 'case.view_case' };
 const CASE = '44444444-4444-4444-8444-444444444444';
 const UNKNOWN_CASE = '66666666-6666-4666-8666-666666666666';
 const TEAM_A = 'aaaaaaaa-0000-4000-8000-00000000000a';
@@ -89,7 +94,7 @@ const db = {
             const admin = params[0] === CASE && params[2] === CASE_ADMIN_ROLE_ID && CASE_ADMINS.includes(params[1]);
             return { success: true, data: admin ? [{ '?column?': 1 }] : [] };
         }
-        if (sql === CALLER_TEAMS_SQL) return { success: true, data: params[1] === ADMIN || params[1] === MEMBER ? [{ nTeamid: TEAM_A }] : [] };
+        if (sql === CALLER_TEAMS_SQL) return { success: true, data: [ADMIN, MEMBER, ADMIN_VIEW_ONLY].includes(params[1]) ? [{ nTeamid: TEAM_A }] : [] };
         if (sql === CASE_ACCESS_ENDED_SQL) return { success: true, data: [{ bEnded: false }] };
         if (sql === CASE_ALLOWS_SQL) return { success: true, data: [{ ok: params[0] === CASE && (KEYS_ON[params[1]] ?? []).includes(params[2]) }] };
         if (sql === CASE_EXISTS_SQL) return { success: true, data: [{ bCase: params[0] === CASE }] };
@@ -256,8 +261,8 @@ describe('case-overview key date routes (HTTP)', () => {
         expect(db.executeRef).not.toHaveBeenCalled();
     });
 
-    it('GET keydates gives the super admin and a Case Admin the list, each date as YYYY-MM-DD', async () => {
-        for (const user of [SUPER, ADMIN_NO_KEY]) {
+    it('GET keydates gives the super admin and a Case Admin with View case the list, each date as YYYY-MM-DD', async () => {
+        for (const user of [SUPER, ADMIN, ADMIN_VIEW_ONLY]) {
             const res = await list(user).expect(200);
             expect(res.body).toEqual({ msg: 1, data: [{ nKeydateid: KD1, dDate: '2027-01-15', cTitle: 'Expert reports', bDone: false }] });
         }
@@ -342,5 +347,37 @@ describe('case-overview key date routes (HTTP)', () => {
         await post('keydate/remove', SUPER, { nCaseid: CASE, nKeydateid: KD1, bRemoved: true }).expect(400);
         expect(db.executeRef).not.toHaveBeenCalled();
         for (const [sql] of db.rowQuery.mock.calls) expect(sql).not.toMatch(/\bDELETE\b/i);
+    });
+});
+
+describe('View case gates every Overview read (final review FI1)', () => {
+    const reads = [
+        ['summary', `nCaseid=${CASE}&cDay=2026-12-16&cTz=Europe%2FLondon`],
+        ['changes', `nCaseid=${CASE}`],
+        ['keydates', `nCaseid=${CASE}`],
+    ] as const;
+    const get = (route: string, userId: string, qs: string) =>
+        request(app.getHttpServer()).get(`/case-overview/${route}?${qs}`).set('Authorization', `Bearer ${tokenOf(userId)}`);
+
+    it('a Case Admin with View case off gets 403 with CaseViewMiddleware\'s body from summary, changes and keydates; nothing read', async () => {
+        for (const user of [ADMIN_NO_KEY, ADMIN_NO_VIEW]) {
+            for (const [route, qs] of reads) {
+                const res = await get(route, user, qs).expect(403);
+                expect(res.body.statusCode).toBe(403);
+                expect(thrownBody(res)).toEqual(VIEW_DENIED);
+            }
+        }
+        expect(db.rowQuery).toHaveBeenCalledWith(CASE_ALLOWS_SQL, [CASE, ADMIN_NO_KEY, 'case.view_case']);
+        expect(db.executeRef).not.toHaveBeenCalled();
+    });
+
+    it('a Case Admin with View case on (Edit case details off) reads all three', async () => {
+        for (const [route, qs] of reads) await get(route, ADMIN_VIEW_ONLY, qs).expect(200);
+        expect(db.executeRef).toHaveBeenCalledTimes(3);
+    });
+
+    it('the super admin is not asked for View case (unchanged)', async () => {
+        for (const [route, qs] of reads) await get(route, SUPER, qs).expect(200);
+        expect(db.rowQuery.mock.calls.map(([sql]) => sql)).not.toContain(CASE_ALLOWS_SQL);
     });
 });

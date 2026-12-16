@@ -52,6 +52,9 @@ const KEYDATE_INPUT_SQLSTATES = new Set(['23514', '22001', '23502']);
 const KEYDATE_INPUT_MESSAGE = /violates check constraint|value too long for type|violates not-null constraint/i;
 
 const caseAdminRequired = () => new ForbiddenException({ msg: -1, value: 'Case Admin rights required' });
+/** CaseViewMiddleware's own 403 body (modules/case/case-card.middleware.ts), so the app reads both refusals alike. */
+const viewCaseDenied = () =>
+    new ForbiddenException({ message: 'You do not have permission to view this case.', cCode: 'permission_denied', cKey: VIEW_CASE });
 const keyDatesLocked = () => new ForbiddenException({ msg: -1, value: 'You cannot edit key dates in this case' });
 const tryAgain = () => new ServiceUnavailableException({ msg: -1, value: 'Try again' });
 const keyDateNotFound = () => new NotFoundException({ msg: -1, value: 'Key date not found' });
@@ -161,7 +164,9 @@ function isKeyDateInputError(error: unknown): boolean {
  * case, read by et_case_overview_summary. The function trusts the scope it is given, so the scope is decided here
  * from the signed-in user only (JwtMiddleware's nMasterid and isAdmin), never from the request:
  *  - super admin: the whole case (every team), whatever team rows they also have (Review Focus 5);
- *  - Case Admin of the case (active row) whose access has not ended: the case, and the work of their own active teams;
+ *  - Case Admin of the case (active row) whose access has not ended and who has View case on (final review FI1: the
+ *    case read next to the Overview needs it too; refused with CaseViewMiddleware's own body): the case, and the work
+ *    of their own active teams;
  *  - anyone else: 403 before the function runs.
  * Hard rule (2026-10-06): a team never sees another team's work, not even as counts. The work rows are filtered to
  * the scope's teams again after the function (second guard). A failed read is 503 "Try again"; no database text leaves.
@@ -203,6 +208,8 @@ export class CaseOverviewService {
             // app says the same thing (Task 2 review N1).
             throw caseAccessException({ kind: 'ended', nCaseid: caseId.toLowerCase() }) ?? caseAdminRequired();
         }
+        // After the ended check, so an ended person is told their access ended (final review FI1).
+        if (!(await this.allows(caseId, userId, VIEW_CASE))) throw viewCaseDenied();
         const teams = await callerTeamsOf(this.rows, caseId, userId);
         return { scope: 'team', teamIds: [...teams].sort() };
     }

@@ -1,7 +1,8 @@
 import { isCaseAdmin } from '@app/global/middleware/case.admin.middleware';
 import { CASE_ADMIN_ROLE_ID } from '@app/permissions';
-import { CaseEditMiddleware, EDIT_CASE_DETAILS, VIEW_CASE, caseAllows } from '../../modules/case/case-card.middleware';
-import { CASE_ADMIN_ROW_SQL, CASE_ALLOWS_SQL, CaseOverviewService } from './case-overview.service';
+import { CALLER_TEAMS_SQL } from '@app/permissions';
+import { CaseEditMiddleware, CaseViewMiddleware, EDIT_CASE_DETAILS, VIEW_CASE, caseAllows } from '../../modules/case/case-card.middleware';
+import { CASE_ACCESS_ENDED_SQL, CASE_ADMIN_ROW_SQL, CASE_ALLOWS_SQL, CaseOverviewService } from './case-overview.service';
 
 /*
  * Task 5 fix round 1 (review finding, Important). CaseOverviewService reads the Case Admin role and et_my_case_allows
@@ -119,5 +120,57 @@ describe('canEditKeyDates has the rights of editing the case details (D2 ruling,
     expect((await keyDateEditDecision({ role: true, keys: [EDIT_CASE_DETAILS, VIEW_CASE] })).allowed).toBe(true);
     expect((await keyDateEditDecision({ role: true, keys: [EDIT_CASE_DETAILS] })).allowed).toBe(false);
     expect((await keyDateEditDecision({ role: false, keys: [EDIT_CASE_DETAILS, VIEW_CASE] })).allowed).toBe(false);
+  });
+});
+
+/*
+ * Final review FI1: the Overview reads (summary, changes, key dates) need View case for a Case Admin, as the case read
+ * next to them on the board does (GET case/casedetail behind CaseViewMiddleware). The refusal must be that
+ * middleware's own 403 body, so the app shows the same "no permission to view" state for both.
+ */
+describe('Overview reads refuse like CaseViewMiddleware (final review FI1)', () => {
+  /** CaseViewMiddleware's decision and body for a Case Admin read of the case (not a super admin). */
+  async function viewMiddleware(answer: Answer): Promise<{ allowed: boolean; body: unknown }> {
+    const { db } = recordingDb(answer);
+    const res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
+    const next = jest.fn();
+    await new CaseViewMiddleware(db).use({ query: { nCaseid: CASE, nMasterid: USER } } as never, res as never, next);
+    return { allowed: next.mock.calls.length === 1, body: res.json.mock.calls[0]?.[0] };
+  }
+  /** scopeOf's decision and thrown body for the same person whose access has not ended. */
+  async function overviewScope(answer: Answer): Promise<{ allowed: boolean; body: unknown }> {
+    const rowQuery = jest.fn(async (sql: string, params: unknown[]) => {
+      if (sql === CASE_ACCESS_ENDED_SQL) return { success: true, data: [{ bEnded: false }] };
+      if (sql === CALLER_TEAMS_SQL) return { success: true, data: [] };
+      return (recordingDb(answer).db as { rowQuery: (s: string, p: unknown[]) => Promise<unknown> }).rowQuery(sql, params);
+    });
+    try {
+      await new CaseOverviewService({ rowQuery } as never).scopeOf(CASE, USER, false);
+      return { allowed: true, body: undefined };
+    } catch (e) {
+      return { allowed: false, body: (e as { getResponse(): unknown }).getResponse() };
+    }
+  }
+
+  it('a Case Admin with View case off: both refuse, with the same body', async () => {
+    for (const keys of [[], [EDIT_CASE_DETAILS]]) {
+      const mw = await viewMiddleware({ role: true, keys });
+      const ov = await overviewScope({ role: true, keys });
+      expect(mw.allowed).toBe(false);
+      expect(ov.allowed).toBe(false);
+      expect(ov.body).toEqual(mw.body);
+    }
+  });
+
+  it('a Case Admin with View case on: both let them in', async () => {
+    for (const keys of [[VIEW_CASE], [EDIT_CASE_DETAILS, VIEW_CASE]]) {
+      expect((await viewMiddleware({ role: true, keys })).allowed).toBe(true);
+      expect((await overviewScope({ role: true, keys })).allowed).toBe(true);
+    }
+  });
+
+  it('not a Case Admin: both refuse (the Overview with its own Case Admin body)', async () => {
+    expect((await viewMiddleware({ role: false, keys: [VIEW_CASE] })).allowed).toBe(false);
+    expect((await overviewScope({ role: false, keys: [VIEW_CASE] })).allowed).toBe(false);
   });
 });
