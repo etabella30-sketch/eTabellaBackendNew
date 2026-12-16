@@ -1,5 +1,9 @@
 -- =====================================================================================================================
--- NOT APPLIED. Waits for the owner's yes before it runs on etabella_tech_uuid (Vultr, 3.0 production).
+-- APPLIED on etabella_tech_uuid (Vultr, 3.0 production) 2026-12-16 11:00:45 IST on the owner's "Apply on prod",
+-- file as of commit dce62920a (md5 be2a9050). Before: none of the 4 names existed; after: old et_activity_bundledata
+-- (980890f6) and et_case_bundle_sizes (0261e74e) unchanged, row counts unchanged (SectionMaster 664, BundleMaster
+-- 27147, BundleDetail 304545, BMPermission 1418, BDPermission 1506). Two dry runs in rolled-back transactions first.
+-- Unused until the new coreapi is deployed.
 --
 -- Finding S1 (2026-12-16; owner: Option B, D1-D3 (a); write-up S1-caseactivity-counts-findings-2026-12-16.md in the
 -- session notes): Case Home's figures (GET coreapi caseactivity/getBundledata, getBundlesizes, getStoragedata) were
