@@ -5,7 +5,7 @@
 -- carry production's folder triggers (fn_bundle_parent_move, fn_bundle_filecount_bd_change) and count columns.
 -- Everything is rolled back. One PASS / FAIL line per case; stops on any FAIL.
 --
--- Case ids: XB1-0 (seed is consistent), XB1-1..XB1-8. Every case also checks that nHierarchyDepth, nFileCount and
+-- Case ids: XB1-0 (seed is consistent), XB1-1..XB1-8, XB1-9 (hides follow the move). Every case also checks that nHierarchyDepth, nFileCount and
 -- nFileCountDescendant of every folder equal a full recount (pg_temp.bad_counts() = 0).
 -- Seed (section MB shared, CB private of user 0a..01, CO shared):
 --   MB: A fb..01 > A1 fb..02 > A1a fb..03 ; B fb..04 (top)       documents: dA (A), dA1 (A1), dA1a-1/-2 (A1a), dB (B)
@@ -173,6 +173,15 @@ SELECT pg_temp.allowed('XB1-7 Admin Move of two folders (one with a sub-folder) 
 SELECT pg_temp.allowed('XB1-8 Admin Move of a folder without sub-folders into another folder (worked before; unchanged)',
   $op$SELECT pg_temp.move('["fb000000-0000-4000-8000-000000000003"]', '5e000000-0000-4000-8000-000000000001', 'fb000000-0000-4000-8000-000000000004')$op$,
   $c$SELECT pg_temp.at('03', '04', '01', 1) AND pg_temp.at('02', '01', '01', 1)$c$);
+SELECT pg_temp.allowed('XB1-9 hides follow the move: users hidden from the folder left (A) or the destination (B) stay hidden from the moved folder and its sub-folder, nobody else',
+  $op$INSERT INTO public."BMPermission" ("nUserid", "nBundleid") VALUES
+        ('0a000000-0000-4000-8000-000000000002', 'fb000000-0000-4000-8000-000000000001'),
+        ('0a000000-0000-4000-8000-000000000003', 'fb000000-0000-4000-8000-000000000004');
+      SELECT pg_temp.move('["fb000000-0000-4000-8000-000000000002"]', '5e000000-0000-4000-8000-000000000001', 'fb000000-0000-4000-8000-000000000004')$op$,
+  $c$SELECT pg_temp.at('02', '04', '01', 1) AND pg_temp.at('03', '02', '01', 2)
+        AND (SELECT array_agg(right("nUserid"::text, 2) || '>' || right("nBundleid"::text, 2) ORDER BY "nUserid", "nBundleid")
+               FROM public."BMPermission" WHERE "nBundleid" IN ('fb000000-0000-4000-8000-000000000002', 'fb000000-0000-4000-8000-000000000003'))
+            = ARRAY['02>02', '02>03', '03>02', '03>03']$c$);
 
 SELECT CASE WHEN ok THEN 'PASS' ELSE 'FAIL' END AS result, id, CASE WHEN ok THEN '' ELSE info END AS got FROM xb1_result ORDER BY id;
 DO $t$ DECLARE n int; BEGIN
