@@ -1,4 +1,5 @@
 import { DbService } from '@app/global/db/pg/db.service';
+import { describeFirebaseServiceAccountProblem, loadFirebaseServiceAccount } from '@app/global/utility/firebase/firebase-service-account';
 import { notificationCopy, notificationTarget, notificationUuid } from '@app/global/utility/notifications/notification-message';
 import { ACT } from '@app/global/utility/module-permission/activity-keys';
 import { CASE_KEY_SQL } from '@app/global/utility/module-permission/case-keys';
@@ -7,7 +8,7 @@ import * as admin from 'firebase-admin';
 import { notificationReq, notificationRes } from '../../interfaces/notification.interface';
 import { Server } from 'socket.io';
 
-const serviceAccount = require('../../../../../etabella-firebase.json');
+// FB1 (2026-12-16): the Firebase key is read when the service starts, never require()d: webpack would copy it into main.js.
 
 // "jTarget" stores the requested target ($14), not the resolved one: nt_resolve_target downgrades a Mark on a LIVE
 // session to the case, and storing that froze the downgrade after the session ended (RT QA 2026-11-02 R3). The
@@ -36,9 +37,14 @@ export class NotificationService {
   private readonly logger = new Logger(NotificationService.name);
 
   constructor(private readonly db: DbService) {
+    const key = loadFirebaseServiceAccount();
+    if (!key.ok) {
+      this.logger.warn(`${describeFirebaseServiceAccountProblem(key)} Push notifications are unavailable; the inbox remains enabled`);
+      return;
+    }
     try {
       if (!admin.apps.length) admin.initializeApp({
-        credential: admin.credential.cert(serviceAccount as admin.ServiceAccount),
+        credential: admin.credential.cert(key.account as admin.ServiceAccount),
         databaseURL: 'https://etabella-fcm.firebaseio.com',
       });
     } catch { this.logger.warn('Push notifications are unavailable; the inbox remains enabled'); }

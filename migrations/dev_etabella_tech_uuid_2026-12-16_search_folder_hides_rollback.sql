@@ -1,24 +1,27 @@
 -- =====================================================================================================================
 -- ROLLBACK of dev_etabella_tech_uuid_2026-12-16_search_folder_hides.sql (finding S2, Phase 1 = search).
--- Puts back the et_bundledetail_search body of the 2026-12-15 search migration (md5 c44ef437711e32ae2b9b5ff09ddf6fe6) and drops
+-- Puts back the et_bundledetail_search body of the 2026-12-15 search migration (md5 without CRs b3efceeb93f6091c84cb3a6605421756) and drops
 -- the two helpers that script added (et_hidden_folder_ids, et_section_visible; nothing else uses them). No table, no
--- row is touched. Refuses to run unless the body in place is this fix's (md5 5e9c4b2493d643e63e93886edfe0a597) or already the old
--- one. Search then leaks hidden folders and private sections again (S2): roll back only with the owner's yes.
+-- row is touched. Refuses to run unless the body in place is this fix's (md5 without CRs a10cb75bcc86dbf8c780bd75bdaea8ed, =
+-- production since 2026-12-16 13:52 IST) or already the old one. md5s are compared with carriage returns removed (psql on
+-- Linux keeps the CRs of a CRLF checkout, psql on Windows drops them); tested on production inside a rolled-back
+-- transaction by the S1 session (S2-phase1-rollback-prod-tested.sql in the notes folder, same guard). Search then leaks hidden folders and private sections again (S2): roll back only with the owner's yes.
 -- =====================================================================================================================
+
+\set ON_ERROR_STOP on
+BEGIN;
 
 DO $guard$
 BEGIN
   IF current_database() NOT IN ('etabella_tech_uuid', 'etabella_rg', 'etabella') AND current_database() NOT LIKE 'etabella\_scratch\_s2%' THEN
     RAISE EXCEPTION 'This script is for the eTabella 3.0 database (etabella_tech_uuid); it refuses to run on "%".', current_database();
   END IF;
-  IF (SELECT md5(pg_get_functiondef(p.oid)) FROM pg_proc p
-       WHERE p.proname = 'et_bundledetail_search' AND p.pronamespace = 'public'::regnamespace) NOT IN ('c44ef437711e32ae2b9b5ff09ddf6fe6', '5e9c4b2493d643e63e93886edfe0a597') THEN
+  IF (SELECT md5(replace(pg_get_functiondef(p.oid), E'\r', '')) FROM pg_proc p
+       WHERE p.proname = 'et_bundledetail_search' AND p.pronamespace = 'public'::regnamespace) NOT IN ('b3efceeb93f6091c84cb3a6605421756', 'a10cb75bcc86dbf8c780bd75bdaea8ed') THEN
     RAISE EXCEPTION 'et_bundledetail_search is neither the S2 body nor the one before it; nothing changed.';
   END IF;
 END
 $guard$;
-
-BEGIN;
 
 CREATE OR REPLACE FUNCTION public.et_bundledetail_search(parameter json, ref1 refcursor)
  RETURNS SETOF refcursor

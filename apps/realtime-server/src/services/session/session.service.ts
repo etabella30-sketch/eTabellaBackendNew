@@ -809,7 +809,9 @@ export class SessionService implements OnApplicationBootstrap {
      * Case-scoped reads (casedetail, sectiondetail, bundle, filedata, getDocinfo): a global admin or a
      * member of the case the row belongs to (TeamRelation). Anyone else gets the route's own empty
      * answer and no SP runs (et_get_filedata would also write a RecentFiles row). Neither frontend
-     * calls these on realtime-server; the venue app serves its own copies.
+     * calls these on realtime-server; the venue app serves its own copies. With DOC_ACCESS_GUARD_ENABLED
+     * 'true', filedata and docinfobytab also ask the open-document gate (callerCanOpenFile, S2 Phase 2);
+     * getDocinfo needs none: et_individual_doc_info leaves out documents the caller may not see.
      */
 
     async caseDetailAsCaller(query: caseDetailSEC, user: RealtimeUser | undefined): Promise<any> {
@@ -836,7 +838,36 @@ export class SessionService implements OnApplicationBootstrap {
         const byTab = body?.cTab !== undefined && body?.cTab !== null && String(body.cTab) !== '';
         const nCaseid = byTab ? body?.nCaseid : () => caseOf(this.db, CASE_OF_BUNDLE_DETAIL_SQL, body?.nBundledetailid);
         if (!(await callerIsOnCase(this.db, user, nCaseid))) return [];
+        if (this.docAccessGuard && !(await this.callerCanOpenFile(user, body))) return [];
         return this.getFiledata(body);
+    }
+
+    /**
+     * S2 Phase 2 (2026-12-16): DOC_ACCESS_GUARD_ENABLED 'true', the switch coreapi reads for bundles/filedata, also turns
+     * on the open-document gate for session/filedata and session/docinfobytab. Anything else is off.
+     */
+    private get docAccessGuard(): boolean {
+        return typeof this.config?.get === 'function' && this.config.get('DOC_ACCESS_GUARD_ENABLED') === 'true';
+    }
+
+    /**
+     * et_can_access_filedata for the token user about the document(s) the reader SP would return: by tab within nCaseid
+     * when cTab is set (et_get_filedata's rule; the gate requires every document with that tab to be open), else by id.
+     * Only an answer row with allowed === true opens; a failed or thrown call, or any other answer, refuses. Runs after
+     * the case-membership check, also for a global admin (a file hide binds a super admin too).
+     */
+    private async callerCanOpenFile(user: RealtimeUser | undefined, q: { nBundledetailid?: string; cTab?: string; nCaseid?: string } | undefined): Promise<boolean> {
+        const byTab = q?.cTab !== undefined && q?.cTab !== null && String(q.cTab) !== '';
+        const params = byTab
+            ? { nMasterid: user?.userId, cTab: q.cTab, nCaseid: q?.nCaseid }
+            : { nMasterid: user?.userId, nBundledetailid: q?.nBundledetailid };
+        try {
+            const res = await this.db.executeRef('can_access_filedata', params);
+            return res?.success === true && res.data?.[0]?.[0]?.allowed === true;
+        } catch (error) {
+            this.failureLog.warn(`can_access_filedata failed: ${(error as Error)?.message ?? error}`);
+            return false;
+        }
     }
 
     async getDocinfoAsCaller(query: DocinfoReq, user: RealtimeUser | undefined): Promise<any> {
@@ -853,6 +884,7 @@ export class SessionService implements OnApplicationBootstrap {
      */
     async getDocInfobyTabAsCaller(query: DocInfoReq, user: RealtimeUser | undefined): Promise<DocInfoRes> {
         if (!(await callerIsOnCase(this.db, user, query?.nCaseid))) return { msg: -1, value: 'Failed to fetch' };
+        if (this.docAccessGuard && !(await this.callerCanOpenFile(user, query))) return { msg: -1, value: 'Failed to fetch' };
         return this.getDocInfobyTab(query);
     }
 

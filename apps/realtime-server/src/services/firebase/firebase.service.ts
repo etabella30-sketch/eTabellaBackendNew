@@ -1,10 +1,10 @@
 
 import { DbService } from '@app/global/db/pg/db.service';
+import { describeFirebaseServiceAccountProblem, loadFirebaseServiceAccount } from '@app/global/utility/firebase/firebase-service-account';
 import { SchedulerService } from '@app/global/utility/scheduler/scheduler.service';
 import { Inject, Injectable, OnApplicationBootstrap } from '@nestjs/common';
 import * as admin from 'firebase-admin';
 import { Server } from 'socket.io';
-// import serviceAccount from './../../../../../etabella-firebase.json'; //
 
 class notificationRes {
   msg: number;
@@ -12,7 +12,7 @@ class notificationRes {
   nNTid: any;
 }
 
-const serviceAccount = require('../../../../../etabella-firebase.json');
+// FB1 (2026-12-16): the key is read when the service starts, never require()d: webpack would copy it into main.js.
 @Injectable()
 export class FirebaseService implements OnApplicationBootstrap {
   private notificationList: any = [];
@@ -20,20 +20,17 @@ export class FirebaseService implements OnApplicationBootstrap {
   constructor(private db: DbService, @Inject('WEB_SOCKET_SERVER') private ios: Server, private schedulerService: SchedulerService) {
     console.log('\n\r\n\rFIrebase Service Initiated');
     try {
-      if (
-        serviceAccount &&
-        typeof serviceAccount.private_key === 'string' &&
-        serviceAccount.private_key.includes('-----BEGIN PRIVATE KEY-----')
-      ) {
+      const key = loadFirebaseServiceAccount();
+      if (key.ok) {
         admin.initializeApp({
-          credential: admin.credential.cert(serviceAccount as admin.ServiceAccount),
+          credential: admin.credential.cert(key.account as admin.ServiceAccount),
           databaseURL: "https://etabella-fcm.firebaseio.com",
         });
         this.firebaseEnabled = true;
         console.log('Firebase initialized.');
       } else {
         this.firebaseEnabled = false;
-        console.warn('Firebase not initialized: missing or invalid `private_key` in etabella-firebase.json.');
+        console.warn(describeFirebaseServiceAccountProblem(key));
       }
     } catch (err) {
       this.firebaseEnabled = false;
