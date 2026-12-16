@@ -1,0 +1,9 @@
+# eTabella OCR worker (Phase 1, 12-16). Pinned: ocr_engine.py uses OCRmyPDF's internal RapidOCR reader and text
+# renderer, so an upgrade must re-run tests/ before it ships. System packages: tesseract-ocr (5.x) + eng.
+PyMuPDF==1.26.4
+ocrmypdf==17.15.1
+rapidocr==3.10.1
+onnxruntime==1.32.0
+Pillow
+# tests
+pytest==9.1.1

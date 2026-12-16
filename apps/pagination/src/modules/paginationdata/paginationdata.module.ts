@@ -14,6 +14,7 @@ import { CaseAdminMiddleware } from '@app/global/middleware/case.admin.middlewar
 import { DeleteProcessor } from '../../processor/filedelete.process';
 import { EventLogService } from '@app/global/utility/event-log/event-log.service';
 import { PaginationCaseAdminMiddleware } from '../../auth/pagination-access';
+import { OcrRepaginateService } from '../../services/ocr-repaginate/ocr-repaginate.service';
 
 @Module({
     imports: [SharedModule, KafkaModule.register('etabella-pagination', 'pagination-group'),
@@ -44,7 +45,8 @@ import { PaginationCaseAdminMiddleware } from '../../auth/pagination-access';
     ],
     controllers: [PaginationdataController],
     // EventLogService: the shared log_insert helper; the stop route records who stopped which job (Task 21).
-    providers: [PaginationdataService, UtilityService, LogService, paginationProcessor, PaginateService, DeleteProcessor, EventLogService]
+    // OcrRepaginateService: files OCR'd after pagination get their stamp again (OCR 2026-12-16, D11 a).
+    providers: [PaginationdataService, UtilityService, LogService, paginationProcessor, PaginateService, DeleteProcessor, EventLogService, OcrRepaginateService]
 })
 export class PaginationdataModule implements NestModule {
     configure(consumer: MiddlewareConsumer) {

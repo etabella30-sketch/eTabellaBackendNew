@@ -408,12 +408,10 @@ export class PaginateService {
 
       }
 
+      // OCR D11 (a): a searchable OCR copy is stamped instead of the original, and is never deleted afterwards.
+      await this.applyOcrVersion(element);
       console.log('element', element)
-      const s3Params = {
-        Bucket: this.configService.get('DO_SPACES_BUCKET_NAME'),
-        Key: element.cPath,
-        VersionId: element.cFVer || 'null'
-      };
+      const s3Params = this.downloadParams(element);
       console.log('s3Params param for download', JSON.stringify(s3Params));
       // console.log(`DOWNLOAD START:${nPtaskid} `, nMasterid, nLogid, s3Params, originalFileName, tempFilePath);
       const failure = this.failBeforeDownload(element);
@@ -430,6 +428,51 @@ export class PaginateService {
       //   break;
       // }
     }
+  }
+
+  /**
+   * OCR 2026-12-16, decision D11 (a). A file OCR'd by the new worker has its searchable copy as a storage version of
+   * the same key (BDAttributes.cOcrVer). Pagination stamps that copy when storage still has it (so the stamped file
+   * stays searchable) and keeps it when old versions are removed. When the lookup fails it is not known whether such a
+   * copy exists, so no old version of this file is deleted at all (one extra version stays; nothing is lost); the
+   * same while an OCR job is writing the file (bOcrBusy).
+   * Sets on the element: cBaseVer (version to stamp), keepVersions, bKeepAllVersions.
+   */
+  async applyOcrVersion(element: Record<string, any>): Promise<void> {
+    const state = await this.ocrVersionState(element?.nID);
+    if (!state.ok || state.busy) element['bKeepAllVersions'] = true;
+    const ocr = state.cOcrVer;
+    if (!ocr) return;
+    element['keepVersions'] = [ocr];
+    const all = await this.getAllVersion(element.cPath);
+    if (all?.some((v) => v.VersionId === ocr)) {
+      element['cBaseVer'] = ocr;
+    } else {
+      this.logService.error(`OCR copy ${ocr} of ${element?.nID} is not in storage; the original is stamped`, this.logApp);
+    }
+  }
+
+  /** A file's OCR copy (et_ocr3_versions): ok false when the lookup failed; busy when an OCR job is writing the file. */
+  async ocrVersionState(nID: unknown): Promise<{ ok: boolean; cOcrVer: string | null; busy: boolean }> {
+    try {
+      const res = await this.db.executeRef('ocr3_versions', { nBundledetailid: nID });
+      if (!res?.success) throw new Error(res?.error || 'no answer');
+      const row = res.data?.[0]?.[0];
+      const ocr = row?.['cOcrVer'] && row['cOcrVer'] !== 'null' ? String(row['cOcrVer']) : null;
+      return { ok: true, cOcrVer: ocr, busy: row?.['bOcrBusy'] === true };
+    } catch (error) {
+      this.logService.error(`OCR version lookup failed for ${nID}; no old version will be deleted: ${error?.message ?? error}`, this.logApp);
+      return { ok: false, cOcrVer: null, busy: false };
+    }
+  }
+
+  /** The storage version pagination downloads and stamps: the OCR copy when set, else the original ('null' = unversioned). */
+  downloadParams(element: Record<string, any>): { Bucket: string; Key: string; VersionId: string } {
+    return {
+      Bucket: this.DO_SPACES_BUCKET_NAME,
+      Key: element.cPath,
+      VersionId: element['cBaseVer'] || element.cFVer || 'null',
+    };
   }
 
   /** Why a file fails before it is even downloaded, or null: no tab reference, or its exhibit number unreadable. */
@@ -539,7 +582,13 @@ export class PaginateService {
       return false;
     }
     this.logService.log(`Upload success: ${nID}`, logApp);
-    const lastVersion = await this.removeOldVersion(cPath);
+    // OCR D11 (a): checked again here, just before old versions go, so an OCR copy saved while this file was being
+    // stamped (or an OCR job writing it now) is never deleted.
+    const state = await this.ocrVersionState(nID);
+    const keep = [...(job.element?.['keepVersions'] ?? [])];
+    if (state.cOcrVer && !keep.includes(state.cOcrVer)) keep.push(state.cOcrVer);
+    const keepAll = job.element?.['bKeepAllVersions'] === true || !state.ok || state.busy;
+    const lastVersion = await this.removeOldVersion(cPath, keep, keepAll);
     this.logService.log(`update progress C : ${nID}`, logApp);
     await this.update_progress(nPtaskid, nMasterid, nLogid, job.element, 'C', lastVersion);
     return true;
@@ -688,7 +737,11 @@ export class PaginateService {
 
   }
 
-  async removeOldVersion(s3Path: string): Promise<string> {
+  /**
+   * Deletes the versions between the original (oldest) and the newest, except those in `keep` (OCR D11 a: the OCR
+   * copy). `keepAll` deletes nothing. Answers the newest version id.
+   */
+  async removeOldVersion(s3Path: string, keep: string[] = [], keepAll = false): Promise<string> {
     try {
       console.log('Fetching veriosn', s3Path)
       if (!s3Path) {
@@ -709,8 +762,9 @@ export class PaginateService {
       }
       // let res = await this.db.executeRef('upload_update_fver', { cFVer: version, nBundledetailid });
       console.log('versions', versions)
+      const kept = new Set((keep ?? []).filter((k) => !!k));
       versions.forEach((element, index) => {
-        if (versions.length != (index + 1)) {
+        if (!keepAll && versions.length != (index + 1) && !kept.has(element)) {
           // Not awaited (as before), but a failed delete must not become an unhandled rejection.
           this.deleteSpecificVersion(element, s3Path).catch(() => undefined)
         }
