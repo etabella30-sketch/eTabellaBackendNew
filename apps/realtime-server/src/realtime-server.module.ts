@@ -2,6 +2,7 @@ import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
 import { APP_INTERCEPTOR } from '@nestjs/core';
 import { CaseSaveTransactionInterceptor } from '@app/global/interceptor/case-save-transaction.interceptor';
 import { CaseAccessInterceptor, CaseAccessModule } from '@app/global/case-access';
+import { documentLinkSignerFromEnv } from '@app/global/utility/filesystem/document-link-signer';
 
 import { RealtimeServerController } from './realtime-server.controller';
 import { CaseModeController } from './controllers/case-mode/case-mode.controller';
@@ -119,8 +120,9 @@ import {
     CommentsHttpModule.register({ operations: CommentsService, mount: 'box' }),
     // bundles/* (the Evidence tree, folder documents and search, the section index, one file's data) exist here for the
     // venue box's DocLink picker and document dock (shared-libraries plan Phase 10c, D12): DocumentsController over
-    // DocumentsService, the same reads coreapi serves; the file access gate follows coreapi's DOC_ACCESS_GUARD_ENABLED.
-    DocumentsHttpModule.register({ operations: DocumentsService, fileAccessGuard: process.env.DOC_ACCESS_GUARD_ENABLED === 'true' }),
+    // DocumentsService, the same reads coreapi serves; the file access gate follows coreapi's DOC_ACCESS_GUARD_ENABLED,
+    // and signed document links coreapi's DOC_SIGNED_URLS (signed-doc-links plan, Phase 2; issued only with the gate on).
+    DocumentsHttpModule.register({ operations: DocumentsService, fileAccessGuard: process.env.DOC_ACCESS_GUARD_ENABLED === 'true', linkSigner: documentLinkSignerFromEnv(process.env) }),
     ScheduleModule.forRoot(),
     KafkaSharedModule,
     // KafkaModule.register('etabella-realtimeserver', 'realtimeserver-group'),
