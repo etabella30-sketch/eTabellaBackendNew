@@ -147,7 +147,13 @@ export class DocumentsService implements DocumentsOperations {
 
   async fileData(caller: Caller, query: FileDataFields): Promise<unknown> {
     if (this.fileAccessGuard) {
-      const gate = await this.sp.call<{ allowed?: unknown }>(DOCUMENTS_SP.fileAccess, { nMasterid: caller.userId, nBundledetailid: query.nBundledetailid });
+      // Ask about the document(s) et_get_filedata will return: it reads by tab within nCaseid whenever
+      // coalesce(cTab,'') != '' (a blank-but-set tab too), else by id (S2 Phase 2, 2026-12-16).
+      const byTab = typeof query.cTab === 'string' && query.cTab !== '';
+      const params = byTab
+        ? { nMasterid: caller.userId, cTab: query.cTab, nCaseid: query.nCaseid }
+        : { nMasterid: caller.userId, nBundledetailid: query.nBundledetailid };
+      const gate = await this.sp.call<{ allowed?: unknown }>(DOCUMENTS_SP.fileAccess, params);
       // coreapi read the first cursor's first row, or the cursor itself as a row: `allowed` true either way.
       const first: unknown = gate.ok === false ? null : gate.cursors[0];
       const row = Array.isArray(first) ? first[0] : first;

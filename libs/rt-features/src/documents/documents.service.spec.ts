@@ -98,6 +98,20 @@ describe('DocumentsService (the live executor)', () => {
     await expect(failedGate.service.fileData(caller, { nBundledetailid: CONFORMANCE_FILE })).resolves.toEqual({ msg: -1, value: FILE_NOT_ACCESSIBLE });
   });
 
+  it('fileData with the gate on and a tab: the gate is asked about the tab in the case et_get_filedata will search', async () => {
+    const answers = { [DOCUMENTS_SP.fileAccess]: { ok: true, cursors: [[{ allowed: true }]] }, [DOCUMENTS_SP.fileData]: { ok: true, cursors: [[FILE_ROW]] } } as const;
+    // A tab makes et_get_filedata read by tab within nCaseid (coalesce(cTab,'') != '', so a blank-but-set tab too):
+    // asking the gate about the id instead would let an open id carry a hidden document's tab (S2 Phase 2, 2026-12-16).
+    for (const cTab of ['D-14', '  ']) {
+      const w = world(answers, { fileAccessGuard: true });
+      await w.service.fileData(caller, { nBundledetailid: CONFORMANCE_FILE, cTab, nCaseid: CONFORMANCE_CASE });
+      expect(w.calls[0]).toEqual([DOCUMENTS_SP.fileAccess, { nMasterid: CONFORMANCE_CALLER, cTab, nCaseid: CONFORMANCE_CASE }, undefined]);
+    }
+    const empty = world(answers, { fileAccessGuard: true });
+    await empty.service.fileData(caller, { nBundledetailid: CONFORMANCE_FILE, cTab: '', nCaseid: CONFORMANCE_CASE });
+    expect(empty.calls[0]).toEqual([DOCUMENTS_SP.fileAccess, { nMasterid: CONFORMANCE_CALLER, nBundledetailid: CONFORMANCE_FILE }, undefined]);
+  });
+
   it('a failed call is upstream with what the SP said', async () => {
     const w = world({ [DOCUMENTS_SP.folderSearch]: { ok: false, error: 'db said no' } });
     await expect(w.service.folderSearch(caller, { nCaseid: CONFORMANCE_CASE, cSearch: 'x' })).rejects.toMatchObject({ code: 'upstream', message: DOCUMENTS_FAILED, detail: { error: 'db said no' } });
