@@ -1,5 +1,8 @@
 -- =====================================================================================================================
--- NOT APPLIED on etabella_tech_uuid (3.0 production). Applied only on the isolated test stack until the owner says so.
+-- APPLIED on production (etabella_tech_uuid) 2026-12-16 18:18:45 IST, on the owner's yes in chat ("Apply migrations 16d to
+-- 16g on production"), in order 16d, 16e, 16f, 16g, after a read-only check (no OCR objects yet; et_process_* = the
+-- 2026-12-15 bodies; catalogue 186 rows). File applied = this script as committed in e4045eec3 (LF, file md5 31072781...),
+-- psql exit 0, one transaction. Also on the isolated test stack.
 --
 -- OCR worker, Phase 1 (plan qa-reports/ocr-cpu-2026-12-16/PHASE1.md; owner 2026-12-16 "Yes, start Phase 1",
 -- "Yes, (a) + paused"). The new OCR worker (assets/pythons/ocr) takes its work from these tables, one document at a

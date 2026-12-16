@@ -1,6 +1,9 @@
 -- 2026-12-16f_run_ocr_permission.up.sql
 --
--- NOT APPLIED on etabella_tech_uuid (3.0 production). Applied only on the isolated test stack until the owner says so.
+-- APPLIED on production (etabella_tech_uuid) 2026-12-16 18:19:22 IST, on the owner's yes in chat ("Apply migrations 16d to
+-- 16g on production"), in order 16d, 16e, 16f, 16g, after a read-only check (no OCR objects yet; et_process_* = the
+-- 2026-12-15 bodies; catalogue 186 rows). File applied = this script as committed in 83e2d2c4d (LF, file md5 1af17a45...),
+-- psql exit 0, one transaction. Also on the isolated test stack.
 --
 -- OCR Phase 2 (plan qa-reports/ocr-cpu-2026-12-16/PHASE2.md, K1; owner 2026-12-16 "Yes, start Phase 2"): the role
 -- pages (global roles on /admin/roles and case roles on a case's "Roles & permissions") offer "Run OCR on existing
