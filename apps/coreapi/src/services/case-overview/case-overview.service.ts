@@ -5,7 +5,7 @@ import type { RowQuery } from '@app/api-kernel';
 import { DbService } from '@app/global/db/pg/db.service';
 import { caseAccessException } from '@app/global/case-access';
 import { CASE_ADMIN_ROLE_ID, callerTeamsOf, isUuidText } from '@app/permissions';
-import { EDIT_CASE_DETAILS } from '../../modules/case/case-card.middleware';
+import { EDIT_CASE_DETAILS, VIEW_CASE } from '../../modules/case/case-card.middleware';
 import { teamsOfCase } from '../team/team-case-scope';
 import {
     CASE_KEYDATE_LIST_SP, CASE_KEYDATE_REMOVE_SP, CASE_KEYDATE_SAVE_SP, CASE_OVERVIEW_SUMMARY_SP, KEYDATE_FIRST_DAY,
@@ -19,14 +19,15 @@ export const CASE_ACCESS_ENDED_SQL = `SELECT public.et_case_access_ended($1::uui
 /**
  * $1 = case, $2 = user, $3 = CASE_ADMIN_ROLE_ID: a row when the user holds the Case Admin role on an ACTIVE row of the
  * case. isCaseAdmin()'s own query, read here so that a failed read is told apart from "not a Case Admin" (503, not 403;
- * Task 2 review N2). isCaseAdmin() itself is unchanged for its other callers.
+ * Task 2 review N2). isCaseAdmin() itself is unchanged for its other callers. case-overview.sql-parity.spec.ts runs the
+ * real isCaseAdmin() and fails if its query or parameter order ever differs from this copy.
  */
 export const CASE_ADMIN_ROW_SQL = `SELECT 1 FROM "TeamRelation" WHERE "nCaseid" = $1 AND "nUserid" = $2 AND "nRoleid" = $3 AND "cStatus" = 'A'`;
 
 /**
  * $1 = case, $2 = user, $3 = key: caseAllows()'s query. et_my_case_allows is true for a super admin, otherwise when the
  * case exists, is not archived, the access has not ended and the key is on for the person. Read here for the same N2
- * reason: caseAllows() answers false on a failed read.
+ * reason: caseAllows() answers false on a failed read. Pinned to caseAllows() by case-overview.sql-parity.spec.ts.
  */
 export const CASE_ALLOWS_SQL = 'SELECT public.et_my_case_allows($1::uuid, $2::uuid, $3) AS ok';
 
@@ -198,16 +199,22 @@ export class CaseOverviewService {
     }
 
     /**
-     * D2: who may add, change and remove key dates. The super admin; or a Case Admin of the case (an active row) for
-     * whom Edit case details (case.edit_case_details) is on, through et_my_case_allows, which also needs the case open
-     * (not archived) and the access not ended. A member is never allowed, whatever keys are on for them. Throws 503 when
-     * a check cannot be read: an unanswered check never lets anyone through, and never tells a Case Admin "no rights".
+     * D2 (fix round 1 ruling): who may add, change and remove key dates = who may edit the case details (POST
+     * case/casebuilder, CaseEditMiddleware). The super admin; or a Case Admin of the case (an active row) for whom Edit
+     * case details AND View case are on (owner 2026-12-11: "a case they cannot view is not theirs to edit"), checked in
+     * the middleware's order through et_my_case_allows, which also needs the case open (not archived) and the access not
+     * ended. A member is never allowed, whatever keys are on for them. Throws 503 when a check cannot be read: an
+     * unanswered check never lets anyone through, and never tells a Case Admin "no rights" (N2). The parity spec pins
+     * the decision and the reads to CaseEditMiddleware's.
      */
     async canEditKeyDates(caseId: string, userId: string, isAdmin: boolean): Promise<boolean> {
         if (isAdmin === true) return true;
         if (!isUuidText(caseId) || !isUuidText(userId)) return false;
         if (!(await this.isCaseAdminRow(caseId, userId))) return false;
-        return this.allows(caseId, userId, EDIT_CASE_DETAILS);
+        for (const key of [EDIT_CASE_DETAILS, VIEW_CASE]) {
+            if (!(await this.allows(caseId, userId, key))) return false;
+        }
+        return true;
     }
 
     /** GET case-overview/keydates: the live key dates of the case, by date then title (D3: whoever scopeOf lets in). */

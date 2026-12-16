@@ -40,7 +40,10 @@ const SUMMARY = {
 const KD1 = 'd1d1d1d1-0000-4000-8000-0000000000d1';
 const KD_OTHER = 'd2d2d2d2-0000-4000-8000-0000000000d2';
 const KD_NEW = 'd3d3d3d3-0000-4000-8000-0000000000d3';
+/** The two keys editing key dates needs, as for editing the case details (D2; typed out here to pin the key text). */
 const EDIT_KEY = 'case.edit_case_details';
+const VIEW_KEY = 'case.view_case';
+const EDITOR_KEYS = [EDIT_KEY, VIEW_KEY];
 interface KeyDateFixture { nCaseid: string; nKeydateid: string; dDate: string; cTitle: string; bDone: boolean }
 const KEY_DATES: KeyDateFixture[] = [
   { nCaseid: CASE, nKeydateid: KD1, dDate: '2027-01-15', cTitle: 'Expert reports', bDone: false },
@@ -85,9 +88,10 @@ function fakeDb(o: FakeDbOptions = {}) {
         if (failing.has('caseTeams')) return { success: false, error: 'db' };
         return { success: true, data: params[0] === CASE ? (o.caseTeams ?? []).map((nTeamid) => ({ nTeamid })) : [] };
       }
-      if (params?.[2] === CASE_ADMIN_ROLE_ID) {
+      // Recognised by its SQL text: a role read that drifts from CASE_ADMIN_ROW_SQL is "unexpected" here (fix round 1).
+      if (sql === CASE_ADMIN_ROW_SQL) {
         if (failing.has('caseAdmin')) return { success: false, error: 'db' };
-        const admin = params[1] === ME && (o.caseAdminOf ?? []).includes(params[0] as string);
+        const admin = params[1] === ME && params[2] === CASE_ADMIN_ROLE_ID && (o.caseAdminOf ?? []).includes(params[0] as string);
         return { success: true, data: admin ? [{ '?column?': 1 }] : [] };
       }
       if (sql === CALLER_TEAMS_SQL) {
@@ -135,7 +139,7 @@ type FakeDb = ReturnType<typeof fakeDb>;
 const serviceOf = (db: FakeDb) => new CaseOverviewService(db as never);
 const query = (over: Record<string, unknown> = {}) => ({ nCaseid: CASE, nMasterid: ME, cDay: DAY, cTz: TZ, ...over }) as never;
 const sqlAsked = (db: FakeDb) => db.rowQuery.mock.calls.map((c) => c[0]);
-const askedCaseAdmin = (db: FakeDb) => db.rowQuery.mock.calls.some((c) => (c[1] as unknown[])?.[2] === CASE_ADMIN_ROLE_ID);
+const askedCaseAdmin = (db: FakeDb) => sqlAsked(db).includes(CASE_ADMIN_ROW_SQL);
 
 async function refusal(p: Promise<unknown>): Promise<HttpException> {
   try {
@@ -351,8 +355,8 @@ const removeBody = (over: Record<string, unknown> = {}) => ({ nCaseid: CASE, nMa
 const editRefused = { msg: -1, value: 'You cannot edit key dates in this case' };
 const tryAgainBody = { msg: -1, value: 'Try again' };
 const spNames = (db: FakeDb) => db.executeRef.mock.calls.map((c) => c[0]);
-/** ME as a Case Admin of CASE with Edit case details on. */
-const editorDb = (over: FakeDbOptions = {}) => fakeDb({ caseAdminOf: [CASE], myTeams: [TEAM_A], keysOn: [EDIT_KEY], ...over });
+/** ME as a Case Admin of CASE with Edit case details and View case on. */
+const editorDb = (over: FakeDbOptions = {}) => fakeDb({ caseAdminOf: [CASE], myTeams: [TEAM_A], keysOn: EDITOR_KEYS, ...over });
 
 describe('CaseOverviewService.keyDates (GET case-overview/keydates)', () => {
   it('super admin reads the live key dates of the case; each date leaves as YYYY-MM-DD, not a shifted instant', async () => {
@@ -383,7 +387,7 @@ describe('CaseOverviewService.keyDates (GET case-overview/keydates)', () => {
   });
 
   it('a member who is not Case Admin, or a Case Admin of another case, gets 403 and nothing is read', async () => {
-    for (const opts of [{ keysOn: [EDIT_KEY] }, { caseAdminOf: [OTHER_CASE], keysOn: [EDIT_KEY] }]) {
+    for (const opts of [{ keysOn: EDITOR_KEYS }, { caseAdminOf: [OTHER_CASE], keysOn: EDITOR_KEYS }]) {
       const db = fakeDb({ myTeams: [TEAM_A], ...opts });
       const err = await refusal(serviceOf(db).keyDates(keyDatesQuery(), false));
       expect(err).toBeInstanceOf(ForbiddenException);
@@ -435,27 +439,32 @@ describe('CaseOverviewService.canEditKeyDates (D2)', () => {
     expect(db.rowQuery).not.toHaveBeenCalled();
   });
 
-  it('a Case Admin of the case: yes only while Edit case details is on for them', async () => {
-    const on = fakeDb({ caseAdminOf: [CASE], keysOn: [EDIT_KEY] });
+  it('a Case Admin of the case: yes only while Edit case details AND View case are both on for them (as editing the case)', async () => {
+    // Fix round 1 ruling (D2): the same rights as POST case/casebuilder's CaseEditMiddleware (owner 2026-12-11: "a case
+    // they cannot view is not theirs to edit"), checked in the same order: role, then Edit case details, then View case.
+    const on = fakeDb({ caseAdminOf: [CASE], keysOn: EDITOR_KEYS });
     await expect(serviceOf(on).canEditKeyDates(CASE, ME, false)).resolves.toBe(true);
-    expect(on.rowQuery).toHaveBeenCalledWith(CASE_ADMIN_ROW_SQL, [CASE, ME, CASE_ADMIN_ROLE_ID]);
-    expect(on.rowQuery).toHaveBeenCalledWith(CASE_ALLOWS_SQL, [CASE, ME, EDIT_KEY]);
-    for (const keysOn of [[], ['case.view_case']]) {
+    expect(on.rowQuery.mock.calls).toEqual([
+      [CASE_ADMIN_ROW_SQL, [CASE, ME, CASE_ADMIN_ROLE_ID]],
+      [CASE_ALLOWS_SQL, [CASE, ME, EDIT_KEY]],
+      [CASE_ALLOWS_SQL, [CASE, ME, VIEW_KEY]],
+    ]);
+    for (const keysOn of [[], [EDIT_KEY], [VIEW_KEY], ['case.edit_case', 'case.view']]) {
       await expect(serviceOf(fakeDb({ caseAdminOf: [CASE], keysOn })).canEditKeyDates(CASE, ME, false)).resolves.toBe(false);
     }
   });
 
-  it('a member with the key on, a Case Admin of another case, or no signed-in id: no', async () => {
-    await expect(serviceOf(fakeDb({ keysOn: [EDIT_KEY] })).canEditKeyDates(CASE, ME, false)).resolves.toBe(false);
-    await expect(serviceOf(fakeDb({ caseAdminOf: [OTHER_CASE], keysOn: [EDIT_KEY] })).canEditKeyDates(CASE, ME, false)).resolves.toBe(false);
+  it('a member with both keys on, a Case Admin of another case, or no signed-in id: no', async () => {
+    await expect(serviceOf(fakeDb({ keysOn: EDITOR_KEYS })).canEditKeyDates(CASE, ME, false)).resolves.toBe(false);
+    await expect(serviceOf(fakeDb({ caseAdminOf: [OTHER_CASE], keysOn: EDITOR_KEYS })).canEditKeyDates(CASE, ME, false)).resolves.toBe(false);
     for (const userId of ['', 'not-a-uuid']) {
-      await expect(serviceOf(fakeDb({ caseAdminOf: [CASE], keysOn: [EDIT_KEY] })).canEditKeyDates(CASE, userId, false)).resolves.toBe(false);
+      await expect(serviceOf(fakeDb({ caseAdminOf: [CASE], keysOn: EDITOR_KEYS })).canEditKeyDates(CASE, userId, false)).resolves.toBe(false);
     }
   });
 
   it('a check the database cannot answer is 503, never a yes and never a 403', async () => {
     for (const failing of [['caseAdmin'], ['allows']] as Array<FakeDbOptions['failing']>) {
-      const err = await refusal(serviceOf(fakeDb({ caseAdminOf: [CASE], keysOn: [EDIT_KEY], failing })).canEditKeyDates(CASE, ME, false));
+      const err = await refusal(serviceOf(fakeDb({ caseAdminOf: [CASE], keysOn: EDITOR_KEYS, failing })).canEditKeyDates(CASE, ME, false));
       expect(err).toBeInstanceOf(ServiceUnavailableException);
       expect(err.getResponse()).toEqual(tryAgainBody);
     }
@@ -483,24 +492,47 @@ describe('CaseOverviewService.saveKeyDate (POST case-overview/keydate)', () => {
     expect(res.data).toEqual({ nKeydateid: KD1, dDate: '2027-03-10', cTitle: 'Witness statements', bDone: true });
   });
 
-  it('a Case Admin of the case with Edit case details on saves', async () => {
+  it('a Case Admin of the case with Edit case details and View case on saves', async () => {
     const db = editorDb();
     const res = await serviceOf(db).saveKeyDate(saveBody({ nKeydateid: KD1 }), false);
     expect(db.rowQuery).toHaveBeenCalledWith(CASE_ALLOWS_SQL, [CASE, ME, EDIT_KEY]);
+    expect(db.rowQuery).toHaveBeenCalledWith(CASE_ALLOWS_SQL, [CASE, ME, VIEW_KEY]);
     expect(db.executeRef).toHaveBeenCalledWith('case_keydate_save', expect.objectContaining({ nCaseid: CASE, nKeydateid: KD1, nMasterid: ME }));
     expect(res).toEqual({ msg: 1, data: { nKeydateid: KD1, dDate: '2027-03-10', cTitle: 'Witness statements', bDone: false } });
   });
 
   it('a Case Admin without Edit case details gets 403 and nothing is saved', async () => {
-    const db = editorDb({ keysOn: [] });
-    const err = await refusal(serviceOf(db).saveKeyDate(saveBody(), false));
-    expect(err).toBeInstanceOf(ForbiddenException);
-    expect(err.getResponse()).toEqual(editRefused);
+    for (const keysOn of [[], [VIEW_KEY]]) {
+      const db = editorDb({ keysOn });
+      const err = await refusal(serviceOf(db).saveKeyDate(saveBody(), false));
+      expect(err).toBeInstanceOf(ForbiddenException);
+      expect(err.getResponse()).toEqual(editRefused);
+      expect(db.executeRef).not.toHaveBeenCalled();
+    }
+  });
+
+  it('a Case Admin with Edit case details but not View case gets 403 on save and remove; nothing is written', async () => {
+    // Fix round 1 ruling (D2): a case they cannot view is not theirs to edit (CaseEditMiddleware's rule).
+    const db = editorDb({ keysOn: [EDIT_KEY] });
+    const saved = await refusal(serviceOf(db).saveKeyDate(saveBody({ nKeydateid: KD1 }), false));
+    const removed = await refusal(serviceOf(db).removeKeyDate(removeBody(), false));
+    for (const err of [saved, removed]) {
+      expect(err).toBeInstanceOf(ForbiddenException);
+      expect(err.getResponse()).toEqual(editRefused);
+    }
+    expect(db.rowQuery).toHaveBeenCalledWith(CASE_ALLOWS_SQL, [CASE, ME, VIEW_KEY]);
+    expect(sqlAsked(db)).not.toContain(CASE_EXISTS_SQL);
     expect(db.executeRef).not.toHaveBeenCalled();
+
+    // With both keys on, the same Case Admin saves and removes.
+    const both = editorDb();
+    await expect(serviceOf(both).saveKeyDate(saveBody({ nKeydateid: KD1 }), false)).resolves.toMatchObject({ msg: 1 });
+    await expect(serviceOf(both).removeKeyDate(removeBody(), false)).resolves.toEqual({ msg: 1 });
+    expect(spNames(both)).toEqual(['case_keydate_save', 'case_keydate_remove']);
   });
 
   it('a member (even with the key on) or a Case Admin of another case gets 403 for save and remove', async () => {
-    for (const opts of [{ keysOn: [EDIT_KEY] }, { caseAdminOf: [OTHER_CASE], keysOn: [EDIT_KEY] }]) {
+    for (const opts of [{ keysOn: EDITOR_KEYS }, { caseAdminOf: [OTHER_CASE], keysOn: EDITOR_KEYS }]) {
       const db = fakeDb({ myTeams: [TEAM_A], ...opts });
       const saved = await refusal(serviceOf(db).saveKeyDate(saveBody({ nKeydateid: KD1 }), false));
       const removed = await refusal(serviceOf(db).removeKeyDate(removeBody(), false));
@@ -602,7 +634,7 @@ describe('CaseOverviewService.saveKeyDate (POST case-overview/keydate)', () => {
   });
 
   it('an unknown case gets 404 before the function runs (a super admin passes the case gate for any id)', async () => {
-    for (const [opts, isAdmin] of [[{ cases: [] }, true], [{ cases: [], caseAdminOf: [CASE], keysOn: [EDIT_KEY] }, false]] as Array<[FakeDbOptions, boolean]>) {
+    for (const [opts, isAdmin] of [[{ cases: [] }, true], [{ cases: [], caseAdminOf: [CASE], keysOn: EDITOR_KEYS }, false]] as Array<[FakeDbOptions, boolean]>) {
       const db = fakeDb(opts);
       const err = await refusal(serviceOf(db).saveKeyDate(saveBody(), isAdmin));
       expect(err).toBeInstanceOf(NotFoundException);
@@ -633,8 +665,8 @@ describe('CaseOverviewService.saveKeyDate (POST case-overview/keydate)', () => {
       [{ spFails: true }, true],
       [{ spError: Object.assign(new Error('terminating connection'), { code: '57P01' }) }, true],
       [{ failing: ['caseExists'] }, true],
-      [{ caseAdminOf: [CASE], keysOn: [EDIT_KEY], failing: ['caseAdmin'] }, false],
-      [{ caseAdminOf: [CASE], keysOn: [EDIT_KEY], failing: ['allows'] }, false],
+      [{ caseAdminOf: [CASE], keysOn: EDITOR_KEYS, failing: ['caseAdmin'] }, false],
+      [{ caseAdminOf: [CASE], keysOn: EDITOR_KEYS, failing: ['allows'] }, false],
     ];
     for (const [opts, isAdmin] of cases) {
       const err = await refusal(serviceOf(fakeDb(opts)).saveKeyDate(saveBody(), isAdmin));

@@ -27,7 +27,7 @@ export class CaseOverviewController {
         return this.overview.keyDates(q, isAdmin === true);
     }
 
-    /** Adds a key date, or changes one of this case. Super admin, or a Case Admin with Edit case details on (D2). */
+    /** Adds a key date, or changes one of this case. Super admin, or a Case Admin with Edit case details and View case (D2). */
     @Post('keydate')
     async saveKeyDate(@Body() body: KeyDateSaveReq, @IsAdmin() isAdmin: boolean): Promise<Record<string, unknown>> {
         return this.overview.saveKeyDate(body, isAdmin === true);

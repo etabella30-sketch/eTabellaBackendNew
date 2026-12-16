@@ -11,7 +11,7 @@ import { withActiveAccountCache } from '@app/global/middleware/account-status.te
 import { CALLER_TEAMS_SQL, CASE_ADMIN_ROLE_ID } from '@app/permissions';
 import { CaseOverviewController } from './case-overview.controller';
 import {
-    CASE_ACCESS_ENDED_SQL, CASE_ALLOWS_SQL, CASE_EXISTS_SQL, CaseOverviewService,
+    CASE_ACCESS_ENDED_SQL, CASE_ADMIN_ROW_SQL, CASE_ALLOWS_SQL, CASE_EXISTS_SQL, CaseOverviewService,
 } from '../../services/case-overview/case-overview.service';
 import { CASE_TEAMS_SQL } from '../../services/team/team-case-scope';
 
@@ -21,12 +21,21 @@ import { CASE_TEAMS_SQL } from '../../services/team/team-case-scope';
 
 const SECRET = 'case-overview-secret';
 const SUPER = '11111111-1111-4111-8111-111111111111';
-/** Case Admin of CASE with Edit case details on. */
+/** Case Admin of CASE with Edit case details and View case on. */
 const ADMIN = '22222222-2222-4222-8222-222222222222';
-/** A member of CASE (not Case Admin) for whom Edit case details is on: still no key date writes (D2). */
+/** A member of CASE (not Case Admin) for whom both keys are on: still no key date writes (D2). */
 const MEMBER = '33333333-3333-4333-8333-333333333333';
-/** Case Admin of CASE with Edit case details off. */
+/** Case Admin of CASE with both keys off. */
 const ADMIN_NO_KEY = '55555555-5555-4555-8555-555555555555';
+/** Case Admin of CASE with Edit case details on but View case off (fix round 1 ruling: not allowed to edit). */
+const ADMIN_NO_VIEW = '77777777-7777-4777-8777-777777777777';
+/** The keys on per person in CASE (et_my_case_allows); typed out to pin the key text. */
+const KEYS_ON: Record<string, string[]> = {
+    [ADMIN]: ['case.edit_case_details', 'case.view_case'],
+    [MEMBER]: ['case.edit_case_details', 'case.view_case'],
+    [ADMIN_NO_VIEW]: ['case.edit_case_details'],
+};
+const CASE_ADMINS = [ADMIN, ADMIN_NO_KEY, ADMIN_NO_VIEW];
 const CASE = '44444444-4444-4444-8444-444444444444';
 const UNKNOWN_CASE = '66666666-6666-4666-8666-666666666666';
 const TEAM_A = 'aaaaaaaa-0000-4000-8000-00000000000a';
@@ -65,12 +74,14 @@ const db = {
     }),
     rowQuery: jest.fn(async (sql: string, params: any[]) => {
         if (sql === CASE_TEAMS_SQL) return { success: true, data: [{ nTeamid: TEAM_A }, { nTeamid: TEAM_B }] };
-        if (params?.[2] === CASE_ADMIN_ROLE_ID) {
-            return { success: true, data: params[1] === ADMIN || params[1] === ADMIN_NO_KEY ? [{ '?column?': 1 }] : [] };
+        // Recognised by its SQL text (fix round 1): a role read that drifts from CASE_ADMIN_ROW_SQL is unexpected here.
+        if (sql === CASE_ADMIN_ROW_SQL) {
+            const admin = params[0] === CASE && params[2] === CASE_ADMIN_ROLE_ID && CASE_ADMINS.includes(params[1]);
+            return { success: true, data: admin ? [{ '?column?': 1 }] : [] };
         }
         if (sql === CALLER_TEAMS_SQL) return { success: true, data: params[1] === ADMIN || params[1] === MEMBER ? [{ nTeamid: TEAM_A }] : [] };
         if (sql === CASE_ACCESS_ENDED_SQL) return { success: true, data: [{ bEnded: false }] };
-        if (sql === CASE_ALLOWS_SQL) return { success: true, data: [{ ok: params[0] === CASE && (params[1] === ADMIN || params[1] === MEMBER) }] };
+        if (sql === CASE_ALLOWS_SQL) return { success: true, data: [{ ok: params[0] === CASE && (KEYS_ON[params[1]] ?? []).includes(params[2]) }] };
         if (sql === CASE_EXISTS_SQL) return { success: true, data: [{ bCase: params[0] === CASE }] };
         return { success: false, error: 'unexpected SQL' };
     }),
@@ -153,7 +164,7 @@ describe('GET case-overview/summary (HTTP)', () => {
 
     it('checks the token\'s user, not an nMasterid the request names', async () => {
         await get(MEMBER, `${base}&nMasterid=${ADMIN}`).expect(403);
-        expect(db.rowQuery).toHaveBeenCalledWith(expect.any(String), [CASE, MEMBER, CASE_ADMIN_ROLE_ID]);
+        expect(db.rowQuery).toHaveBeenCalledWith(CASE_ADMIN_ROW_SQL, [CASE, MEMBER, CASE_ADMIN_ROLE_ID]);
         expect(db.executeRef).not.toHaveBeenCalled();
     });
 
@@ -204,13 +215,13 @@ describe('case-overview key date routes (HTTP)', () => {
             { nCaseid: CASE, nKeydateid: null, dDate: '2027-03-10', cTitle: 'Witness statements', bDone: false, nMasterid: SUPER });
     });
 
-    it('POST keydate: a Case Admin with Edit case details saves; without it, or a member with the key, gets 403', async () => {
+    it('POST keydate: a Case Admin with Edit case details and View case saves; without them, or a member with them, gets 403', async () => {
         const saved = await post('keydate', ADMIN, { ...newDate, nKeydateid: KD1, bDone: true }).expect(201);
         expect(saved.body.data).toEqual({ nKeydateid: KD1, dDate: '2027-03-10', cTitle: 'Witness statements', bDone: true });
         expect(db.executeRef.mock.calls[0][1]).toMatchObject({ nKeydateid: KD1, nMasterid: ADMIN });
         db.executeRef.mockClear();
 
-        for (const user of [ADMIN_NO_KEY, MEMBER]) {
+        for (const user of [ADMIN_NO_KEY, ADMIN_NO_VIEW, MEMBER]) {
             const res = await post('keydate', user, newDate).expect(403);
             expect(res.body.statusCode).toBe(403);
             expect(thrownBody(res)).toEqual(editRefused);
@@ -242,6 +253,14 @@ describe('case-overview key date routes (HTTP)', () => {
         db.executeRef.mockClear();
         const noCase = await post('keydate', SUPER, { ...newDate, nCaseid: UNKNOWN_CASE }).expect(404);
         expect(thrownBody(noCase)).toEqual({ msg: -1, value: 'Case not found' });
+        expect(db.executeRef).not.toHaveBeenCalled();
+    });
+
+    it('a Case Admin with Edit case details but not View case gets 403 on save and remove (fix round 1, D2)', async () => {
+        const saved = await post('keydate', ADMIN_NO_VIEW, { ...newDate, nKeydateid: KD1 }).expect(403);
+        const removed = await post('keydate/remove', ADMIN_NO_VIEW, { nCaseid: CASE, nKeydateid: KD1 }).expect(403);
+        for (const res of [saved, removed]) expect(thrownBody(res)).toEqual(editRefused);
+        expect(db.rowQuery).toHaveBeenCalledWith(CASE_ALLOWS_SQL, [CASE, ADMIN_NO_VIEW, 'case.view_case']);
         expect(db.executeRef).not.toHaveBeenCalled();
     });
 
