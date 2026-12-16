@@ -333,6 +333,9 @@ const NO_CASE: Record<string, string[]> = {
     // global role pages (Roles work): platform-wide role templates, no case named in the request
     'GET /permission/globalroles', 'POST /permission/globalrole', 'POST /permission/globalrole/template', 'GET /permission/globalrole/apply-preview', 'POST /permission/globalrole/apply',
     'GET /permission/catalogue', 'GET /permission/globalrole/detail', 'GET /permission/globalroles/coverage', 'POST /permission/globalrole/save', // role catalogue and role save (role creation flow)
+    // OCR (2026-12-16): pauses or resumes ALL OCR, platform-wide; super admin only (OcrService.pauseAll refuses anyone
+    // else with 403), names no case. Owner approved this classification on 2026-12-16.
+    'POST /ocr/pause-all',
   ],
   'realtime-server': [
     'GET /', // venue-box enrolment and box admin: no case
