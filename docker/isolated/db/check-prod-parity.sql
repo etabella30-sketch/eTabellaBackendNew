@@ -5,13 +5,18 @@
 --
 -- READ ONLY transaction, SELECT only. Compares this database with production's state as recorded on 2026-12-16 by the
 -- read-only production pack (S2 / xsec session notes, Q0b function fingerprints and Q0c triggers) and by the 12-16
--- migrations. "same" = identical body; "differs" = the test would not exercise production's code; "missing" = absent.
+-- migrations, UPDATED to production as of 2026-12-16 14:25 IST (S2 Phase 1 search 13:52, section guard index 14:02,
+-- F2 14:04, et_bundledetail cross-case hotfix 14:07, section guard 14:08, XS-B1 14:25; read-only fingerprint check
+-- after 14:25 in the S1 session notes). "same" = identical body; "differs" = the test would not exercise production's
+-- code; "missing" = absent.
 -- =====================================================================================================================
 BEGIN TRANSACTION READ ONLY;
 
-\qecho '=== triggers on BundleMaster / BundleDetail (production 2026-12-16: the 5 non-SymmetricDS triggers below)'
+\qecho '=== triggers on BundleMaster / BundleDetail (production 2026-12-16 14:25: the 7 non-SymmetricDS triggers below)'
 WITH want(relname, tgname, fn) AS (VALUES
   ('BundleDetail', 'trg_bundledetail_filecount', 'fn_bundle_filecount_bd_change'),
+  ('BundleDetail', 'trg_bundledetail_section_guard', 'fn_bundledetail_section_guard'),
+  ('BundleMaster', 'trg_bundlemaster_section_guard', 'fn_bundlemaster_section_guard'),
   ('BundleDetail', 'update_public_bundledetail_modtime', 'update_last_updated_at_column'),
   ('BundleMaster', 'trg_bundlemaster_delete_cascade', 'fn_bundle_delete_cascade'),
   ('BundleMaster', 'trg_bundlemaster_parent_move', 'fn_bundle_parent_move'),
@@ -48,13 +53,17 @@ SELECT want.col, coalesce(c.data_type, 'missing') AS here
 
 \qecho '=== procedures (md5_8 of pg_get_functiondef as the production pack prints it; "same (no CR)" = equal once CRs are removed)'
 WITH want(fn, prod_raw, prod_nocr) AS (VALUES
-  ('et_admin_copy_bundles', '92a57f00', NULL),
-  ('et_admin_move_bundles', '8cac5fc4', NULL),
+  ('et_admin_copy_bundles', '940f5125', NULL),
+  ('et_admin_move_bundles', '0d65f1d7', NULL),
   ('et_assign_bundles', 'eaeaed7b', 'eaeaed7bcbcf84852016865a5295a2bb'),
   ('et_bundle_search', '6c8a9bc3', '6c8a9bc30380ba16f4bfeb671f9eea1f'),
   ('et_bundlebuilder', 'a3d4f6a6', NULL),
-  ('et_bundledetail', '5c7fd0b4', '7884e80a419082dcbb673df41bfdf646'),
-  ('et_bundledetail_search', 'c44ef437', NULL),
+  ('et_bundledetail', '087cc9f0', NULL),
+  ('et_bundledetail_search', 'a10cb75b', NULL),
+  ('et_hidden_folder_ids', NULL, NULL),
+  ('et_section_visible', NULL, NULL),
+  ('fn_bundlemaster_section_guard', '3c64a931', NULL),
+  ('fn_bundledetail_section_guard', '3ee5802f', NULL),
   ('et_bundles', '6f50b413', '6f50b4138cd304f9e48d13d576439608'),
   ('et_copy_bundles', '34ee9fd4', NULL),
   ('et_cut_bundles', 'f388f5f7', NULL),

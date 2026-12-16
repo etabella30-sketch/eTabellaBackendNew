@@ -11,7 +11,10 @@
 #   3. 10-sym-bundle-triggers.sql  production's folder trigger functions, triggers and derived columns;
 #   4. 20-prod-parity-functions.sql production's bodies of the folder procedures that differ on the isolated copy;
 #   5. the Case Home scoped-count functions as applied on production 2026-12-16 (S1 migration, guard widened to <name>);
-#   6. a read-only parity report (check-prod-parity.sql).
+#   6. the migrations applied on production 2026-12-16 13:52-14:25, in production's order (each one's own guard widened
+#      to exactly <name>), then a check that the bodies equal production's fingerprints; PROD_STATE=1100 skips this step
+#      and gives production as it was at 11:00 (before S2 Phase 1, F2, the cross-case hotfix, the section guard, XS-B1);
+#   7. a read-only parity report (check-prod-parity.sql).
 # Then it is ready for a test fixture (the permission matrix loads its own: e2e-real/permission-matrix in the front end).
 #
 # Safety:
@@ -65,6 +68,38 @@ S1="$BE_ROOT/migrations/dev_etabella_tech_uuid_2026-12-16_case_home_scoped_count
 # the migration's own guard admits etabella_tech_uuid and etabella_scratch_s1*; admit exactly this new scratch database too
 sed "s/current_database() <> 'etabella_tech_uuid' AND/current_database() NOT IN ('etabella_tech_uuid', '$NAME') AND/" "$S1" \
   | psql_q -d "$NAME"
+
+# 6. production 2026-12-16 13:52-14:25 (default PROD_STATE=1425; PROD_STATE=1100 = production before these)
+PROD_STATE="${PROD_STATE:-1425}"
+case "$PROD_STATE" in
+  1100) echo "== PROD_STATE=1100: production as of 2026-12-16 11:00 (the 13:52-14:25 migrations are NOT applied)" ;;
+  1425)
+    for step in \
+      "13:52:40 dev_etabella_tech_uuid_2026-12-16_search_folder_hides.sql" \
+      "14:02:35 dev_etabella_tech_uuid_2026-12-16_xsec_section_guard_index.sql" \
+      "14:04:54 dev_etabella_tech_uuid_2026-12-16_xsec_f2_own_section.sql" \
+      "14:07:55 dev_etabella_tech_uuid_2026-12-16_bundledetail_cross_case_hotfix.sql" \
+      "14:08:09 dev_etabella_tech_uuid_2026-12-16_xsec_section_guard.sql" \
+      "14:25:28 dev_etabella_tech_uuid_2026-12-16_xsec_xsb1_admin_move_tree.sql"; do
+      file="$BE_ROOT/migrations/${step#* }"
+      [[ -f "$file" ]] || die "missing $file (this branch needs fix/rt-qa-2026-10-28 at 22bac39e1 or later)"
+      echo "== production ${step%% *}: ${step#* }"
+      # each migration admits etabella_tech_uuid and its own etabella_scratch_<x>* copies; admit exactly <name> instead
+      sed -E "s/current_database\(\) NOT LIKE 'etabella\\\\_scratch\\\\_[a-z0-9]+%'/current_database() <> '$NAME'/" "$file" \
+        | psql_q -d "$NAME"
+    done
+    # the bodies must now be production's (CR-less md5 of pg_get_functiondef, read on production after 14:25)
+    got="$(docker exec "$PG" psql -U postgres -X -At -d "$NAME" -c "
+      SELECT string_agg(p.proname || '=' || left(md5(replace(pg_get_functiondef(p.oid), E'\\r', '')), 8), ' ' ORDER BY p.proname)
+        FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN
+          ('et_admin_copy_bundles', 'et_admin_move_bundles', 'et_bundledetail', 'et_bundledetail_search',
+           'fn_bundledetail_section_guard', 'fn_bundlemaster_section_guard')")"
+    want="et_admin_copy_bundles=940f5125 et_admin_move_bundles=0d65f1d7 et_bundledetail=087cc9f0 et_bundledetail_search=a10cb75b fn_bundledetail_section_guard=3ee5802f fn_bundlemaster_section_guard=3c64a931"
+    [[ "$got" == "$want" ]] || die "bodies differ from production 14:25: got [$got], want [$want]"
+    echo "== bodies = production 2026-12-16 14:25 ($want)"
+    ;;
+  *) die "PROD_STATE must be 1425 (default) or 1100; got '$PROD_STATE'" ;;
+esac
 
 echo "== parity report (read only)"
 docker exec -i "$PG" psql -U postgres -X -d "$NAME" -P pager=off < "$HERE/check-prod-parity.sql"
