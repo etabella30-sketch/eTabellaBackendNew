@@ -14,6 +14,9 @@
 #   6. the migrations applied on production 2026-12-16 13:52-14:25, in production's order (each one's own guard widened
 #      to exactly <name>), then a check that the bodies equal production's fingerprints; PROD_STATE=1100 skips this step
 #      and gives production as it was at 11:00 (before S2 Phase 1, F2, the cross-case hotfix, the section guard, XS-B1);
+#      only while "etabella" itself predates production's 14:04 folder code (checked first; since 2026-12-16 ~14:45 it
+#      carries production's folder triggers and Admin Move/Copy, so use the existing etabella_scratch_perm_v1 instead).
+#      Step 6 also works when "etabella" already has them (every migration re-applies cleanly; proven 2026-12-16);
 #   7. a read-only parity report (check-prod-parity.sql).
 # Then it is ready for a test fixture (the permission matrix loads its own: e2e-real/permission-matrix in the front end).
 #
@@ -47,6 +50,22 @@ psql_q() { docker exec -i "$PG" psql -U postgres -v ON_ERROR_STOP=1 -X -q "$@"; 
 exists="$(docker exec "$PG" psql -U postgres -X -Atc "select count(*) from pg_database where datname = '$NAME'")"
 [[ "$exists" == "0" ]] || die "database $NAME already exists; nothing was changed (this script never drops or overwrites; pick a new name)"
 
+PROD_STATE="${PROD_STATE:-1425}"
+[[ "$PROD_STATE" == "1425" || "$PROD_STATE" == "1100" ]] || die "PROD_STATE must be 1425 (default) or 1100; got '$PROD_STATE'"
+if [[ "$PROD_STATE" == "1100" ]]; then
+  # production at 11:00 is only reproducible while the isolated copy itself predates production's 14:04 folder code:
+  # since 2026-12-16 "etabella" may carry the section guard and production's Admin Move/Copy, which the schema dump
+  # would bring in. Checked (read only) before anything is created.
+  old="$(docker exec "$PG" psql -U postgres -X -At -d etabella -c "
+    SELECT (SELECT count(*) FROM pg_trigger WHERE tgname LIKE 'trg_bundle%section_guard' AND NOT tgisinternal) || ' '
+        || (SELECT left(md5(replace(pg_get_functiondef(p.oid), E'\\r', '')), 8) FROM pg_proc p
+             WHERE p.pronamespace = 'public'::regnamespace AND p.proname = 'et_admin_move_bundles') || ' '
+        || (SELECT left(md5(replace(pg_get_functiondef(p.oid), E'\\r', '')), 8) FROM pg_proc p
+             WHERE p.pronamespace = 'public'::regnamespace AND p.proname = 'et_admin_copy_bundles')")"
+  [[ "$old" == "0 8cac5fc4 92a57f00" ]] \
+    || die "PROD_STATE=1100 cannot be built from today's isolated copy (guard triggers / move / copy: $old, want 0 8cac5fc4 92a57f00): it already carries production's 14:04+ folder code. Nothing was changed; for the 11:00 state use the existing etabella_scratch_perm_v1"
+fi
+
 echo "== creating $NAME"
 docker exec "$PG" createdb -U postgres "$NAME"
 
@@ -70,9 +89,9 @@ sed "s/current_database() <> 'etabella_tech_uuid' AND/current_database() NOT IN 
   | psql_q -d "$NAME"
 
 # 6. production 2026-12-16 13:52-14:25 (default PROD_STATE=1425; PROD_STATE=1100 = production before these)
-PROD_STATE="${PROD_STATE:-1425}"
 case "$PROD_STATE" in
-  1100) echo "== PROD_STATE=1100: production as of 2026-12-16 11:00 (the 13:52-14:25 migrations are NOT applied)" ;;
+  1100)
+    echo "== PROD_STATE=1100: production as of 2026-12-16 11:00 (the 13:52-14:25 migrations are NOT applied)" ;;
   1425)
     for step in \
       "13:52:40 dev_etabella_tech_uuid_2026-12-16_search_folder_hides.sql" \
@@ -98,7 +117,6 @@ case "$PROD_STATE" in
     [[ "$got" == "$want" ]] || die "bodies differ from production 14:25: got [$got], want [$want]"
     echo "== bodies = production 2026-12-16 14:25 ($want)"
     ;;
-  *) die "PROD_STATE must be 1425 (default) or 1100; got '$PROD_STATE'" ;;
 esac
 
 echo "== parity report (read only)"
