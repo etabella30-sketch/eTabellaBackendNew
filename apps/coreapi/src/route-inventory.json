@@ -281,6 +281,8 @@
     "POST /contact/contactbuilder",
     "POST /contact/contactdelete",
     "POST /contact/contactrolebuilder",
+    "POST /docdelete/apply",
+    "POST /docdelete/preview",
     "POST /doclink/docdelete",
     "POST /doclink/insertdoc",
     "POST /draft-recovery/keys",

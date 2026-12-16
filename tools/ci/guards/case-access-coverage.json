@@ -280,6 +280,8 @@
     "POST /contact/contactbuilder": "direct",
     "POST /contact/contactdelete": "resolved",
     "POST /contact/contactrolebuilder": "direct",
+    "POST /docdelete/apply": "direct",
+    "POST /docdelete/preview": "direct",
     "POST /doclink/docdelete": "resolved",
     "POST /doclink/insertdoc": "direct",
     "POST /draft-recovery/keys": "resolved",

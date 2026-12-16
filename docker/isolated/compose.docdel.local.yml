@@ -1,0 +1,10 @@
+# Admin Documents delete (2026-12-16): run the isolated coreapi with POST docdelete/preview and docdelete/apply.
+# Image etabella-coreapi-docdel:20261216 = etabella-coreapi-overview:20261216e with main.js of `nest build coreapi` from a
+# worktree (D:/etabella tech/be-iso-docdel-2026-12-16) of fix/rt-qa-2026-10-28 at d89f373c2 plus the delete files; built
+# outside the main checkout, the owner's dist/ untouched. Needs migrations 2026-12-16h and 16i in the isolated DB.
+#   docker compose --env-file compose.env.local -f docker-compose.yml -f compose.docdel.local.yml up -d --no-deps coreapi
+# Back to the image before:
+#   docker compose --env-file compose.env.local -f docker-compose.yml -f compose.overview.local.yml up -d --no-deps coreapi
+services:
+  coreapi:
+    image: etabella-coreapi-docdel:20261216
