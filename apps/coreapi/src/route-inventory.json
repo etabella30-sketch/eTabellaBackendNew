@@ -54,6 +54,7 @@
     "GET /bundles/teamsusers",
     "GET /bundles/uploadsections",
     "GET /bundles/usersections",
+    "GET /case-overview/summary",
     "GET /case/casedetail",
     "GET /case/caseinfo",
     "GET /case/notifications",

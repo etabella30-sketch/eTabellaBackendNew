@@ -39,6 +39,7 @@ const rel = (p: string): string => path.relative(ROOT, p).split(path.sep).join('
 const USERS_OF_THE_RULE = [
   'apps/coreapi/src/modules/notifications/notifications.query.ts',
   'apps/coreapi/src/services/bundle/recent-files-gate.ts', // Task 31 fix round 2, out of scope 2
+  'apps/coreapi/src/services/case-overview/case-overview.service.ts', // Case overview Task 2 (2026-12-16): a Case Admin whose access ended gets 403
   'apps/coreapi/src/services/ocrqueue/ocrqueue.service.ts', // Task 31 fix round 2, fix1-M3
   'apps/coreapi/src/services/doclink/doclink-create-gate.ts',
   'apps/coreapi/src/services/user-dashboard/activity-feed.query.ts',

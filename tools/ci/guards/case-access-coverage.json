@@ -53,6 +53,7 @@
     "GET /bundles/teamsusers": "direct",
     "GET /bundles/uploadsections": "direct",
     "GET /bundles/usersections": "direct",
+    "GET /case-overview/summary": "direct",
     "GET /case/casedetail": "direct",
     "GET /case/caseinfo": "direct",
     "GET /case/notifications": "direct",

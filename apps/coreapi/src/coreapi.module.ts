@@ -38,6 +38,7 @@ import { MaintenanceModule } from './modules/maintenance/maintenance.module';
 import { RtDemoModule } from './modules/rt-demo/rt-demo.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
 import { DraftRecoveryModule } from './modules/draft-recovery/draft-recovery.module';
+import { CaseOverviewModule } from './modules/case-overview/case-overview.module';
 @Module({
   imports: [
     // KafkaSharedModule,
@@ -49,7 +50,7 @@ import { DraftRecoveryModule } from './modules/draft-recovery/draft-recovery.mod
     CloudPlatformModule.forRoot({ envelope: new LegacyEnvelope({ legacyShape: { ...TEAM_USERS_LEGACY_SHAPES, ...DOCLINK_LEGACY_SHAPES, ...CODE_TABLE_LEGACY_SHAPES, ...COMMENTS_LEGACY_SHAPES } }) }),
     UserDashboardModule, AdminDashboardModule, GlobalModule, CaseModule, TeamSetupModule, BundleCreationModule, PermissionModule, TicketModule, UploadModule,
     IndividualModule, CommonModule, ContactModule, NavigationModule, WorkspaceModule, CaseactivityModule, HelpcenterModule, MarknevModule, CommentsModule,
-    MaintenanceModule, RtDemoModule, NotificationsModule, DraftRecoveryModule, ProcessesModule],
+    MaintenanceModule, RtDemoModule, NotificationsModule, DraftRecoveryModule, ProcessesModule, CaseOverviewModule],
   // Task 30 fix round 1 (I2): CASE-ACCESS-CHANGED drops this process's cached case-access answers at once.
   controllers: [CoreapiController, CaseAccessCacheEventsController],
   providers: [CoreapiService, { provide: APP_INTERCEPTOR, useClass: CaseAccessInterceptor }, { provide: APP_INTERCEPTOR, useClass: CaseSaveTransactionInterceptor }],
