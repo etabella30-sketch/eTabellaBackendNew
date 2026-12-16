@@ -5,8 +5,8 @@
 -- missing parent or loop.
 -- Read-only pre-check 2026-12-16 13:17 IST and a prod dry run (rolled back): guards pass, UPDATE 14, the 30 affected
 -- folders equal a full recount after the folder-move trigger, links 449 -> 435, access rows stay in their own section.
--- The COMMIT run was refused by this session's auto-mode guard (the approval reached it through another session);
--- it waits for the owner's yes typed in the session that runs it. Re-run xsec check pack first on the day.
+-- The first COMMIT run was refused by the session's auto-mode guard (the approval had come through another session);
+-- it ran after the owner typed the yes in the session itself (see the APPLIED line above).
 -- Write-up: side-session notes xsec-folder-links-findings-2026-12-16.md, repair R-B, finding X2.
 -- =====================================================================================================================
 -- Repair R-B: case "ALPHA DEVELOPER 07". Each of 7 members' private "Raj" and "new utility" folders (14 rows) hangs
