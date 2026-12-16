@@ -1,5 +1,12 @@
 -- =====================================================================================================================
--- NOT APPLIED anywhere but scratch copies. Production needs the owner's yes on this exact script.
+-- APPLIED on production (etabella_tech_uuid) 2026-12-16 15:11:28-15:11:29 IST, from the S2 session, on the owner's yes in
+-- chat ("Apply the listing script on prod"). File applied = this script as committed in 92cfdaebf (LF, file md5
+-- 76f7afa34b45caba3a5ab8a6a985d3e1; this header is the only later change). Read-only checks: before 15:10:40 the four
+-- bodies were the "before" md5s below; after, the four "after" md5s below, jit=off, owner vultradmin (grants kept by CREATE OR REPLACE).
+-- Live probe (read only, page 1 of 35 calls, 15:10:49 and 15:11:55 IST): 27 calls by members without hide rows gave
+-- the same rows (26 byte-identical; 1 = the same 34 folders with two pairs of same-tag same-name folders in the other
+-- order, proven by hash: et_bundles' ROW_NUMBER has no tie-break, before or after); another member's private section
+-- root 3 -> 0 rows; folder search under another member's private folder (F1) 2 -> 1 row. Rollback not run.
 --
 -- Finding S2 (High, 2026-12-16; FE side-session note S2-folder-hides-ignored-findings-2026-12-16.md), Phase 2 part 1 =
 -- folder listing, plus audit fix F1 (xsec-folder-links-findings-2026-12-16.md, X1). Owner 2026-12-16: "approve S2
