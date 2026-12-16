@@ -24,11 +24,15 @@
 --              a demo ("cSType" 'D'). published = isTranscript AND isUploaded; live = "cStatus" 'R'; drafts = the
 --              rest (neither); lastStart = max "dStartDt" (server-local) as ISO 8601 UTC text, null if none.
 --   people     {signedInWeek}  distinct active members of the case (of jTeams unless bSuper) whose
---              "UserMaster"."dLastlogindt" is in the last 7 days.
+--              "UserMaster"."dLastlogindt" is in the last 7 days and whose case access has not ended
+--              (et_case_access_ended: every active row's "dAccessEnd" passed; never for a super admin).
 --   work       [{nTeamid, facts, qfacts, issues, claims, tasksOpen, tasksAll, tasksOverdue, participants, marks}]
 --              One row per team with an active member in the case (bSuper) or per jTeams team with one. No work table
 --              has a team column: a row is a team's when its "nUserid" is an active member of the team in this case
---              ("TeamRelation" "cStatus" 'A'), so a person on two teams counts in both.
+--              ("TeamRelation" "cStatus" 'A'), so a person on two teams counts in both. Ended access does not matter
+--              here: work done while on the team stays the team's.
+--
+-- Needs public.et_case_access_ended(uuid, uuid) (case access limit, assets/sql-migrations/2026-12-05..06).
 --
 -- Changes: CREATE of one NEW function, public.et_case_overview_summary(json, refcursor). No table, column, index,
 -- trigger or grant is touched. Re-runnable (CREATE OR REPLACE). Refuses to run on any database but
@@ -139,6 +143,7 @@ BEGIN
         FROM members m
         JOIN "UserMaster" u ON u."nUserid" = m."nUserid"
        WHERE u."dLastlogindt" >= now() - interval '7 days'
+         AND NOT public.et_case_access_ended(m."nUserid", nCaseid)
     ),
     -- Work of the case per creator; a team's figures are the sums over its members (below).
     facts AS (

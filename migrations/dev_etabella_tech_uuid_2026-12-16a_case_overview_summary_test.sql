@@ -179,6 +179,7 @@ DECLARE
   tA uuid := gen_random_uuid(); tB uuid := gen_random_uuid(); tC uuid := gen_random_uuid(); tD uuid := gen_random_uuid();
   uA uuid := gen_random_uuid(); uB uuid := gen_random_uuid(); uAB uuid := gen_random_uuid();
   uX uuid := gen_random_uuid(); uC uuid := gen_random_uuid();
+  uE uuid := gen_random_uuid(); uS uuid := gen_random_uuid(); uF uuid := gen_random_uuid();
   k1 uuid := gen_random_uuid(); k2 uuid := gen_random_uuid(); k3 uuid := gen_random_uuid(); k4 uuid := gen_random_uuid();
   claimIn uuid := gen_random_uuid(); claimOther uuid := gen_random_uuid();
   otherCaseTeam uuid;
@@ -282,6 +283,25 @@ BEGIN
   s := pg_temp.cov(base || jsonb_build_object('bSuper', false, 'jTeams', jsonb_build_array(otherCaseTeam)));
   PERFORM pg_temp.eq('a team of another case: no row, nobody signed in',
     jsonb_build_array(s -> 'work', s #> '{people,signedInWeek}'), '[[], 0]');
+
+  -- Ended case access (controller ruling 2026-12-16): not counted in signedInWeek, decided as et_case_access_ended
+  -- does; their work stays the team's. All three join B and signed in an hour ago:
+  -- UE access ended yesterday (left out, 1 fact still B's), US a super admin whose access "ended" (never ends for a
+  -- super admin: counted), UF access ends tomorrow (counted).
+  INSERT INTO "UserMaster" ("nUserid", "cFname", "cLname", "cEmail", "dLastlogindt", "isAdmin") VALUES
+    (uE, 'Cov', 'E', 'cov-e@test.invalid', localtimestamp - interval '1 hour', false),
+    (uS, 'Cov', 'S', 'cov-s@test.invalid', localtimestamp - interval '1 hour', true),
+    (uF, 'Cov', 'F', 'cov-f@test.invalid', localtimestamp - interval '1 hour', false);
+  INSERT INTO "TeamRelation" ("nCaseid", "nTeamid", "nUserid", "cStatus", "dAccessEnd") VALUES
+    (cs, tB, uE, 'A', now() - interval '1 day'), (cs, tB, uS, 'A', now() - interval '1 day'),
+    (cs, tB, uF, 'A', now() + interval '1 day');
+  INSERT INTO "FactMaster" ("nCaseid", "nUserid", "cFType") VALUES (cs, uE, 'F');
+  s := pg_temp.cov(base || jsonb_build_object('bSuper', false, 'jTeams', jsonb_build_array(tB)));
+  PERFORM pg_temp.eq('team B: an ended member is not signed in this week (UAB, US, UF)', s #> '{people,signedInWeek}', '3');
+  PERFORM pg_temp.eq('team B: the ended member''s fact is still B''s', s -> 'work',
+    jsonb_build_array(wantB || '{"facts": 4}'));
+  s := pg_temp.cov(base || '{"bSuper": true}');
+  PERFORM pg_temp.eq('super: an ended member is not signed in this week (UA, UAB, US, UF)', s #> '{people,signedInWeek}', '4');
 END
 $work$;
 
