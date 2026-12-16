@@ -23,9 +23,11 @@ SET LOCAL client_min_messages = notice;
 SET LOCAL TimeZone = 'Asia/Kolkata';
 
 -- The rows of one call, in cursor order, as [{cId, dWhen, cText}]; also checks the cursor's column types.
+-- The caller (nMasterid, final review FI3) is a person with no hide rows unless the call names one.
 CREATE FUNCTION pg_temp.chg(p jsonb) RETURNS jsonb LANGUAGE plpgsql AS $f$
 DECLARE c refcursor := 'cov_changes_test'; r record; out jsonb := '[]';
 BEGIN
+  IF NOT p ? 'nMasterid' THEN p := p || '{"nMasterid": "00000000-0000-4000-8000-0000000000c1"}'::jsonb; END IF;
   PERFORM public.et_case_overview_changes(p::json, c);
   LOOP
     FETCH c INTO r;
@@ -93,6 +95,7 @@ DECLARE
   pubSec uuid := gen_random_uuid(); privSec uuid := gen_random_uuid(); plainSec uuid := gen_random_uuid();
   otherSec uuid := gen_random_uuid(); folder uuid := gen_random_uuid();
   allRows jsonb; teamB jsonb; teamA jsonb; caseOnly jsonb; s jsonb;
+  viewer uuid := gen_random_uuid(); b1 uuid;                              -- final review FI3
 BEGIN
   INSERT INTO "CaseMaster" ("nCaseid", "cCasename") VALUES (cs, 'CHG test case'), (oc, 'CHG other case');
   INSERT INTO "TeamMaster" ("nTeamid", "nCaseid", "cTeamname") VALUES (tA, cs, 'CHG A'), (tB, cs, ' CHG B ');
@@ -440,6 +443,24 @@ BEGIN
     'Sam Admin created the role Other',                      -- 11:30
     'Bob B added 1 document'));                              -- 09:45
   PERFORM pg_temp.eq('no case: no rows', pg_temp.chg(jsonb_build_object('bSuper', true)), '[]');
+
+  -- Final review FI3: uploads count only files the caller can open (S1's et_case_home_visible_docs). The viewer has
+  -- the folder of a1 and a3 hidden ("BMPermission") and Bob's b1 hidden ("BDPermission").
+  SELECT bd."nBundledetailid" INTO b1 FROM "BundleDetail" bd WHERE bd."nSectionid" = pubSec AND bd."cFilename" = 'b1.pdf';
+  INSERT INTO "BMPermission" ("nBMPid", "nBundleid", "nUserid") VALUES (gen_random_uuid(), folder, viewer);
+  INSERT INTO "BDPermission" ("nBDPid", "nBundledetailid", "nUserid") VALUES (gen_random_uuid(), b1, viewer);
+  s := pg_temp.chg(jsonb_build_object('nCaseid', cs, 'bSuper', true, 'nLimit', 50, 'nMasterid', viewer));
+  PERFORM pg_temp.eq('FI3: Ann''s 03-01 uploads count only the one outside the hidden folder (a2, 09:00 IST)',
+    (SELECT jsonb_build_array(e -> 'cText', (e ->> 'dWhen')::timestamptz = timestamptz '2001-03-01 09:00+05:30')
+       FROM jsonb_array_elements(s) e WHERE e ->> 'cId' = 'documents:' || uA || ':2001-03-01'),
+    '["Ann A added 1 document", true]');
+  PERFORM pg_temp.ok('FI3: Bob''s only upload is hidden from the caller: no row for it',
+    NOT EXISTS (SELECT 1 FROM jsonb_array_elements(s) e WHERE e ->> 'cId' = 'documents:' || uB || ':2001-03-01'));
+  PERFORM pg_temp.eq('FI3: the other rows are the same',
+    (SELECT jsonb_agg(e ORDER BY i) FROM jsonb_array_elements(s) WITH ORDINALITY t(e, i) WHERE e ->> 'cId' NOT LIKE 'documents:%:2001-03-01'),
+    (SELECT jsonb_agg(e ORDER BY i) FROM jsonb_array_elements(allRows) WITH ORDINALITY t(e, i) WHERE e ->> 'cId' NOT LIKE 'documents:%:2001-03-01'));
+  PERFORM pg_temp.eq('FI3: a caller without those hide rows still gets every upload',
+    pg_temp.chg(jsonb_build_object('nCaseid', cs, 'bSuper', true, 'nLimit', 50)), allRows);
 END
 $changes$;
 
@@ -470,9 +491,20 @@ $cap$;
 -- 3. Read only: the function is STABLE (it cannot write).
 -- =====================================================================================================================
 DO $stable$
+DECLARE raised boolean := false;
 BEGIN
   PERFORM pg_temp.ok('the function is STABLE',
     (SELECT provolatile = 's' FROM pg_proc WHERE oid = 'public.et_case_overview_changes(json, refcursor)'::regprocedure));
+  -- Final review FI2 (as S1's check 22): the coreapi entry point runs with jit off.
+  PERFORM pg_temp.ok('FI2: the function runs with jit off',
+    (SELECT coalesce(proconfig @> '{jit=off}', false) FROM pg_proc WHERE oid = 'public.et_case_overview_changes(json, refcursor)'::regprocedure));
+  -- Final review FI3: no caller, no rows (fail closed).
+  BEGIN
+    PERFORM public.et_case_overview_changes(json_build_object('nCaseid', gen_random_uuid(), 'bSuper', true), 'cov_changes_nocaller');
+  EXCEPTION WHEN raise_exception THEN
+    raised := SQLERRM LIKE '%nMasterid%';
+  END;
+  PERFORM pg_temp.ok('FI3: no nMasterid: the function raises (fail closed)', raised);
 END
 $stable$;
 

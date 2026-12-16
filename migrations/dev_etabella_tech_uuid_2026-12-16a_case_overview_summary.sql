@@ -10,22 +10,34 @@
 --
 -- READ ONLY: STABLE, writes nothing.
 --
--- Parameter (json): nCaseid uuid, bSuper boolean, jTeams json array of team uuids (or JSON text holding one; ignored
--- when bSuper), cDay 'YYYY-MM-DD' and cTz (IANA zone) for "added today".
+-- Parameter (json): nCaseid uuid, nMasterid uuid (the signed-in caller, for the documents they can open; final review
+-- FI3), bSuper boolean, jTeams json array of team uuids (or JSON text holding one; ignored when bSuper), cDay
+-- 'YYYY-MM-DD' and cTz (IANA zone) for "added today". nCaseid or nMasterid missing: the function raises (fail closed).
 -- Answer: one row, one column "jSummary" (jsonb):
 --   documents  {total, pdf, other, bytes, addedToday, failed}
---              Live documents ("cStatus" 'C') of the case's Master Bundle ('MB') sections that are not private
---              ("SectionMaster"."nUserid" IS NULL), index files and files whose folder is gone left out (the
---              et_activity_bundledata rules). pdf/other by upper(trim("cFiletype")) = 'PDF'. bytes = sum of "cFilesize"
---              parsed as et_case_bundle_sizes does (not a number = 0). addedToday = "dCreateDt" (server-local) inside
+--              The documents the caller can open: public.et_case_home_visible_docs(nCaseid, nMasterid) (S1, migration
+--              2026-12-16_case_home_scoped_counts): live ("cStatus" 'C'), non-index files of the case's shared Master
+--              Bundle, minus files and folders hidden from the caller ("BDPermission" / "BMPermission", sub-folders of a
+--              hidden folder too) and files whose folder is gone; the same set Case Home counts (final review FI3).
+--              pdf/other by upper(trim("cFiletype")) = 'PDF'. bytes = sum of "cFilesize" parsed as et_case_bundle_sizes
+--              does (not a number = 0). addedToday = "dCreateDt" (server-local) inside
 --              cDay in cTz and not after now (attention-documents.query.ts). failed = the latest "OCRLog" row is 'F'.
 --   pagination {pdf, paginated, notPaginated, noTab}  et_admin_pagination_overview's rules over those documents.
 --   realtime   {sessions, published, drafts, live, lastStart}  "RSessionMaster" of the case, "dDelDt" IS NULL, not
 --              a demo ("cSType" 'D'). published = isTranscript AND isUploaded; live = "cStatus" 'R'; drafts = the
---              rest (neither); lastStart = max "dStartDt" (server-local) as ISO 8601 UTC text, null if none.
---   people     {signedInWeek}  distinct active members of the case (of jTeams unless bSuper) whose
+--              rest (neither); lastStart = the latest start as ISO 8601 UTC text, null if none. "dStartDt" is
+--              the venue wall clock: read in the session's "cTimezone" when Postgres knows that name, else in the server
+--              zone (as realtime-server LIVE_SESSIONS_SQL does; final review M-a).
+--   people     {signedInWeek, total, roles, overrides, teams, sides}  (final review FI4: ACTIVE rows only)
+--              signedInWeek: distinct active members of the case (of jTeams unless bSuper) whose
 --              "UserMaster"."dLastlogindt" is in the last 7 days and whose case access has not ended
 --              (et_case_access_ended: every active row's "dAccessEnd" passed; never for a super admin).
+--              total / roles / overrides / teams: over the active rows ("cStatus" 'A') in scope (of jTeams unless
+--              bSuper) of the case's teams: distinct people; distinct roles; distinct people with at least one active
+--              "UserPermissionOverride" in the case; teams = [{nTeamid, people}] for each such team with an active member.
+--              sides = [{cSide, people}] for each side ('C', 'R', 'T', 'S') with an active member, over EVERY team
+--              of the case whatever the scope: counts only, no team id or name (D1: a case admin may see other sides'
+--              people counts). Hard rule: no other team's id, name or member leaves for a case admin.
 --   work       [{nTeamid, facts, qfacts, issues, claims, tasksOpen, tasksAll, tasksOverdue, participants, marks}]
 --              One row per team with an active member in the case (bSuper) or per jTeams team with one. No work table
 --              has a team column: a row is a team's when its "nUserid" is an active member of the team in this case
@@ -34,12 +46,22 @@
 --
 -- Needs public.et_case_access_ended(uuid, uuid) (case access limit, assets/sql-migrations/2026-12-05..06).
 --
+-- Needs public.et_case_home_visible_docs(uuid, uuid) (S1, migration dev_etabella_tech_uuid_2026-12-16_case_home_scoped_counts).
+--
+-- Runs with SET jit = off (final review FI2; the S1 lesson: JIT compiling costs ~1 s a call on production for a plan
+-- that runs in milliseconds).
+--
 -- Changes: CREATE of one NEW function, public.et_case_overview_summary(json, refcursor). No table, column, index,
 -- trigger or grant is touched. Re-runnable (CREATE OR REPLACE). Refuses to run on any database but
 -- etabella_tech_uuid (and the test databases).
 -- ROLLBACK: dev_etabella_tech_uuid_2026-12-16a_case_overview_summary_rollback.sql (drops the function).
 -- Test (isolated test database only, rolled back): dev_etabella_tech_uuid_2026-12-16a_case_overview_summary_test.sql.
 -- =====================================================================================================================
+
+\set ON_ERROR_STOP on
+
+-- Final review FI5: stop on the first error, and refuse inside the transaction before anything is created or dropped.
+BEGIN;
 
 DO $guard$
 BEGIN
@@ -49,15 +71,15 @@ BEGIN
 END
 $guard$;
 
-BEGIN;
-
 CREATE OR REPLACE FUNCTION public.et_case_overview_summary(parameter json, ref refcursor)
  RETURNS refcursor
  LANGUAGE plpgsql
  STABLE
+ SET jit = off
 AS $function$
 DECLARE
-  nCaseid uuid;
+  nCaseid   uuid;
+  nMasterid uuid;
   bSuper  boolean;
   jTeams  jsonb;
   teamIds uuid[] := '{}';
@@ -66,7 +88,11 @@ DECLARE
   dayFrom timestamptz;   -- cDay 00:00 in cTz
   dayTo   timestamptz;   -- the next day 00:00 in cTz (not +24h: DST days are 23 or 25 hours)
 BEGIN
-  nCaseid := NULLIF(parameter ->> 'nCaseid', '')::uuid;
+  nCaseid   := NULLIF(parameter ->> 'nCaseid', '')::uuid;
+  nMasterid := NULLIF(parameter ->> 'nMasterid', '')::uuid;
+  IF nCaseid IS NULL OR nMasterid IS NULL THEN
+    RAISE EXCEPTION 'et_case_overview_summary: nCaseid and nMasterid are required';
+  END IF;
   bSuper  := coalesce(NULLIF(parameter ->> 'bSuper', '')::boolean, false);
   jTeams  := CASE WHEN json_typeof(parameter -> 'jTeams') = 'string' THEN (parameter ->> 'jTeams')::jsonb
                   ELSE (parameter -> 'jTeams')::jsonb END;
@@ -80,16 +106,11 @@ BEGIN
 
   OPEN ref FOR
     WITH docs AS (
-      SELECT bd."nBundledetailid", bd."cFiletype", bd."cFilesize", bd."cRefpage", bd."cTab",
+      -- Only what the caller can open (final review FI3): S1's visible-documents helper, the Case Home set.
+      SELECT bd."nBundledetailid", bd."cFiletype", v.bytes, bd."cRefpage", bd."cTab",
              bd."dCreateDt" AT TIME ZONE current_setting('TimeZone') AS added_at
-        FROM "BundleDetail" bd
-        JOIN "SectionMaster" s ON s."nSectionid" = bd."nSectionid" AND s."cFoldertype" = 'MB'
-        LEFT JOIN "BundleMaster" bm ON bm."nBundleid" = bd."nBundleid"
-       WHERE s."nCaseid" = nCaseid
-         AND s."nUserid" IS NULL
-         AND bd."cStatus" = 'C'
-         AND bd."cIsindex" = false
-         AND (bd."nBundleid" IS NULL OR bm."nBundleid" IS NOT NULL)
+        FROM public.et_case_home_visible_docs(nCaseid, nMasterid) v
+        JOIN "BundleDetail" bd ON bd."nBundledetailid" = v."nBundledetailid"
     ), ocr_latest AS (
       SELECT DISTINCT ON (o."nBundledetailid") o."cStatus"
         FROM "OCRLog" o
@@ -100,8 +121,7 @@ BEGIN
                'total',      count(*)::int,
                'pdf',        count(*) FILTER (WHERE upper(trim(d."cFiletype")) = 'PDF')::int,
                'other',      count(*) FILTER (WHERE upper(trim(d."cFiletype")) IS DISTINCT FROM 'PDF')::int,
-               'bytes',      coalesce(sum(CASE WHEN d."cFilesize" ~ '^[0-9]+(\.[0-9]+)?$'
-                                               THEN d."cFilesize"::numeric ELSE 0 END), 0)::bigint,
+               'bytes',      coalesce(sum(d.bytes), 0)::bigint,
                'addedToday', count(*) FILTER (WHERE d.added_at >= dayFrom AND d.added_at < dayTo
                                                 AND d.added_at <= now())::int,
                'failed',     (SELECT count(*) FROM ocr_latest WHERE "cStatus" = 'F')::int) AS j
@@ -117,19 +137,35 @@ BEGIN
     ), sessions AS (
       SELECT coalesce(r."isTranscript" AND r."isUploaded", false) AS published,
              coalesce(r."cStatus" = 'R', false) AS live,
-             r."dStartDt"
+             r."dStartDt", r."cTimezone"
         FROM "RSessionMaster" r
        WHERE r."nCaseid" = nCaseid
          AND r."dDelDt" IS NULL
          AND r."cSType" IS DISTINCT FROM 'D'
+    ), zone_starts AS (
+      -- "dStartDt" is the venue wall clock (final review M-a): the latest wall time per zone of the case, each then
+      -- read in its zone when Postgres knows the name (as LIVE_SESSIONS_SQL), else in the server zone. Grouped first,
+      -- so pg_timezone_names (it reads the zone files: ~10 ms) is scanned once a call, not once per session.
+      SELECT s."cTimezone", max(s."dStartDt") AS wall
+        FROM sessions s
+       WHERE s."dStartDt" IS NOT NULL
+       GROUP BY s."cTimezone"
+    ), known_zones AS (
+      SELECT z.name
+        FROM pg_timezone_names z
+       WHERE z.name IN (SELECT zs."cTimezone" FROM zone_starts zs WHERE zs."cTimezone" <> '')
+    ), session_starts AS (
+      SELECT max(zs.wall AT TIME ZONE coalesce(k.name, current_setting('TimeZone'))) AS last_start
+        FROM zone_starts zs
+        LEFT JOIN known_zones k ON k.name = zs."cTimezone"
     ), realtime AS (
       SELECT jsonb_build_object(
                'sessions',  count(*)::int,
                'published', count(*) FILTER (WHERE published)::int,
                'drafts',    count(*) FILTER (WHERE NOT published AND NOT live)::int,
                'live',      count(*) FILTER (WHERE live)::int,
-               'lastStart', to_char((max("dStartDt") AT TIME ZONE current_setting('TimeZone')) AT TIME ZONE 'UTC',
-                                    'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')) AS j
+               'lastStart', (SELECT to_char(st.last_start AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+                              FROM session_starts st)) AS j
         FROM sessions
     ), members AS (
       -- Active members of the case in scope, with their team.
@@ -138,6 +174,37 @@ BEGIN
        WHERE tr."nCaseid" = nCaseid
          AND tr."cStatus" = 'A'
          AND (bSuper OR tr."nTeamid" = ANY (teamIds))
+    ), active_rows AS (
+      -- Final review FI4: the board's people figures count ACTIVE rows only, of the case's own teams (the teams list
+      -- the board draws), in scope.
+      SELECT tr."nTeamid", tr."nUserid", tr."nRoleid"
+        FROM "TeamRelation" tr
+        JOIN "TeamMaster" t ON t."nTeamid" = tr."nTeamid" AND t."nCaseid" = nCaseid
+       WHERE tr."nCaseid" = nCaseid
+         AND tr."cStatus" = 'A'
+         AND tr."nUserid" IS NOT NULL
+         AND (bSuper OR tr."nTeamid" = ANY (teamIds))
+    ), people_counts AS (
+      SELECT count(DISTINCT a."nUserid")::int AS total,
+             count(DISTINCT a."nRoleid")::int AS roles,
+             count(DISTINCT a."nUserid") FILTER (WHERE EXISTS (
+               SELECT 1 FROM "UserPermissionOverride" o
+                WHERE o."nCaseid" = nCaseid AND o."nUserid" = a."nUserid" AND o."bActive"))::int AS overrides
+        FROM active_rows a
+    ), people_teams AS (
+      SELECT a."nTeamid", count(DISTINCT a."nUserid")::int AS people
+        FROM active_rows a
+       GROUP BY a."nTeamid"
+    ), people_sides AS (
+      -- Every team of the case, whatever the scope: counts per side only (D1), never a team id or name.
+      SELECT t."cSide", count(DISTINCT tr."nUserid")::int AS people
+        FROM "TeamRelation" tr
+        JOIN "TeamMaster" t ON t."nTeamid" = tr."nTeamid" AND t."nCaseid" = nCaseid
+       WHERE tr."nCaseid" = nCaseid
+         AND tr."cStatus" = 'A'
+         AND tr."nUserid" IS NOT NULL
+         AND t."cSide" IN ('C', 'R', 'T', 'S')
+       GROUP BY t."cSide"
     ), people AS (
       SELECT count(DISTINCT m."nUserid")::int AS signed_in_week
         FROM members m
@@ -210,7 +277,17 @@ BEGIN
              'documents',  (SELECT j FROM documents),
              'pagination', (SELECT j FROM pagination),
              'realtime',   (SELECT j FROM realtime),
-             'people',     jsonb_build_object('signedInWeek', (SELECT signed_in_week FROM people)),
+             'people',     jsonb_build_object(
+                              'signedInWeek', (SELECT signed_in_week FROM people),
+                              'total',        (SELECT total FROM people_counts),
+                              'roles',        (SELECT roles FROM people_counts),
+                              'overrides',    (SELECT overrides FROM people_counts),
+                              'teams',        coalesce((SELECT jsonb_agg(jsonb_build_object('nTeamid', pt."nTeamid", 'people', pt.people)
+                                                                ORDER BY pt."nTeamid")
+                                                           FROM people_teams pt), '[]'::jsonb),
+                              'sides',        coalesce((SELECT jsonb_agg(jsonb_build_object('cSide', ps."cSide", 'people', ps.people)
+                                                                ORDER BY ps."cSide")
+                                                           FROM people_sides ps), '[]'::jsonb)),
              'work',       coalesce((SELECT jsonb_agg(jsonb_build_object(
                                               'nTeamid', w."nTeamid", 'facts', w.facts, 'qfacts', w.qfacts,
                                               'issues', w.issues, 'claims', w.claims, 'tasksOpen', w.tasks_open,

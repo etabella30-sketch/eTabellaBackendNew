@@ -10,8 +10,8 @@ import { teamsOfCase } from '../team/team-case-scope';
 import {
     CASE_KEYDATE_LIST_SP, CASE_KEYDATE_REMOVE_SP, CASE_KEYDATE_SAVE_SP, CASE_OVERVIEW_CHANGES_SP, CASE_OVERVIEW_SUMMARY_SP,
     CHANGES_LIMIT_DEFAULT, CHANGES_LIMIT_MAX, ChangeRow, KEYDATE_FIRST_DAY, KEYDATE_LAST_DAY, KEYDATE_TITLE_MAX,
-    KeyDateRemoveReq, KeyDateRow, KeyDateSaveReq, KeyDatesReq, OverviewChangesReq, OverviewScope, OverviewSummaryReq,
-    OverviewWorkRow, SummaryJson,
+    KeyDateRemoveReq, KeyDateRow, KeyDateSaveReq, KeyDatesReq, OverviewChangesReq, OverviewPeople, OverviewScope,
+    OverviewSide, OverviewSummaryReq, OverviewWorkRow, SummaryJson,
 } from '../../interfaces/case-overview.interface';
 
 /** $1 = user, $2 = case: true when every active row's access end has passed (never for a super admin, not asked). */
@@ -58,6 +58,31 @@ const viewCaseDenied = () =>
 const keyDatesLocked = () => new ForbiddenException({ msg: -1, value: 'You cannot edit key dates in this case' });
 const tryAgain = () => new ServiceUnavailableException({ msg: -1, value: 'Try again' });
 const keyDateNotFound = () => new NotFoundException({ msg: -1, value: 'Key date not found' });
+
+const SIDES: readonly OverviewSide[] = ['C', 'R', 'T', 'S'];
+const count = (n: unknown): number => (typeof n === 'number' && Number.isFinite(n) && n >= 0 ? Math.floor(n) : 0);
+
+/**
+ * The function's people figures, rebuilt key by key (final review FI4): the per-team rows of the scope's teams only
+ * (second guard, as the work rows), the per-side rows as a known side and a count only, never a team id or name.
+ */
+function peopleOf(raw: unknown, allowed: ReadonlySet<string>): OverviewPeople {
+    const p = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+    const list = (v: unknown): Record<string, unknown>[] =>
+        (Array.isArray(v) ? v : []).filter((r): r is Record<string, unknown> => !!r && typeof r === 'object');
+    return {
+        signedInWeek: count(p.signedInWeek),
+        total: count(p.total),
+        roles: count(p.roles),
+        overrides: count(p.overrides),
+        teams: list(p.teams)
+            .filter((r) => typeof r.nTeamid === 'string' && allowed.has(r.nTeamid.toLowerCase()))
+            .map((r) => ({ nTeamid: r.nTeamid as string, people: count(r.people) })),
+        sides: list(p.sides)
+            .filter((r) => SIDES.includes(r.cSide as OverviewSide))
+            .map((r) => ({ cSide: r.cSide as OverviewSide, people: count(r.people) })),
+    };
+}
 
 /** A name Intl knows as a time zone (et_case_overview_summary raises on an unknown one; NULL would give 0 today). */
 function isKnownTimeZone(tz: unknown): tz is string {
@@ -219,8 +244,12 @@ export class CaseOverviewService {
         if (!isKnownTimeZone(q.cTz)) throw new BadRequestException({ msg: -1, value: 'Unknown time zone' });
 
         const { scope, teamIds } = await this.scopeOf(q.nCaseid, q.nMasterid ?? '', isAdmin === true);
+        // The documents counted are the ones the caller can open (final review FI3): the function needs who asks, the
+        // token's user (JwtMiddleware sets nMasterid), for a super admin too.
+        if (!isUuidText(q.nMasterid)) throw caseAdminRequired();
         const res = await this.db.executeRef(CASE_OVERVIEW_SUMMARY_SP, {
             nCaseid: q.nCaseid,
+            nMasterid: q.nMasterid,
             bSuper: scope === 'case',
             jTeams: scope === 'case' ? [] : [...teamIds],
             cDay: q.cDay,
@@ -236,7 +265,8 @@ export class CaseOverviewService {
             msg: 1,
             data: {
                 scope, teamIds,
-                documents: json.documents, pagination: json.pagination, realtime: json.realtime, people: json.people,
+                documents: json.documents, pagination: json.pagination, realtime: json.realtime,
+                people: peopleOf(json.people, allowed),
                 work,
             },
         };
@@ -251,8 +281,10 @@ export class CaseOverviewService {
     async changes(q: OverviewChangesReq, isAdmin: boolean): Promise<{ msg: 1; data: ChangeRow[] }> {
         const nLimit = changesLimit(q?.nLimit);
         const { scope, teamIds } = await this.scopeOf(q?.nCaseid, q?.nMasterid ?? '', isAdmin === true);
+        if (!isUuidText(q.nMasterid)) throw caseAdminRequired();      // uploads the caller can open (final review FI3)
         const rows = cursorRows(await this.db.executeRef(CASE_OVERVIEW_CHANGES_SP, {
             nCaseid: q.nCaseid,
+            nMasterid: q.nMasterid,
             bSuper: scope === 'case',
             jTeams: scope === 'case' ? [] : [...teamIds],
             nLimit,

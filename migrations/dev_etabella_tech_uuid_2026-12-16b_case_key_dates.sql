@@ -29,6 +29,9 @@
 -- =====================================================================================================================
 \set ON_ERROR_STOP on
 
+-- Final review FI5: stop on the first error, and refuse inside the transaction before anything is created or dropped.
+BEGIN;
+
 DO $guard$
 BEGIN
   IF current_database() NOT IN ('etabella_tech_uuid', 'etabella_rg', 'etabella') THEN
@@ -36,8 +39,6 @@ BEGIN
   END IF;
 END
 $guard$;
-
-BEGIN;
 
 CREATE TABLE IF NOT EXISTS public."CaseKeyDate" (
   "nKeydateid" uuid PRIMARY KEY DEFAULT gen_random_uuid(),

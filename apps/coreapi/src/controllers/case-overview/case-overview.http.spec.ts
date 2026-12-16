@@ -59,7 +59,10 @@ const summary = {
     documents: { total: 0, pdf: 0, other: 0, bytes: 0, addedToday: 0, failed: 0 },
     pagination: { pdf: 0, paginated: 0, notPaginated: 0, noTab: 0 },
     realtime: { sessions: 0, published: 0, drafts: 0, live: 0, lastStart: null },
-    people: { signedInWeek: 0 },
+    people: {
+        signedInWeek: 0, total: 3, roles: 1, overrides: 1,
+        teams: [{ nTeamid: TEAM_A, people: 2 }, { nTeamid: TEAM_B, people: 1 }], sides: [{ cSide: 'C', people: 3 }],
+    },
     work: [{ nTeamid: TEAM_A, facts: 1 }, { nTeamid: TEAM_B, facts: 2 }],
 };
 /** Recent changes (Task 6) as node-pg reads the cursor: OUTSIDER is on TEAM_B only, so not on ADMIN's team (A). */
@@ -166,13 +169,17 @@ describe('GET case-overview/summary (HTTP)', () => {
         expect(res.body.data.scope).toBe('case');
         expect(res.body.data.teamIds).toEqual([TEAM_A, TEAM_B]);
         expect(db.executeRef).toHaveBeenCalledWith('case_overview_summary',
-            { nCaseid: CASE, bSuper: true, jTeams: [], cDay: '2026-12-16', cTz: 'Europe/London' });
+            { nCaseid: CASE, nMasterid: SUPER, bSuper: true, jTeams: [], cDay: '2026-12-16', cTz: 'Europe/London' });
     });
 
     it('gives a Case Admin their own team only', async () => {
         const res = await get(ADMIN, base).expect(200);
         expect(res.body.data).toMatchObject({ scope: 'team', teamIds: [TEAM_A], work: [{ nTeamid: TEAM_A, facts: 1 }] });
-        expect(db.executeRef.mock.calls[0][1]).toMatchObject({ bSuper: false, jTeams: [TEAM_A] });
+        expect(db.executeRef.mock.calls[0][1]).toMatchObject({ nMasterid: ADMIN, bSuper: false, jTeams: [TEAM_A] });
+        // Final review FI4: people per team of their own team only; per side as counts.
+        expect(res.body.data.people.teams).toEqual([{ nTeamid: TEAM_A, people: 2 }]);
+        expect(res.body.data.people.sides).toEqual([{ cSide: 'C', people: 3 }]);
+        expect(JSON.stringify(res.body)).not.toContain(TEAM_B);
     });
 
     it('never takes the scope from the request', async () => {
@@ -211,12 +218,12 @@ describe('GET case-overview/changes (HTTP, Task 6)', () => {
     it('gives the super admin every row, newest first, with the default of 8 asked for', async () => {
         const res = await get(SUPER, base).expect(200);
         expect(res.body).toEqual({ msg: 1, data: CHANGES.map(iso) });
-        expect(db.executeRef).toHaveBeenCalledWith('case_overview_changes', { nCaseid: CASE, bSuper: true, jTeams: [], nLimit: 8 });
+        expect(db.executeRef).toHaveBeenCalledWith('case_overview_changes', { nCaseid: CASE, nMasterid: SUPER, bSuper: true, jTeams: [], nLimit: 8 });
     });
 
     it('gives a Case Admin the Task 2 scope (their own team) and drops the rows of other teams, people outside and imports', async () => {
         const res = await get(ADMIN, `${base}&nLimit=20`).expect(200);
-        expect(db.executeRef).toHaveBeenCalledWith('case_overview_changes', { nCaseid: CASE, bSuper: false, jTeams: [TEAM_A], nLimit: 20 });
+        expect(db.executeRef).toHaveBeenCalledWith('case_overview_changes', { nCaseid: CASE, nMasterid: ADMIN, bSuper: false, jTeams: [TEAM_A], nLimit: 20 });
         expect(res.body).toEqual({ msg: 1, data: [CHANGES[3], CHANGES[4]].map(iso) });
         expect(JSON.stringify(res.body)).not.toMatch(new RegExp(`${OUTSIDER}|${TEAM_B}|from Excel|team B`));
     });

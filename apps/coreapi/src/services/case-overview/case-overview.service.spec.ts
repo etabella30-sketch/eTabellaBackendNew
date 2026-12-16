@@ -32,7 +32,12 @@ const SUMMARY = {
   documents: { total: 12, pdf: 10, other: 2, bytes: 4096, addedToday: 1, failed: 0 },
   pagination: { pdf: 10, paginated: 4, notPaginated: 6, noTab: 2 },
   realtime: { sessions: 3, published: 1, drafts: 1, live: 1, lastStart: '2026-12-15T09:30:00.000Z' },
-  people: { signedInWeek: 5 },
+  // Final review FI4: the active people counts the board draws (per team in scope; per side for every side, counts only).
+  people: {
+    signedInWeek: 5, total: 9, roles: 3, overrides: 2,
+    teams: [{ nTeamid: TEAM_A, people: 4 }, { nTeamid: TEAM_B, people: 3 }, { nTeamid: TEAM_C, people: 2 }],
+    sides: [{ cSide: 'C', people: 4 }, { cSide: 'R', people: 5 }],
+  },
   work: [workRow(TEAM_A, 1), workRow(TEAM_B, 2), workRow(TEAM_C, 3)],
 };
 
@@ -199,7 +204,7 @@ describe('CaseOverviewService.summary', () => {
     const res = await serviceOf(db).summary(query(), true);
 
     expect(db.executeRef).toHaveBeenCalledTimes(1);
-    expect(db.executeRef).toHaveBeenCalledWith('case_overview_summary', { nCaseid: CASE, bSuper: true, jTeams: [], cDay: DAY, cTz: TZ });
+    expect(db.executeRef).toHaveBeenCalledWith('case_overview_summary', { nCaseid: CASE, nMasterid: ME, bSuper: true, jTeams: [], cDay: DAY, cTz: TZ });
     expect(res).toEqual({
       msg: 1,
       data: {
@@ -229,12 +234,14 @@ describe('CaseOverviewService.summary', () => {
 
     expect(db.rowQuery).toHaveBeenCalledWith(CALLER_TEAMS_SQL, [CASE, ME]);
     expect(db.rowQuery).toHaveBeenCalledWith(CASE_ACCESS_ENDED_SQL, [ME, CASE]);
-    expect(db.executeRef).toHaveBeenCalledWith('case_overview_summary', { nCaseid: CASE, bSuper: false, jTeams: [TEAM_A], cDay: DAY, cTz: TZ });
+    expect(db.executeRef).toHaveBeenCalledWith('case_overview_summary', { nCaseid: CASE, nMasterid: ME, bSuper: false, jTeams: [TEAM_A], cDay: DAY, cTz: TZ });
     expect(res.data.scope).toBe('team');
     expect(res.data.teamIds).toEqual([TEAM_A]);
     expect(res.data.work).toEqual([workRow(TEAM_A, 1)]);
     // Case-level figures are the case's, unchanged.
     expect(res.data.documents).toEqual(SUMMARY.documents);
+    // Final review FI4: people per team of the caller's own teams only (second guard); per side as counts.
+    expect(res.data.people).toEqual({ ...SUMMARY.people, teams: [{ nTeamid: TEAM_A, people: 4 }] });
   });
 
   it('case admin: work rows of other teams are dropped even if the SP returns them', async () => {
@@ -405,6 +412,40 @@ describe('CaseOverviewService.summary', () => {
     }
   });
 
+  it('people: the counts the board needs and nothing else; a side row carries no team, an unknown side is dropped (FI4)', async () => {
+    const people = {
+      ...SUMMARY.people, cSecret: 'x',
+      teams: [...SUMMARY.people.teams, { nTeamid: 'not-a-team', people: 1 }, { people: 7 }, null],
+      sides: [{ cSide: 'C', people: 4, nTeamid: TEAM_C, cTeamname: 'Secret' }, { cSide: 'X', people: 1 }, { cSide: 'R', people: 5 }],
+    };
+    const db = fakeDb({ caseAdminOf: [CASE], myTeams: [TEAM_A, TEAM_B], summary: { ...SUMMARY, people } });
+    const res = await serviceOf(db).summary(query(), false);
+    expect(res.data.people).toEqual({
+      signedInWeek: 5, total: 9, roles: 3, overrides: 2,
+      teams: [{ nTeamid: TEAM_A, people: 4 }, { nTeamid: TEAM_B, people: 3 }],
+      sides: [{ cSide: 'C', people: 4 }, { cSide: 'R', people: 5 }],
+    });
+    expect(JSON.stringify(res)).not.toMatch(new RegExp(`${TEAM_C}|Secret|cSecret`));
+  });
+
+  it('people from a function without the FI4 fields: zeros and empty lists, never undefined', async () => {
+    const db = fakeDb({ caseTeams: [TEAM_A], summary: { ...SUMMARY, people: { signedInWeek: 2 } } });
+    const res = await serviceOf(db).summary(query(), true);
+    expect(res.data.people).toEqual({ signedInWeek: 2, total: 0, roles: 0, overrides: 0, teams: [], sides: [] });
+  });
+
+  it('super admin: no signed-in user id gives 403 and the function is not called (it counts only what the caller can open)', async () => {
+    for (const nMasterid of [undefined, 'not-a-uuid']) {
+      const db = fakeDb({ caseTeams: [TEAM_A] });
+      const err = await refusal(serviceOf(db).summary(query({ nMasterid }), true));
+      expect(err).toBeInstanceOf(ForbiddenException);
+      expect(db.executeRef).not.toHaveBeenCalled();
+      const chg = fakeDb({ caseTeams: [TEAM_A] });
+      expect(await refusal(serviceOf(chg).changes(changesQuery({ nMasterid }), true))).toBeInstanceOf(ForbiddenException);
+      expect(chg.executeRef).not.toHaveBeenCalled();
+    }
+  });
+
   it('answers the five parts only, whatever else the function adds', async () => {
     const db = fakeDb({ caseTeams: [TEAM_A], summary: { ...SUMMARY, work: [workRow(TEAM_A, 1)], extra: { secret: 1 } } });
     const res = await serviceOf(db).summary(query(), true);
@@ -435,7 +476,7 @@ describe('CaseOverviewService.changes (GET case-overview/changes)', () => {
     const res = await serviceOf(db).changes(changesQuery(), true);
 
     expect(db.executeRef).toHaveBeenCalledTimes(1);
-    expect(db.executeRef).toHaveBeenCalledWith('case_overview_changes', { nCaseid: CASE, bSuper: true, jTeams: [], nLimit: 8 });
+    expect(db.executeRef).toHaveBeenCalledWith('case_overview_changes', { nCaseid: CASE, nMasterid: ME, bSuper: true, jTeams: [], nLimit: 8 });
     expect(res).toEqual({ msg: 1, data: CHANGES.slice(0, 8).map(answered) });
     // Nothing is filtered for the super admin, so nobody's teams are looked up.
     expect(sqlAsked(db)).not.toContain(OUTSIDE_CALLER_TEAMS_SQL);
@@ -444,7 +485,7 @@ describe('CaseOverviewService.changes (GET case-overview/changes)', () => {
   it('super admin with nLimit: the function is asked for that many and the answer has no more', async () => {
     const db = fakeDb({ caseTeams: [TEAM_A] });
     const res = await serviceOf(db).changes(changesQuery({ nLimit: 50 }), true);
-    expect(db.executeRef.mock.calls[0][1]).toEqual({ nCaseid: CASE, bSuper: true, jTeams: [], nLimit: 50 });
+    expect(db.executeRef.mock.calls[0][1]).toEqual({ nCaseid: CASE, nMasterid: ME, bSuper: true, jTeams: [], nLimit: 50 });
     expect(res.data).toEqual(CHANGES.map(answered));
 
     const three = fakeDb({ caseTeams: [TEAM_A] });
@@ -461,23 +502,23 @@ describe('CaseOverviewService.changes (GET case-overview/changes)', () => {
     expect(db.rowQuery).toHaveBeenCalledWith(CASE_ACCESS_ENDED_SQL, [ME, CASE]);
     expect(db.rowQuery).toHaveBeenCalledWith(CALLER_TEAMS_SQL, [CASE, ME]);
     expect(db.executeRef).toHaveBeenCalledWith('case_overview_changes',
-      { nCaseid: CASE, bSuper: false, jTeams: [TEAM_A, TEAM_B], nLimit: 50 });
+      { nCaseid: CASE, nMasterid: ME, bSuper: false, jTeams: [TEAM_A, TEAM_B], nLimit: 50 });
   });
 
-  it('the function gets exactly nCaseid, bSuper, jTeams and nLimit, built here; anything else in the query never reaches it', async () => {
+  it('the function gets exactly nCaseid, nMasterid, bSuper, jTeams and nLimit, built here; anything else in the query never reaches it', async () => {
     // The SQL is the guard for actors (task review fix 1: unnamed actors are "Someone" and "none" in the cId), so the
-    // scope it gets must be the server's own: the caller's bSuper / jTeams / extra fields, and nMasterid (set from the
-    // token), are never passed on.
+    // scope it gets must be the server's own: the caller's bSuper / jTeams / extra fields are never passed on.
+    // nMasterid is the token's user (JwtMiddleware sets it), for the documents they can open (final review FI3).
     const sneaky = { bSuper: true, jTeams: [TEAM_C], cExtra: 'x', nLimit: 5 };
     const caseAdmin = fakeDb({ caseAdminOf: [CASE], myTeams: [TEAM_A] });
     await serviceOf(caseAdmin).changes(changesQuery(sneaky), false);
     expect(caseAdmin.executeRef).toHaveBeenCalledTimes(1);
     expect(caseAdmin.executeRef.mock.calls[0][0]).toBe('case_overview_changes');
-    expect(caseAdmin.executeRef.mock.calls[0][1]).toStrictEqual({ nCaseid: CASE, bSuper: false, jTeams: [TEAM_A], nLimit: 5 });
+    expect(caseAdmin.executeRef.mock.calls[0][1]).toStrictEqual({ nCaseid: CASE, nMasterid: ME, bSuper: false, jTeams: [TEAM_A], nLimit: 5 });
 
     const superAdmin = fakeDb({ caseTeams: [TEAM_A, TEAM_B] });
     await serviceOf(superAdmin).changes(changesQuery({ ...sneaky, bSuper: false }), true);
-    expect(superAdmin.executeRef.mock.calls[0][1]).toStrictEqual({ nCaseid: CASE, bSuper: true, jTeams: [], nLimit: 5 });
+    expect(superAdmin.executeRef.mock.calls[0][1]).toStrictEqual({ nCaseid: CASE, nMasterid: ME, bSuper: true, jTeams: [], nLimit: 5 });
   });
 
   it('Case Admin: the function\'s unnamed-actor rows (Someone, "none") are answered as they are, not rewritten', async () => {
@@ -515,7 +556,7 @@ describe('CaseOverviewService.changes (GET case-overview/changes)', () => {
   it('Case Admin on no team: the case-level rows only (documents, roles), without asking about anyone', async () => {
     const db = fakeDb({ caseAdminOf: [CASE], myTeams: [] });
     const res = await serviceOf(db).changes(changesQuery({ nLimit: 50 }), false);
-    expect(db.executeRef.mock.calls[0][1]).toEqual({ nCaseid: CASE, bSuper: false, jTeams: [], nLimit: 50 });
+    expect(db.executeRef.mock.calls[0][1]).toEqual({ nCaseid: CASE, nMasterid: ME, bSuper: false, jTeams: [], nLimit: 50 });
     expect(res.data.map((r) => r.cId)).toEqual(['role:17', `documents:${ACTOR}:2026-12-16`]);
     expect(sqlAsked(db)).not.toContain(OUTSIDE_CALLER_TEAMS_SQL);
   });

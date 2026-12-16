@@ -70,9 +70,25 @@ export interface SummaryJson {
   documents: { total: number; pdf: number; other: number; bytes: number; addedToday: number; failed: number };
   pagination: { pdf: number; paginated: number; notPaginated: number; noTab: number };
   realtime: { sessions: number; published: number; drafts: number; live: number; lastStart: string | null };
-  people: { signedInWeek: number };
+  people: OverviewPeople;
   work: OverviewWorkRow[];
 }
+
+/**
+ * The people figures of the summary (final review FI4): ACTIVE rows ("TeamRelation"."cStatus" 'A') only.
+ * total / roles / overrides / teams are over the scope (every team for a super admin, the caller's own teams for a
+ * Case Admin); sides are over every team of the case, as counts only (D1: never a team id or name).
+ */
+export interface OverviewPeople {
+  signedInWeek: number;
+  total: number;
+  roles: number;
+  overrides: number;
+  teams: { nTeamid: string; people: number }[];
+  sides: { cSide: OverviewSide; people: number }[];
+}
+
+export type OverviewSide = 'C' | 'R' | 'T' | 'S';
 
 /**
  * GET case-overview/changes (Task 6): the newest changes of a case, read from the logs. Who: CaseOverviewService.scopeOf

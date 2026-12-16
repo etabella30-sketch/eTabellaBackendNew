@@ -12,8 +12,9 @@
 --
 -- READ ONLY: STABLE, writes nothing.
 --
--- Parameter (json): nCaseid uuid, bSuper boolean, jTeams json array of team uuids (or JSON text holding one; ignored
--- when bSuper), nLimit (rows; default 8; not a whole number or below 1 = 8; at most 50).
+-- Parameter (json): nCaseid uuid, nMasterid uuid (the signed-in caller: uploads count only the files they can open;
+-- final review FI3; missing = the function raises, fail closed), bSuper boolean, jTeams json array of team uuids (or
+-- JSON text holding one; ignored when bSuper), nLimit (rows; default 8; not a whole number or below 1 = 8; at most 50).
 -- Answer: rows "cId" text, "dWhen" timestamptz, "cText" text, newest first ("dWhen" DESC, then "cId" DESC), at most
 -- nLimit. Names are "cFname" || ' ' || "cLname", trimmed; a user who is not there is 'Someone' (actor) or 'someone'
 -- (person). Text only: nothing here is HTML.
@@ -27,9 +28,11 @@
 -- actor as before.
 --
 --   Source                                         cText                                         Case admin sees it when
---   "BundleDetail" in scope (as 2026-12-16a: Master <Name> added <N> documents / 1 document    always (case-level)
---     Bundle sections, not private, live, index     one row per creator and server-local day;
---     files and orphans left out)                   dWhen = the group's latest document
+--   "BundleDetail" the caller can open (as       <Name> added <N> documents / 1 document    always (case-level)
+--     2026-12-16a: et_case_home_visible_docs:      one row per creator and server-local day;
+--     shared Master Bundle, live, no index files,   dWhen = the group's latest document
+--     no orphans, minus files and folders hidden
+--     from the caller; final review FI3)
 --   "CaseRoleLog"                                  <Name> created / changed / reset the role <R>  always (case-level)
 --   "UserCatalogueOverrideLog" +                   <Actor> changed permissions for <Person>       the person is an active
 --     "UserPermissionOverrideLog"                   one row per actor, person and minute           member of jTeams
@@ -56,6 +59,9 @@
 -- (timestamp without time zone, written with now()): they are returned with the server's zone attached
 -- (AT TIME ZONE current_setting('TimeZone')). The permission and import logs are timestamptz already.
 --
+-- Needs public.et_case_home_visible_docs(uuid, uuid) (S1, migration dev_etabella_tech_uuid_2026-12-16_case_home_scoped_counts).
+-- Runs with SET jit = off (final review FI2, the S1 lesson: JIT compiling costs ~1 s a call on production).
+--
 -- Changes: CREATE of one NEW function, public.et_case_overview_changes(json, refcursor). No table, column, index,
 -- trigger or grant is touched. Re-runnable (CREATE OR REPLACE). Refuses to run on any database but
 -- etabella_tech_uuid (and the test databases).
@@ -63,6 +69,9 @@
 -- Test (isolated test database only, rolled back): dev_etabella_tech_uuid_2026-12-16c_case_overview_changes_test.sql.
 -- =====================================================================================================================
 \set ON_ERROR_STOP on
+
+-- Final review FI5: stop on the first error, and refuse inside the transaction before anything is created or dropped.
+BEGIN;
 
 DO $guard$
 BEGIN
@@ -72,15 +81,15 @@ BEGIN
 END
 $guard$;
 
-BEGIN;
-
 CREATE OR REPLACE FUNCTION public.et_case_overview_changes(parameter json, ref refcursor)
  RETURNS refcursor
  LANGUAGE plpgsql
  STABLE
+ SET jit = off
 AS $function$
 DECLARE
-  nCaseid uuid;
+  nCaseid   uuid;
+  nMasterid uuid;
   bSuper  boolean;
   jTeams  jsonb;
   teamIds uuid[] := '{}';
@@ -88,7 +97,11 @@ DECLARE
   nLimit  int := 8;
   cZone   text := current_setting('TimeZone');
 BEGIN
-  nCaseid := NULLIF(parameter ->> 'nCaseid', '')::uuid;
+  nCaseid   := NULLIF(parameter ->> 'nCaseid', '')::uuid;
+  nMasterid := NULLIF(parameter ->> 'nMasterid', '')::uuid;
+  IF nMasterid IS NULL THEN
+    RAISE EXCEPTION 'et_case_overview_changes: nMasterid is required';
+  END IF;
   bSuper  := coalesce(NULLIF(parameter ->> 'bSuper', '')::boolean, false);
   jTeams  := CASE WHEN json_typeof(parameter -> 'jTeams') = 'string' THEN (parameter ->> 'jTeams')::jsonb
                   ELSE (parameter -> 'jTeams')::jsonb END;
@@ -127,15 +140,10 @@ BEGIN
         FROM (SELECT CASE WHEN bSuper OR bd."nCreateId" IN (SELECT v.who FROM seen v) THEN bd."nCreateId" END AS who,
                      date_trunc('day', bd."dCreateDt") AS day,
                      count(*) AS n, max(bd."dCreateDt") AS last_at
-                FROM "BundleDetail" bd
-                JOIN "SectionMaster" s ON s."nSectionid" = bd."nSectionid" AND s."cFoldertype" = 'MB'
-                LEFT JOIN "BundleMaster" bm ON bm."nBundleid" = bd."nBundleid"
-               WHERE s."nCaseid" = nCaseid
-                 AND s."nUserid" IS NULL
-                 AND bd."cStatus" = 'C'
-                 AND bd."cIsindex" = false
-                 AND (bd."nBundleid" IS NULL OR bm."nBundleid" IS NOT NULL)
-                 AND bd."dCreateDt" IS NOT NULL
+                -- Only files the caller can open (final review FI3): S1's visible-documents helper.
+                FROM public.et_case_home_visible_docs(nCaseid, nMasterid) v
+                JOIN "BundleDetail" bd ON bd."nBundledetailid" = v."nBundledetailid"
+               WHERE bd."dCreateDt" IS NOT NULL
                GROUP BY 1, 2) g
        ORDER BY at_ DESC, cid DESC
        LIMIT nLimit
