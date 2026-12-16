@@ -25,6 +25,7 @@ import { RedisCacheModule } from '../redis/redis.module';
 import { copyFilesProcessor } from '../../processor/copy-file.processor';
 import { DOCUMENTS_OPS, DOCUMENTS_OPTIONS, DocumentsService } from '@app/rt-features/documents';
 import { CaseAccessModule } from '@app/global/case-access';
+import { documentLinkSignerFromEnv } from '@app/global/utility/filesystem/document-link-signer';
 @Module({
     imports: [
         SharedModule,
@@ -81,7 +82,9 @@ import { CaseAccessModule } from '@app/global/case-access';
         // CloudPlatformModule in the app root. The file access gate keeps its env switch.
         DocumentsService,
         { provide: DOCUMENTS_OPS, useExisting: DocumentsService },
-        { provide: DOCUMENTS_OPTIONS, useValue: { fileAccessGuard: process.env.DOC_ACCESS_GUARD_ENABLED === 'true' } },
+        // Signed document links (signed-doc-links plan, Phase 2): off unless DOC_SIGNED_URLS=on, and issued only while the
+        // file access gate above is on as well.
+        { provide: DOCUMENTS_OPTIONS, useValue: { fileAccessGuard: process.env.DOC_ACCESS_GUARD_ENABLED === 'true', linkSigner: documentLinkSignerFromEnv(process.env) } },
     ]
 })
 export class BundleCreationModule implements NestModule {
