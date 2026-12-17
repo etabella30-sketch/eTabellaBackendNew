@@ -35,6 +35,16 @@ PRELUDE = textwrap.dedent(r'''
     platform.system = lambda: 'Linux'
     time.sleep = lambda *_: None
 
+    import socket
+    class _Socket:  # F5: the script now waits for LibreOffice to answer on its port; the fake one answers at once
+        def __init__(self, *a, **k): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def settimeout(self, *_): pass
+        def close(self): pass
+        def connect_ex(self, addr): return 0
+    socket.socket = _Socket
+
     MODE = os.environ.get('FAKE_UNOCONV', 'ok')
 
     class _Proc:
