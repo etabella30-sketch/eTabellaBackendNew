@@ -182,6 +182,28 @@ describe('merge processors keep every read, append and delete in place', () => {
                 { nJobid: 'job-9', identifier: ID, nUPid: UPID, nUDid: null, cOcrquality: 'quick' }, expect.anything());
         });
 
+        // ZIP duplicates (owner decision 2026-12-17 "Follow the setting"): Skip rides in the unpacking job; anything else
+        // adds nothing (the procedure keeps a same-named file beside the existing document).
+        it('a ZIP uploaded with "If a file already exists: Skip": the unpacking job carries cDuplicates skip', async () => {
+            put(`assets/upload-chunks/${ID}/0`, 'aa');
+            const p = processor();
+            fileInfo.jobStart.mockResolvedValue({ msg: 1, nJobid: 'job-9' });
+            await p.handleMerge(job({ filetype: 'ZIP', cDuplicates: 'skip' }));
+            expect(queues.unzip.add).toHaveBeenCalledWith(
+                { nJobid: 'job-9', identifier: ID, nUPid: UPID, nUDid: null, cDuplicates: 'skip' }, expect.anything());
+        });
+
+        it('a ZIP uploaded with keep, an unknown value or none: the unpacking job is as before', async () => {
+            for (const cDuplicates of ['keep', 'replace', undefined]) {
+                queues.unzip.add.mockClear();
+                put(`assets/upload-chunks/${ID}/0`, 'aa');
+                const p = processor();
+                fileInfo.jobStart.mockResolvedValue({ msg: 1, nJobid: 'job-9' });
+                await p.handleMerge(job({ filetype: 'ZIP', cDuplicates }));
+                expect(queues.unzip.add.mock.calls[0][0]).not.toHaveProperty('cDuplicates');
+            }
+        });
+
         it('a ZIP uploaded with OCR quality Standard or an unknown one: the unpacking job is as before', async () => {
             for (const cOcrquality of ['standard', 'QUICK']) {
                 put(`assets/upload-chunks/${ID}/0`, 'aa');

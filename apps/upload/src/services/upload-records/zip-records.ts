@@ -53,6 +53,8 @@ interface ZipJob {
 interface ZipOutcome {
   rejected: { path: string; code: string; message: string }[];
   failures: { path: string; code: string; message: string }[];
+  /** ZIP duplicates (2026-12-17e): files left out because a document of that name was already in their folder. */
+  skipped?: { path: string }[];
   progress(): { total: number; completed: number; failed: number; pending: number };
 }
 
@@ -118,7 +120,8 @@ export class ZipRecords {
       });
     }
     const cPath = nativeStored ? extractionPath : item?.cSavepath ?? extractionPath;
-    this.events.push({ cAction: 'uploaded', nUDid, nBundledetailid, jDetails: { step: 'saved', cPath, cEntryPath: item?.path } });
+    this.events.push({ cAction: 'uploaded', nUDid, nBundledetailid, jDetails: { step: 'saved', cPath, cEntryPath: item?.path,
+      ...(item?.cDuplicate === 'kept' ? { cDuplicate: 'kept' } : {}) } });
     if (nBundledetailid) {
       this.saved.push({ ...this.ref, nUDid, nBundledetailid, nMasterid: this.who.nMasterid, cPath, cEntryPath: item?.path ?? null });
     }
@@ -152,8 +155,15 @@ export class ZipRecords {
         jDetails: { step: 'zip_entry', cEntryPath: failure.path, code: failure.code, cReason: String(failure.message ?? '').slice(0, 1000) },
       });
     }
+    const skipped = zip.skipped ?? [];
+    for (const s of skipped) {
+      this.events.push({
+        cAction: 'skipped', nUDid,
+        jDetails: { step: 'zip_entry', cEntryPath: s.path, code: 'exists', cReason: 'A document with this name is already in that folder.' },
+      });
+    }
     const { total, completed } = zip.progress();
-    const counts = { nTotal: total, nSaved: completed, nFailed: zip.failures.length, nRefused: zip.rejected.length };
+    const counts = { nTotal: total, nSaved: completed - skipped.length, ...(skipped.length ? { nSkipped: skipped.length } : {}), nFailed: zip.failures.length, nRefused: zip.rejected.length };
     if (!stop) {
       this.events.push({ cAction: 'uploaded', nUDid, jDetails: { step: 'unpacked', nJobid: this.job.nJobid, ...counts } });
     } else {

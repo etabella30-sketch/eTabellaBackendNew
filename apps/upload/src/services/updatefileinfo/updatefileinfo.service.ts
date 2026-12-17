@@ -57,8 +57,11 @@ export class UpdatefileinfoService {
     async saveBundleWithCheckpoint(detail: jobDetail, entries: any[], checkpoint: (rows: any[]) => Promise<void>): Promise<any[]> {
         const result = await this.db.saveAtomically(async () => {
             const rows = await this.saveBundle(detail, entries);
-            if (!Array.isArray(rows) || !rows.length || rows.some(row => !row.nBundledetailid || !row.cSavepath)
-                || new Set(rows.map(row => row.nBundledetailid)).size !== rows.length) {
+            // ZIP duplicates (2026-12-17e): a 'skipped' row has no document and no path; every other row has both.
+            const saved = Array.isArray(rows) ? rows.filter(row => row?.cDuplicate !== 'skipped') : [];
+            if (!Array.isArray(rows) || !rows.length || saved.some(row => !row.nBundledetailid || !row.cSavepath)
+                || rows.some(row => row?.cDuplicate === 'skipped' && (row.nBundledetailid || row.cSavepath))
+                || new Set(saved.map(row => row.nBundledetailid)).size !== saved.length) {
                 throw new Error('ZIP document rows could not be saved');
             }
             await checkpoint(rows);
@@ -81,6 +84,10 @@ export class UpdatefileinfoService {
           [detail.nJobid, detail.nUDid, detail.nUPid, detail.nCaseid, detail.nUserid, detail.nSectionid,
             detail.nBundleid ?? null, detail.cPath, detail.identifier]);
         if (!scope.success || scope.data?.length !== 1) throw new Error('ZIP upload identity is unavailable');
+        // ZIP duplicates (2026-12-17e): skipped rows have no document to check. Only skipped rows: nothing to reuse,
+        // the procedure runs again (it skips them again; folders are reused by name).
+        entries = (entries ?? []).filter(entry => entry?.cDuplicate !== 'skipped');
+        if (!entries.length) return false;
         const ids = entries.map(entry => entry.nBundledetailid);
         if (!ids.length || ids.some(id => !id) || new Set(ids).size !== ids.length) {
             throw new Error('ZIP resource identity is ambiguous');

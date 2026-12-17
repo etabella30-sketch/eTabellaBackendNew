@@ -15,6 +15,7 @@ import { LogService } from '@app/global/utility/log/log.service';
 import { chunkDirFor, resolveUploadDocPath } from '../utility/upload-paths';
 import { uploadOcrJob } from '../services/ocr/ocr-handoff';
 import { ocrQualityField } from '../services/ocr/ocr-quality';
+import { zipDuplicatesField } from '../services/zip/zip-duplicates';
 import { filecopyService } from '../services/filecopy/filecopy.service';
 import { isReplaceTarget } from '@app/global/utility/module-permission/case-keys';
 import { Optional } from '@nestjs/common';
@@ -195,7 +196,8 @@ export class MergeProcessor {
         track(() => this.runs?.zipQueued(nUPid, identifier, shownName));
         this.recordZipAccepted(job.data, dirFile, res.nJobid);
         // Quick OCR (2026-12-17): the OCR quality rides in the unpacking job (Quick only; Standard adds nothing).
-        await this.UnzipQueue.add({ nJobid: res.nJobid, identifier: job.data.identifier, nUPid, nUDid, ...ocrQualityField(job.data.cOcrquality) }, { removeOnComplete: true, removeOnFail: false, timeout: 1000 * 60 * 60 * 24, attempts: 3, backoff: 1000 * 60 * 5 });
+        // ZIP duplicates (2026-12-17): Skip rides in the unpacking job too (keep adds nothing).
+        await this.UnzipQueue.add({ nJobid: res.nJobid, identifier: job.data.identifier, nUPid, nUDid, ...ocrQualityField(job.data.cOcrquality), ...zipDuplicatesField(job.data.cDuplicates) }, { removeOnComplete: true, removeOnFail: false, timeout: 1000 * 60 * 60 * 24, attempts: 3, backoff: 1000 * 60 * 5 });
       } else {
 
         try {

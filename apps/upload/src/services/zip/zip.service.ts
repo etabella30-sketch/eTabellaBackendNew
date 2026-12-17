@@ -57,6 +57,10 @@ export class ZipService {
     public limits: ZipLimits = readZipLimits(this.config);
     /** Entries refused from the table of contents: they get no document row. */
     public rejected: ZipEntryFailure[] = [];
+    /** ZIP duplicates (2026-12-17e): files left out because a document of that name is already in their folder. */
+    public skipped: { path: string }[] = [];
+    /** The rows being unpacked (for the kept count of the report). */
+    private entries: any[] = [];
     /** Every entry not unpacked, with its reason: the refused ones and those that failed while unpacking. */
     public failures: ZipEntryFailure[] = [];
     /** Set when the whole ZIP passed a limit while unpacking: entries not yet started are left alone. */
@@ -254,7 +258,8 @@ export class ZipService {
     private generateTasks(jobDetail, result, checkpoint?): any[] {
         const tasks = [];
         result.forEach((item) => {
-            if (!item._zipComplete && !item._zipFailed) tasks.push({ jobDetail, item, checkpoint });
+            // A 'skipped' row (same name already there, upload setting Skip) has no document: nothing to unpack.
+            if (!item._zipComplete && !item._zipFailed && item.cDuplicate !== 'skipped') tasks.push({ jobDetail, item, checkpoint });
         });
         return tasks;
     }
@@ -264,7 +269,11 @@ export class ZipService {
         this.logService.info(`Extration start `, `upload/${jobDetail.nUPid}/${jobDetail.identifier}`)
         const completed = result.filter(item => item._zipComplete);
         const failedBefore = result.filter(item => item._zipFailed);
-        this.completedTasks = completed.length;
+        const skipped = result.filter(item => item.cDuplicate === 'skipped');
+        this.entries = result;
+        this.skipped = skipped.map(item => ({ path: item.path }));
+        // A skipped file is done (on purpose, not failed): the progress reaches the total.
+        this.completedTasks = completed.length + skipped.length;
         this.failures = [...this.rejected, ...failedBefore.map(item => ({ path: item.path, ...item._zipFailed }))];
         this.failedTasks = this.failures.length;
         this.stopped = null;
@@ -315,6 +324,11 @@ export class ZipService {
     }
 
 
+    /** Files saved as a new document beside a same-named one (not failed). */
+    keptCount(): number {
+        return this.entries.filter(item => item?.cDuplicate === 'kept' && !item._zipFailed && item.cStatus !== 'F').length;
+    }
+
     progress() {
         return { total: this.totalTasks, completed: this.completedTasks, failed: this.failedTasks, pending: this.pendingTasks };
     }
@@ -329,8 +343,9 @@ export class ZipService {
             this.logService.info(`ZIP-REPORT : identifier: ${jobDetail.identifier}, ${jobDetail.nJobid}, nMasterid: ${jobDetail.nUserid}   otalTasks: ${this.totalTasks}, completedTasks: ${this.completedTasks}, failedTasks: ${this.failedTasks}, pendingTasks: ${this.pendingTasks}`, `upload/${jobDetail.nUPid}/${jobDetail.identifier}`)
         } catch (error) {
         }
-        const failures = final ? { failures: this.failures.slice(0, 100) } : {};
-        this.utility.emit({ event: 'ZIP-REPORT', data: { identifier: jobDetail.identifier, nJobid: jobDetail.nJobid, nMasterid: jobDetail.nUserid, totalTasks: this.totalTasks, completedTasks: this.completedTasks, failedTasks: this.failedTasks, pendingTasks: this.pendingTasks, ...failures } });
+        const failures = final ? { failures: this.failures.slice(0, 100), skipped: this.skipped.slice(0, 100) } : {};
+        // ZIP duplicates (2026-12-17e): skippedTasks are in completedTasks; keptTasks = saved beside a same-named document.
+        this.utility.emit({ event: 'ZIP-REPORT', data: { identifier: jobDetail.identifier, nJobid: jobDetail.nJobid, nMasterid: jobDetail.nUserid, totalTasks: this.totalTasks, completedTasks: this.completedTasks, failedTasks: this.failedTasks, pendingTasks: this.pendingTasks, skippedTasks: this.skipped.length, keptTasks: this.keptCount(), ...failures } });
 
     }
 

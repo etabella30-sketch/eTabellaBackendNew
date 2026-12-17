@@ -3,6 +3,7 @@ import { Transform } from "class-transformer";
 import { IsArray, IsBoolean, IsIn, IsNumber, IsOptional, IsString } from "class-validator";
 import { IsItUUID } from "@app/global/decorator/is-uuid-nullable.decorator";
 import { OCR_QUALITIES, OcrQuality, ocrQuality } from "../services/ocr/ocr-quality";
+import { ZIP_DUPLICATES, ZipDuplicates, zipDuplicates } from "../services/zip/zip-duplicates";
 
 export class ChunkStatus {
     max: number;
@@ -144,6 +145,17 @@ export class MergeChunksReq {
     @IsOptional()
     @IsIn(OCR_QUALITIES as unknown as string[])
     cOcrquality?: OcrQuality;
+
+    /**
+     * ZIP duplicates (2026-12-17): what a file inside this ZIP does when a document of that name is already in its
+     * folder. 'skip' = left out; 'keep' (or left out) = a new document beside it. Never written over. Any other value
+     * is taken as 'keep' (not refused). Only used when the upload is a ZIP.
+     */
+    @ApiProperty({ required: false, enum: ZIP_DUPLICATES, example: 'keep', description: "ZIP files with an existing name: 'keep' (default, new document beside) or 'skip'" })
+    @Transform(({ value }) => zipDuplicates(value))
+    @IsOptional()
+    @IsIn(ZIP_DUPLICATES as unknown as string[])
+    cDuplicates?: ZipDuplicates;
 
     @IsItUUID()
     nMasterid?: string;

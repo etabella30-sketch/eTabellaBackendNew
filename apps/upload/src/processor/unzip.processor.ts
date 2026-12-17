@@ -16,6 +16,7 @@ import { formatCount, isZipStopped, zipStops, ZipStopped } from '../services/zip
 import { UploadRecordsService } from '../services/upload-records/upload-records.service';
 import { unpackCancelledStop } from '../services/upload-records/zip-records';
 import { ocrQuality } from '../services/ocr/ocr-quality';
+import { zipDuplicates } from '../services/zip/zip-duplicates';
 
 
 @Processor('unzip-process')
@@ -70,6 +71,8 @@ export class UnzipProcessor implements OnApplicationShutdown {
     jobDetail.nUDid = nUDid;
     // Quick OCR (2026-12-17): the upload's OCR quality rides in this job; only 'quick' is kept (else Standard).
     jobDetail.cOcrquality = ocrQuality(job.data.cOcrquality);
+    // ZIP duplicates (2026-12-17): the upload's answer for files of an existing name ('keep' unless 'skip').
+    jobDetail.cDuplicates = zipDuplicates(job.data.cDuplicates);
     try {
       // Upload records on: a ZIP whose unpacking was cancelled (Cancel remaining upload) does not start.
       if (this.records?.enabled && await zipService.zipRecords(jobDetail).isCancelled()) throw unpackCancelledStop();
