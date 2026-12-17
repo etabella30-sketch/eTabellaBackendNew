@@ -29,4 +29,13 @@ export class CancelRemainingReq {
     @IsOptional()
     @IsIn(['upload-page', 'processes'])
     cSource?: 'upload-page' | 'processes';
+
+    /**
+     * Written by JwtMiddleware from the token on every request (body.nMasterid); listed so the global pipe
+     * (forbidNonWhitelisted) accepts it. Never trusted: the route acts as req.uploadCaller (@AuthCaller).
+     */
+    @ApiProperty({ required: false, description: 'Set by the server from the sign-in token; ignored if sent' })
+    @IsOptional()
+    @IsString()
+    nMasterid?: string;
 }
