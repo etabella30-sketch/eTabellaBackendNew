@@ -4,6 +4,7 @@ import * as path from 'path';
 import { FileMergeProcessor } from './file.specify.merge.processor';
 import { MergeProcessor } from './merge.processor';
 import { UploadService } from '../upload.service';
+import { uploadOcrJob } from '../services/ocr/ocr-handoff';
 
 // The two Bull processors that turn the upload's identifier / cPath / name / filetype into disk
 // work: FileMergeProcessor appends chunk files to the document (and unlinks the chunks);
@@ -133,6 +134,36 @@ describe('merge processors keep every read, append and delete in place', () => {
             expect(utility.emit).toHaveBeenCalledWith(expect.objectContaining({ event: 'MERGING-FAILED' }));
             expect(fs.readFileSync('victim/keep.txt', 'utf8')).toBe('keep');
             expect(fs.existsSync(`assets/upload-chunks/${ID}/0`)).toBe(true);
+        });
+
+        // OCR plan item 2f: a PDF with "Make text searchable (OCR)" ticked used to skip storage and wait for the 2.0 OCR
+        // app, which uploaded it after OCR. That app is gone: the PDF is stored like any other and its OCR start rides
+        // on the copy job, which queues it once the stored copy exists.
+        it('a PDF with OCR ticked is stored and snapshotted like any PDF, and its copy job carries the OCR start', async () => {
+            const USER = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+            const DETAIL = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
+            put(`assets/upload-chunks/${ID}/0`, 'aa');
+            await processor().handleMerge(job({ bIsocr: true, nOcrtype: 1, nMasterid: USER, nUDid: DETAIL }));
+            expect(queues.copy.add).toHaveBeenCalledWith(expect.objectContaining({
+                cPath: `doc/case${CASE}/file_123.PDF`,
+                ocr: uploadOcrJob({ nCaseid: CASE, nBundledetailid: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', nMasterid: USER, identifier: ID, nUDid: DETAIL, nUPid: UPID }),
+            }), expect.anything());
+            expect(queues.snap.add).toHaveBeenCalledTimes(1);
+            expect(queues.ocr.add).not.toHaveBeenCalled();
+        });
+
+        it('a PDF without OCR ticked gets a copy job with no OCR start', async () => {
+            put(`assets/upload-chunks/${ID}/0`, 'aa');
+            await processor().handleMerge(job({}));
+            expect(queues.copy.add.mock.calls[0][0]).not.toHaveProperty('ocr');
+            expect(queues.ocr.add).not.toHaveBeenCalled();
+        });
+
+        it('OCR ticked on a file that is neither a PDF nor converted still starts nothing', async () => {
+            put(`assets/upload-chunks/${ID.replace('.pdf', '.txt')}/0`, 'aa');
+            await processor().handleMerge(job({ identifier: ID.replace('.pdf', '.txt'), filetype: 'TXT', bIsocr: true }));
+            expect(queues.copy.add.mock.calls[0]?.[0] ?? {}).not.toHaveProperty('ocr');
+            expect(queues.ocr.add).not.toHaveBeenCalled();
         });
 
         it('deleteChunks removes only the identifier\'s own folder inside the chunk root', async () => {

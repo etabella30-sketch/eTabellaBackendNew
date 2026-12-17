@@ -5,6 +5,7 @@ import { ConvertProcessor } from './convert.processor';
 import { ConvertEmailProcessor } from './convert_email.processor';
 import { conversionOutputPath } from './conversion-resource';
 import { UpdatefileinfoService } from '../services/updatefileinfo/updatefileinfo.service';
+import { OCR_HANDOFF_OPTIONS, uploadOcrJob } from '../services/ocr/ocr-handoff';
 
 const DOCUMENT = '11111111-1111-4111-8111-111111111111';
 const UPLOAD = '22222222-2222-4222-8222-222222222222';
@@ -158,6 +159,17 @@ describe.each(['convert', 'convert-email'] as const)('%s storage retry', kind =>
     await expect(f.processor.handleConvert(f.makeJob())).resolves.toBe(true);
     expect(f.copy.copyFile).toHaveBeenCalledTimes(1);
     expect(f.fileInfo.updateConvertFileInfo).toHaveBeenCalledTimes(1);
+  });
+
+  it('queues the OCR start of the stored PDF as an upload job, after storage (OCR plan 2f)', async () => {
+    const f = fixture(kind);
+    const job = f.makeJob(); job.data.data.bIsocr = true; job.data.data.nUDid = UPLOAD_DETAIL;
+    await expect(f.processor.handleConvert(job)).resolves.toBe(true);
+    expect(f.ocr.add).toHaveBeenCalledWith(
+      uploadOcrJob({ nCaseid: CASE, nBundledetailid: DOCUMENT, nMasterid: ACTOR, identifier: 'operation', nUDid: UPLOAD_DETAIL, nUPid: UPLOAD }),
+      OCR_HANDOFF_OPTIONS,
+    );
+    expect(f.copy.copyFile.mock.invocationCallOrder[0]).toBeLessThan(f.ocr.add.mock.invocationCallOrder[0]);
   });
 });
 

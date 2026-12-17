@@ -8,6 +8,7 @@ import { ConvertService } from '../convert/convert.service';
 import { OcrService } from '../ocr/ocr.service';
 import { ConfigService } from '@nestjs/config';
 import { EmailService } from '../convert/email/email.service';
+import { uploadOcrJob } from '../ocr/ocr-handoff';
 
 @Injectable()
 export class MovetoS3Service {
@@ -52,22 +53,16 @@ export class MovetoS3Service {
             item = Object.assign(item, verificationResult)
 
 
-            if (jobDetail.bIsocr && converttype !='B') { // if PDF
-                let ocritem = Object.assign({...item})
-                console.log(ocritem)
-                ocritem.nBundledetailid = item.nNewBundledetailid ? item.nNewBundledetailid : ocritem.nBundledetailid;
-                const status = await this.ocr(jobDetail, ocritem)
-                if (!status) {
-                    jobDetail.cStatus = 'OF';
-                } else {
-                    Fpath = `${this.config.get('ASSETS')}${item.cSavepath}`;
-                }
-            }
-
             // Save the resolved converted resource before storage so a Bull retry reuses its ID.
             if (checkpoint) await checkpoint();
             const copied = await this.fileService.copyFile(item.cSavepath, converttype, nativePath, item.nNewBundledetailid ?? item.nBundledetailid, null, null, null, jobDetail.nUPid);
             if (copied !== true) throw new Error('File storage copy failed');
+
+            // OCR plan item 2f: queued after the copy, because the 3.0 OCR worker reads the stored copy.
+            if (jobDetail.bIsocr && converttype !='B') {
+                const status = await this.ocr(jobDetail, { ...item, nBundledetailid: item.nNewBundledetailid ?? item.nBundledetailid });
+                if (!status) jobDetail.cStatus = 'OF';
+            }
 
             // if(isNewFile) // insert into db
 
@@ -141,34 +136,25 @@ export class MovetoS3Service {
 
 
 
+    /**
+     * Queues the 3.0 OCR start of a stored PDF entry (OCR plan item 2f). False when it is not a PDF or cannot be
+     * queued: the entry stays stored (no second copy) and is marked OCR failed; its text can be read later from
+     * Documents > OCR.
+     */
     async ocr(jobDetail: jobDetail, item): Promise<boolean> {
+        if (!/\.(pdf)$/i.test(item.cSavepath ?? '')) return false;
+        const where = `upload/${jobDetail.nUPid}/${jobDetail.identifier}`;
         try {
-            console.log('\n\n\n\Call ocr', item.cSavepath);
-            if ((/\.(pdf)$/i.test(item.cSavepath))) {
-                // await this.ocrToPdf(inputPath, outputPath, job.data.nOcrtype, identifier, nMasterid, cFilename);
-                // console.log('\n\n\n\nStart ocr', jobDetail, item);
-                let path = item.cSavepath.split('/')
-                let newPath = item.cSavepath.replace(path[path.length - 1], 'ocr_' + path[path.length - 1]);
-                this.logService.info(`Task processed - ocr start ${this.config.get('ASSETS')}${item.cSavepath} to ${this.config.get('ASSETS')}${newPath} type ${jobDetail.nOcrtype}`, `upload/${jobDetail.nUPid}/${jobDetail.identifier}`);
-                let ocrdata = { identifier: jobDetail.identifier, nMasterid: jobDetail.nUserid, nBundledetailid: item.nBundledetailid, nOcrtype: jobDetail.nOcrtype, cPath: item.cSavepath, nUDid: jobDetail.nUDid }
-
-                this.ocrService.ocrQueue(ocrdata);
-                // const status = await this.ocrService.ocrToPdf(`${this.config.get('ASSETS')}${item.cSavepath}`, `${this.config.get('ASSETS')}${newPath}`, jobDetail.nOcrtype, jobDetail.identifier, jobDetail.nUserid, item.name || item.filename, jobDetail.nUPid.toString());
-                // this.logService.info(`Task processed - ocr end ${this.config.get('ASSETS')}${item.cSavepath} to ${this.config.get('ASSETS')}${newPath} status - ${status}`, `upload/${jobDetail.nUPid}/${jobDetail.identifier}`);
-                // if (status) {
-                // item.cSavepath = newPath;
-                // let data = Object.assign(item, jobDetail)
-                // this.logService.info(`Task processed - ocr update  new path ${this.config.get('ASSETS')}${newPath} for ${item.nNewBundledetailid ? item.nNewBundledetailid : item.nBundledetailid}`, `upload/${jobDetail.nUPid}/${jobDetail.identifier}`);
-                // this.convertService.filedataProcess(item, data, item.nNewBundledetailid ? item.nNewBundledetailid : item.nBundledetailid, `${this.config.get('ASSETS')}${newPath}`, newPath, true)
-                return true;
-                // } else {
-                //     return false;
-                // }
-            }
+            await this.ocrService.ocrQueue(uploadOcrJob({
+                nCaseid: jobDetail.nCaseid, nBundledetailid: item.nBundledetailid, nMasterid: jobDetail.nUserid,
+                identifier: jobDetail.identifier, nUDid: jobDetail.nUDid, nUPid: jobDetail.nUPid,
+            }));
+            this.logService.info(`OCR start queued for ${item.nBundledetailid}`, where);
+            return true;
         } catch (error) {
-
+            this.logService.error(`OCR start for ${item.nBundledetailid} could not be queued: ${(error as Error)?.message ?? error}`, where);
+            return false;
         }
-        return
     }
 
 

@@ -45,7 +45,7 @@ it('notifies tokenless eligible case users only after final storage success, wit
 it('never announces a failed copy, and rejects the Bull job so its configured retry runs', async () => {
   const f = fixture();
   (exec as unknown as jest.Mock).mockImplementation((_cmd, callback) => callback(new Error('storage unavailable')));
-  await expect(new FileCopyProcessor(f.service).handleCopyFile({ data: { cPath: 'doc/final.pdf', converttype: 'C', nBundledetailid: DOCUMENT, nUPid: UPLOAD } } as never)).rejects.toThrow('storage copy failed');
+  await expect(new FileCopyProcessor(f.service, { add: jest.fn() } as never).handleCopyFile({ data: { cPath: 'doc/final.pdf', converttype: 'C', nBundledetailid: DOCUMENT, nUPid: UPLOAD } } as never)).rejects.toThrow('storage copy failed');
   expect(f.utility.emit).not.toHaveBeenCalled(); expect(f.db.rowQuery).not.toHaveBeenCalled();
 });
 
@@ -101,7 +101,7 @@ it('durably queues notification work before cleanup and independently retries lo
   expect(queue.add.mock.invocationCallOrder[0]).toBeLessThan((fsp.unlink as jest.Mock).mock.invocationCallOrder[0]);
   expect(f.db.rowQuery).not.toHaveBeenCalled();
   const data = { ...queue.add.mock.calls[0][1], actor: 'forged-actor', nMasterid: 'forged-actor', nCaseid: 'forged-case' };
-  const processor = new FileCopyProcessor(f.service);
+  const processor = new FileCopyProcessor(f.service, { add: jest.fn() } as never);
   f.db.rowQuery.mockResolvedValueOnce({ success: false, error: 'temporarily unavailable' });
   await expect(processor.handleDocumentNotification({ data } as never)).rejects.toThrow('metadata');
   f.utility.emit.mockRejectedValueOnce(new Error('broker unavailable'));
