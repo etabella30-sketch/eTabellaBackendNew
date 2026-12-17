@@ -14,6 +14,7 @@ import { ConvertService } from '../services/convert/convert.service';
 import { EmailService } from '../services/convert/email/email.service';
 import { filecopyService } from '../services/filecopy/filecopy.service';
 import { conversionOutputPath } from './conversion-resource';
+import { OCR_HANDOFF_OPTIONS, uploadOcrJob } from '../services/ocr/ocr-handoff';
 
 @Processor('convert-email')
 export class ConvertEmailProcessor {
@@ -182,8 +183,9 @@ export class ConvertEmailProcessor {
     }
     if (res.cOldpath && res.cOldpath !== output) await this.fileDeleteQueue.add({ jFiles: [res.cOldpath] });
     if (job.data.data.bIsocr) {
-      const data = { ...job.data.data, filetype: 'pdf', nBundledetailid: res.nBundledetailid };
-      await this.fileocrQueue.add({ cPath: output, data, nBundledetailid: res.nBundledetailid }, { removeOnComplete: true, removeOnFail: true, timeout: 1000 * 60 * 60, attempts: 3, backoff: 1000 * 60 * 5 });
+      // OCR plan item 2f: the stored PDF is read by the 3.0 OCR worker (the start is queued as an upload job).
+      const { nUDid } = job.data.data;
+      await this.fileocrQueue.add(uploadOcrJob({ nCaseid, nBundledetailid: res.nBundledetailid, nMasterid, identifier, nUDid, nUPid }), OCR_HANDOFF_OPTIONS);
     }
     if (converttype === 'C') await fs.rm(inputPath, { force: true });
     await fs.rm(pending.outputPath, { force: true });

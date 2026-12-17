@@ -35,6 +35,7 @@ import { ConvertProcessor } from './processor/convert.processor';
 import { FileconvertController } from './controllers/fileconvert/fileconvert.controller';
 import { NativefileconvertService } from './services/nativefileconvert/nativefileconvert.service';
 import { OcrProcessor } from './processor/ocrread.processor';
+import { OcrHandoffService } from './services/ocr/ocr-handoff';
 import { OcrService } from './services/ocr/ocr.service';
 import { ConvertService } from './services/convert/convert.service';
 import { OcrController } from './controllers/ocr/ocr.controller';
@@ -268,7 +269,7 @@ const UPLOAD_CONTROLLERS = [UploadController, ChunkManagementController, Realtim
   providers: [UploadService, DbService, QueryBuilderService, ConfigService, RedisDbService,
     ChunksUploadService, UtilityService, MergeProcessor, UnzipProcessor, JwtStrategy, VerifypdfService, UpdatefileinfoService, FilesystemService, ExportsService, ExportExcelProcessor,
     FileCopyProcessor, filecopyService, LogService,
-    ConvertProcessor, NativefileconvertService, OcrProcessor, OcrService, ConvertService, SnapProcessor,
+    ConvertProcessor, NativefileconvertService, OcrProcessor, OcrService, OcrHandoffService, ConvertService, SnapProcessor,
     SnapService, SequenceMergeProcessor, FileMergeProcessor, MovetoS3Service, ConvertEmailProcessor, EmailService, ProfileService,
     FileVersionService, deleteFilesProcessor, HelpcenterService, QueueManageService
 

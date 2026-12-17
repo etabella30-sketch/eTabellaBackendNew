@@ -13,6 +13,7 @@ import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
 import { UtilityService } from '../services/utility/utility.service';
 import { LogService } from '@app/global/utility/log/log.service';
 import { chunkDirFor, resolveUploadDocPath } from '../utility/upload-paths';
+import { uploadOcrJob } from '../services/ocr/ocr-handoff';
 
 @Processor('file-merge')
 export class MergeProcessor {
@@ -250,9 +251,10 @@ export class MergeProcessor {
 
             await this.convertQueue.add({ cPath: dirFile, data: job.data, nBundledetailid: job.data.converttype == 'C' ? res.nBundledetailid : null }, { removeOnComplete: true, removeOnFail: false, timeout: 1000 * 60 * 60 * 1, attempts: 3, backoff: 1000 * 60 * 5 });
           }
-        } else if (job.data.bIsocr && (/\.(pdf)$/i.test(dirFile))) {
-          await this.fileocrQueue.add({ cPath: dirFile, data: job.data, nBundledetailid: res.nBundledetailid }, { removeOnComplete: true, removeOnFail: true, timeout: 1000 * 60 * 60 * 1, attempts: 3, backoff: 1000 * 60 * 5 });
         }
+        // OCR plan item 2f: a PDF with OCR ticked is stored like any other PDF (it used to wait, unstored, for the 2.0
+        // OCR app). Its OCR start rides on the copy job, which queues it once the stored copy exists.
+        const ocrPdf = !!job.data.bIsocr && /\.(pdf)$/i.test(dirFile);
 
 
         if (['msg'].includes(filetype.toLowerCase())) {
@@ -267,10 +269,13 @@ export class MergeProcessor {
           await this.convertEmailQueue.add({ cPath: dirFile, data: job.data, nBundledetailid: res.nBundledetailid }, { removeOnComplete: true, removeOnFail: false, timeout: 1000 * 60 * 60 * 1, attempts: 3, backoff: 1000 * 60 * 5 });
         }
         // console.log('Continue to copy file');
-        if (!(job.data.bIsocr && (/\.(pdf)$/i.test(dirFile))) && (!job.data.bIsconvert || (job.data.bIsconvert && job.data.converttype != 'C'))) {
+        if (ocrPdf || !job.data.bIsconvert || (job.data.bIsconvert && job.data.converttype != 'C')) {
           this.logService.info(`Adding to queue at  `, `upload/${nUPid}/${job.data.identifier}`);
           // await this.elasticFileExtraction.add({ data: { cPath: dirFile, nBundledetailid: res.nBundledetailid, nBundleid: job.data.nBundleid, nSectionid: job.data.nSectionid, nCaseid, fileAvailable: true } }, { removeOnComplete: true, removeOnFail: true, timeout: 1000 * 60 * 60 * 1, attempts: 3, backoff: 1000 * 60 * 5 });
-          await this.fileCopyQueue.add({ cPath: dirFile, converttype: job.data.converttype, nBundledetailid: res.nBundledetailid ,nUPid}, { removeOnComplete: true, removeOnFail: true, timeout: 1000 * 60 * 60 * 1, attempts: 3, backoff: 1000 * 60 * 5 }); //
+          const ocr = ocrPdf
+            ? { ocr: uploadOcrJob({ nCaseid, nBundledetailid: res.nBundledetailid, nMasterid: job.data.nMasterid, identifier: job.data.identifier, nUDid, nUPid }) }
+            : {};
+          await this.fileCopyQueue.add({ cPath: dirFile, converttype: job.data.converttype, nBundledetailid: res.nBundledetailid ,nUPid, ...ocr }, { removeOnComplete: true, removeOnFail: true, timeout: 1000 * 60 * 60 * 1, attempts: 3, backoff: 1000 * 60 * 5 }); //
           await this.snapQueue.add({ cPath: dirFile, nCaseid: nCaseid, nBundledetailid: res.nBundledetailid }, { removeOnComplete: true, removeOnFail: true, timeout: 1000 * 60 * 60 * 1, attempts: 3, backoff: 1000 * 60 * 5 }); //
         }
         // if (job.data.bIsconvert && job.data.converttype != 'N') {
