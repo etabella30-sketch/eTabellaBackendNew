@@ -10,7 +10,48 @@
  * the life of the socket.
  */
 
-import { FACT_VIEW_SQL } from '@app/permissions';
+import { FACT_VIEW_SQL, factTeamRead } from '@app/permissions';
+import type { RowQuery } from '@app/api-kernel';
+import { isCaseAccessEnforced } from '@app/global/case-access';
+
+/** Sent to a socket taken out of a room because the person's access ended (Task 24); same name as realtime-server's. */
+export const ACCESS_REVOKED_EVENT = 'access-revoked';
+
+/** A row of PRESENT_STANDING_SQL. */
+export interface PresentStandingRow {
+  nCaseid?: unknown;
+  bAccountActive?: unknown;
+  bAdmin?: unknown;
+  bHasRow?: unknown;
+  bActiveRow?: unknown;
+  bEnded?: unknown;
+}
+
+/**
+ * Task 24 fix round 1 (I2, controller ruling) - the presentation rule beyond the host / member role: an active account
+ * AND NOT (a team row in the presentation's case that is inactive - rows exist and none is active - or, while the
+ * switch is on, ended). A person with no team row there (an external host / member) is governed by the role alone.
+ * A platform admin is exempt from the team-row part, not from the account test. No row (unknown presentation): no.
+ */
+export function presentStanding(row: PresentStandingRow | undefined, enforced: boolean): { ok: boolean; nCaseid: string; reason: 'ended' | 'revoked' } {
+  const nCaseid = isUuid(row?.nCaseid) ? row!.nCaseid.toLowerCase() : '';
+  if (!row || row.bAccountActive !== true) return { ok: false, nCaseid, reason: 'revoked' };
+  if (row.bAdmin === true) return { ok: true, nCaseid, reason: 'revoked' };
+  if (row.bHasRow === true && row.bActiveRow !== true) return { ok: false, nCaseid, reason: 'revoked' };
+  if (enforced && row.bEnded === true) return { ok: false, nCaseid, reason: 'ended' };
+  return { ok: true, nCaseid, reason: 'revoked' };
+}
+
+type RoomKind = 'present' | 'fact';
+
+/** One room a socket must leave: the room, its object, the object's case (or '') and why. */
+export interface RoomRevocation {
+  room: string;
+  kind: RoomKind;
+  id: string;
+  nCaseid: string;
+  reason: 'ended' | 'revoked';
+}
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -58,6 +99,21 @@ export const PRESENT_ROLE_SQL = `SELECT (p."nCreateid" = $2) AS "isHost",
   FROM present."PresentationMaster" p
  WHERE p."nPresentid" = $1
  LIMIT 1`;
+
+/**
+ * Task 24 fix round 1 (I2, controller ruling): what the presentation rule needs beyond PRESENT_ROLE_SQL, for one
+ * presentation ($1) and one person ($2): the presentation's case; an active account (et_user_login's sign-in test,
+ * "cStatus" 'A' or a platform admin); the platform-admin flag; whether the person has any TeamRelation row in that
+ * case, and an ACTIVE one; and the access limit's ended test (public.et_case_access_ended, which answers true only when
+ * the person has rows there and all have passed "dAccessEnd"). Read only. presentStanding() turns the row into a verdict.
+ */
+export const PRESENT_STANDING_SQL = `SELECT p."nCaseid"::text AS "nCaseid",
+  EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $2::uuid AND (u."cStatus" = 'A' OR u."isAdmin" = true)) AS "bAccountActive",
+  EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $2::uuid AND u."isAdmin" = true) AS "bAdmin",
+  EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = p."nCaseid" AND t."nUserid" = $2::uuid) AS "bHasRow",
+  EXISTS (SELECT 1 FROM "TeamRelation" t WHERE t."nCaseid" = p."nCaseid" AND t."nUserid" = $2::uuid AND t."cStatus" = 'A') AS "bActiveRow",
+  (p."nCaseid" IS NOT NULL AND public.et_case_access_ended($2::uuid, p."nCaseid")) AS "bEnded"
+ FROM present."PresentationMaster" p WHERE p."nPresentid" = $1::uuid LIMIT 1`;
 
 /**
  * The bCanView rule of public.et_fact_permissions (the gate realtime-server's factsheet reads use): the fact's
@@ -114,26 +170,127 @@ export class SocketRoomAccess {
     const cache = cacheOf(client);
     if (cache.has(`P:${id}:host`)) return 'host';
     if (cache.has(`P:${id}:member`)) return 'member';
+    const role = await this.roleOf(me, id);
+    if (!role) return null;
+    // Task 24 fix round 1 (I2): the role AND the account / team-row test, the same function the re-check applies.
+    const standing = await this.presentStandingOf(me, id);
+    if (!standing?.ok) return null;
+    cache.add(`P:${id}:${role}`);
+    return role;
+  }
+
+  /** The ROW_QUERY port over this db: rows, or a throw when the lookup failed (factTeamRead's contract). */
+  private readonly port: RowQuery = {
+    rows: async (sql: string, params: readonly unknown[]) => {
+      const res: any = await this.db.rowQuery(sql, [...params]);
+      if (!res?.success) throw new Error(String(res?.error ?? 'unknown error'));
+      return Array.isArray(res.data) ? res.data : [];
+    },
+  };
+
+  /** presentStanding over PRESENT_STANDING_SQL, uncached; undefined when the lookup failed. */
+  private async presentStandingOf(me: string, id: string): Promise<ReturnType<typeof presentStanding> | undefined> {
+    const data = await this.rows(PRESENT_STANDING_SQL, [id, me], `presentation ${id} standing`);
+    if (!data) return undefined;
+    return presentStanding(data[0], isCaseAccessEnforced());
+  }
+
+  /** FACT_VIEW_SQL AND the Task 20 B2 read rule (factTeamRead), uncached; undefined when a lookup failed. */
+  private async factStandingOf(me: string, id: string): Promise<{ ok: boolean; nCaseid: string; reason: 'ended' | 'revoked' } | undefined> {
+    const views = await this.viewsFact(me, id);
+    if (views === undefined) return undefined;
     try {
-      const res: any = await this.db.rowQuery(PRESENT_ROLE_SQL, [id, me]);
-      if (!res?.success) {
-        this.onError(`presentation lookup failed for ${id}: ${res?.error ?? 'unknown error'}`);
-        return null;
-      }
-      const row = res.data?.[0];
-      if (row?.isHost === true) {
-        cache.add(`P:${id}:host`);
-        return 'host';
-      }
-      if (row?.isMember === true) {
-        cache.add(`P:${id}:member`);
-        return 'member';
-      }
-      return null;
+      const team = await factTeamRead(this.port, id, me, isCaseAccessEnforced());
+      return { ok: views && team.ok, nCaseid: team.nCaseid, reason: views && team.ended ? 'ended' : 'revoked' };
     } catch (error) {
-      this.onError(`presentation lookup failed for ${id}: ${(error as any)?.message ?? error}`);
-      return null;
+      this.onError(`fact ${id} team read lookup failed: ${(error as any)?.message ?? error}`);
+      return undefined;
     }
+  }
+
+  /** Rows of one parametrised query, or undefined after logging when the lookup failed. */
+  private async rows(sql: string, params: any[], what: string): Promise<any[] | undefined> {
+    try {
+      const res: any = await this.db.rowQuery(sql, params);
+      if (!res?.success) {
+        this.onError(`${what} lookup failed: ${res?.error ?? 'unknown error'}`);
+        return undefined;
+      }
+      return Array.isArray(res.data) ? res.data : [];
+    } catch (error) {
+      this.onError(`${what} lookup failed: ${(error as any)?.message ?? error}`);
+      return undefined;
+    }
+  }
+
+  /** 'host' / 'member' / null from PRESENT_ROLE_SQL, uncached; undefined when the lookup failed. */
+  private async roleOf(me: string, id: string): Promise<PresentRole | null | undefined> {
+    const data = await this.rows(PRESENT_ROLE_SQL, [id, me], `presentation ${id}`);
+    if (!data) return undefined;
+    const row = data[0];
+    if (row?.isHost === true) return 'host';
+    if (row?.isMember === true) return 'member';
+    return null;
+  }
+
+  /** FACT_VIEW_SQL, uncached; undefined when the lookup failed. */
+  private async viewsFact(me: string, id: string): Promise<boolean | undefined> {
+    const data = await this.rows(FACT_VIEW_SQL, [id, me], `fact ${id}`);
+    return data ? data.length > 0 : undefined;
+  }
+
+  /**
+   * Task 24: re-checks every Presentation and FACT comment room this socket is in, against the database, uncached,
+   * with the SAME rule the join applies (fix round 1, I2): presentation = role AND presentStanding; fact = view AND
+   * factTeamRead. Returns the rooms it must leave (and forgets their cached answers), plus how many rooms could not be
+   * checked: a failed lookup keeps the room until the next pass; only a confirmed "no" evicts.
+   */
+  async recheck(client: { data?: any; rooms?: Set<string> }): Promise<{ revoked: RoomRevocation[]; failed: number }> {
+    const out = { revoked: [] as RoomRevocation[], failed: 0 };
+    const me = verifiedUser(client);
+    if (!me) return out;
+    for (const room of Array.from(client.rooms ?? [])) {
+      const pid = presentIdOfRoom(room);
+      const fid = pid ? null : factIdOfRoom(room);
+      const kind: RoomKind | null = pid ? 'present' : fid ? 'fact' : null;
+      const id = pid ?? fid;
+      if (!kind || !id) continue;
+      let verdict: { ok: boolean; nCaseid: string; reason: 'ended' | 'revoked' } | undefined;
+      if (kind === 'present') {
+        const role = await this.roleOf(me, id);
+        const standing = role === undefined ? undefined : await this.presentStandingOf(me, id);
+        verdict = role === undefined || !standing ? undefined
+          : { ok: !!role && standing.ok, nCaseid: standing.nCaseid, reason: role ? standing.reason : 'revoked' };
+      } else verdict = await this.factStandingOf(me, id);
+      if (!verdict) { out.failed++; continue; }
+      if (verdict.ok) continue;
+      const cache = cacheOf(client);
+      if (kind === 'present') { cache.delete(`P:${id}:host`); cache.delete(`P:${id}:member`); } else cache.delete(`F:${id}`);
+      out.revoked.push({ room, kind, id, nCaseid: verdict.nCaseid, reason: verdict.reason });
+    }
+    return out;
+  }
+
+  /**
+   * Task 24 fix round 1 (C1): the people among `userIds` who may read fact `nFSid` under the FACT room's rule (view
+   * AND the Task 20 B2 read rule), uncached, in the order given, once each: the U rooms a comment may go to. Fails
+   * closed per person: one whose lookup fails is left out (and counted in the one error line).
+   */
+  async commentReaders(nFSid: unknown, userIds: unknown): Promise<string[]> {
+    if (!isUuid(nFSid) || !Array.isArray(userIds)) return [];
+    const id = nFSid.toLowerCase();
+    const out: string[] = [];
+    const seen = new Set<string>();
+    let failed = 0;
+    for (const user of userIds) {
+      if (!isUuid(user) || seen.has(user.toLowerCase())) continue;
+      seen.add(user.toLowerCase());
+      const verdict = await this.factStandingOf(user, id);
+      if (!verdict) failed++;
+      else if (verdict.ok) out.push(user);
+    }
+    if (failed) this.onError(`fact ${id}: ${failed} comment recipient(s) left out, their access check failed`);
+    return out;
   }
 
   /** Drops a cached member answer (after the host paused this user), so the next join re-checks. */
@@ -149,18 +306,10 @@ export class SocketRoomAccess {
     const id = nFSid.toLowerCase();
     const cache = cacheOf(client);
     if (cache.has(`F:${id}`)) return true;
-    try {
-      const res: any = await this.db.rowQuery(FACT_VIEW_SQL, [id, me]);
-      if (!res?.success) {
-        this.onError(`fact lookup failed for ${id}: ${res?.error ?? 'unknown error'}`);
-        return false;
-      }
-      if (!res.data?.length) return false;
-      cache.add(`F:${id}`);
-      return true;
-    } catch (error) {
-      this.onError(`fact lookup failed for ${id}: ${(error as any)?.message ?? error}`);
-      return false;
-    }
+    // Task 24 fix round 1 (I2): the view rule AND the Task 20 B2 read rule, the same function the re-check applies.
+    const standing = await this.factStandingOf(me, id);
+    if (!standing?.ok) return false;
+    cache.add(`F:${id}`);
+    return true;
   }
 }

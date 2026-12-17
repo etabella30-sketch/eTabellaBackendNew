@@ -1,12 +1,18 @@
 import { DbService } from '@app/global/db/pg/db.service';
+import { describeFirebaseServiceAccountProblem, loadFirebaseServiceAccount } from '@app/global/utility/firebase/firebase-service-account';
 import { notificationCopy, notificationTarget, notificationUuid } from '@app/global/utility/notifications/notification-message';
+import { ACT } from '@app/global/utility/module-permission/activity-keys';
+import { CASE_KEY_SQL } from '@app/global/utility/module-permission/case-keys';
 import { Injectable, Logger } from '@nestjs/common';
 import * as admin from 'firebase-admin';
 import { notificationReq, notificationRes } from '../../interfaces/notification.interface';
 import { Server } from 'socket.io';
 
-const serviceAccount = require('../../../../../etabella-firebase.json');
+// FB1 (2026-12-16): the Firebase key is read when the service starts, never require()d: webpack would copy it into main.js.
 
+// "jTarget" stores the requested target ($14), not the resolved one: nt_resolve_target downgrades a Mark on a LIVE
+// session to the case, and storing that froze the downgrade after the session ended (RT QA 2026-11-02 R3). The
+// resolved target still gates the insert and is what the socket announces; the inbox re-resolves on every read.
 export const NOTIFICATION_INSERT_SQL = `
 WITH permitted AS (
  SELECT public.nt_resolve_target($1::uuid,$14::jsonb,$9::uuid) AS target
@@ -15,7 +21,7 @@ WITH permitted AS (
   "nUserid","cTitle","cMsg","dDate","cStatus","nFSid","nDocid","nWebid",
   "nBundledetailid","cType","nCaseid","nUPid","nRefuserid","nPresentid","cEventKey","jTarget"
  ) SELECT $1::uuid,$2,$3,now(),'P',$4::uuid,$5::uuid,$6::uuid,$7::uuid,$8,$9::uuid,
-  $10::uuid,$11::uuid,$12::uuid,$13,target FROM permitted WHERE target IS NOT NULL
+  $10::uuid,$11::uuid,$12::uuid,$13,$14::jsonb FROM permitted WHERE target IS NOT NULL
  ON CONFLICT ("nUserid","cEventKey") WHERE "cEventKey" IS NOT NULL DO NOTHING
  RETURNING "nNTid"
 )
@@ -31,9 +37,14 @@ export class NotificationService {
   private readonly logger = new Logger(NotificationService.name);
 
   constructor(private readonly db: DbService) {
+    const key = loadFirebaseServiceAccount();
+    if (!key.ok) {
+      this.logger.warn(`${describeFirebaseServiceAccountProblem(key)} Push notifications are unavailable; the inbox remains enabled`);
+      return;
+    }
     try {
       if (!admin.apps.length) admin.initializeApp({
-        credential: admin.credential.cert(serviceAccount as admin.ServiceAccount),
+        credential: admin.credential.cert(key.account as admin.ServiceAccount),
         databaseURL: 'https://etabella-fcm.firebaseio.com',
       });
     } catch { this.logger.warn('Push notifications are unavailable; the inbox remains enabled'); }
@@ -50,9 +61,13 @@ export class NotificationService {
   }
 
   async sendNotification(message: notificationReq): Promise<boolean> {
-    message = { ...message, ...notificationCopy(notificationTarget(message), message.cType) };
+    message = { ...message, ...notificationCopy(notificationTarget(message), message.cType, message as unknown as Record<string, unknown>) };
     const stored = await this.insertNotifacation(message);
     if (!stored.allowed || !stored.inserted) return true;
+    // Activity and notifications card D4 (a): a notice of a case is announced only when the recipient's Use notification
+    // inbox key is on there; it stays saved (the inbox shows it once the key is on). No answer means no announcement.
+    const caseId = notificationUuid(stored.target?.caseId) ?? notificationUuid(message.nCaseid);
+    if (caseId && !(await this.inboxOn(message.nUserid, caseId))) return true;
     const notice = {
       nNTid: stored.nNTid, nUserid: message.nUserid, cTitle: message.cTitle, cMsg: message.cMsg,
       cType: message.cType, cStatus: 'P', nCaseid: message.nCaseid, nFSid: message.nFSid,
@@ -70,6 +85,18 @@ export class NotificationService {
       WHERE "nNTid"=$1::uuid AND "nUserid"=$2::uuid`, [stored.nNTid, message.nUserid, push.msg === 1 ? 'C' : 'F']);
     if (!updated.success) this.logger.warn('A notification was saved but its push outcome could not be updated');
     return true;
+  }
+
+  /** Whether the recipient's Use notification inbox key is on in the case; false when it cannot be read. */
+  private async inboxOn(nUserid: string, nCaseid: string): Promise<boolean> {
+    try {
+      const res = await this.db.rowQuery(CASE_KEY_SQL, [nCaseid, nUserid, ACT.INBOX]);
+      if (res?.success) return res.data?.[0]?.ok === true;
+      this.logger.warn('The notification inbox key could not be read; the notice was saved but not announced');
+    } catch {
+      this.logger.warn('The notification inbox key could not be read; the notice was saved but not announced');
+    }
+    return false;
   }
 
   async insertNotifacation(message: notificationReq): Promise<any> {

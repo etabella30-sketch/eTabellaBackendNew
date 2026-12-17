@@ -1,5 +1,7 @@
-import { Body, Controller, Get, Post, Query, Res } from '@nestjs/common';
+import { Body, Controller, Get, Post, Query, Req, Res } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { callerOf } from '@app/api-kernel';
+import { CallerIsAdmin } from '@app/global/case-access';
 import { CaseactivityService } from '../../services/caseactivity/caseactivity.service';
 import { CaseLSReq, ConnectionsReq, dwdpathReq, ScanPaginationReq, UserLlogReq, UserLSReq } from '../../interfaces/caseactivity.interface';
 import { query } from 'express';
@@ -32,9 +34,10 @@ export class CaseactivityController {
     }
 
 
+    /** Your own log, or anyone's to a super admin (activity card D5 a, finding Y1). */
     @Get('getuserlog')
-    async getUserlog(@Query() Query: UserLlogReq): Promise<any> {
-        return this.caseactivityService.getUserLog(Query);
+    async getUserlog(@Query() Query: UserLlogReq, @CallerIsAdmin() isAdmin?: boolean): Promise<any> {
+        return this.caseactivityService.getUserLog(Query, isAdmin);
     }
 
     @Get('getsessionls')
@@ -81,9 +84,10 @@ export class CaseactivityController {
     }
 
 
+    /** The case export downlaodscan_paginate wrote; the service checks it against the verified caller (etCaller), never the query. */
     @Get('download')
-    async downloadFile(@Query() query: dwdpathReq, @Res() res: Response) {
-        return await this.caseactivityService.downloadFile(query, res);
+    async downloadFile(@Query() query: dwdpathReq, @Req() req: unknown, @Res() res: Response, @CallerIsAdmin() isAdmin?: boolean) {
+        return await this.caseactivityService.downloadFile(query, res, callerOf(req)?.userId, isAdmin);
     }
 
 }

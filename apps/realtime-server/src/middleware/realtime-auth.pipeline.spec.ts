@@ -1,4 +1,4 @@
-import { Body, Controller, Get, INestApplication, Logger, MiddlewareConsumer, Module, NestModule, Post, Query, RequestMethod, ValidationPipe } from '@nestjs/common';
+import { Body, Controller, Get, INestApplication, Logger, MiddlewareConsumer, Module, NestModule, Post, Query, Req, RequestMethod, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import { IsOptional, IsString } from 'class-validator';
@@ -31,6 +31,8 @@ class ProbeController {
   @Get('user') userQuery(@Query() query: UserDto) { return query; }
   @Post('admin') admin(@Body() body: NoteDto) { return { ok: true }; }
   @Post('venue') venue(@Body() body: UserDto) { return body; }
+  @Post('venuecaller') venueCaller(@Req() req: any) { return { caller: req.etCaller ?? null }; }
+  @Post('usercaller') userCaller(@Req() req: any) { return { caller: req.etCaller ?? null }; }
 }
 
 const env: Record<string, string | undefined> = {};
@@ -48,9 +50,9 @@ const db = { executeRef: jest.fn(), rowQuery: jest.fn() };
 })
 class ProbeModule implements NestModule {
   configure(consumer: MiddlewareConsumer) {
-    consumer.apply(RealtimeAuthMiddleware).exclude({ path: 'probe/venue', method: RequestMethod.POST }).forRoutes(ProbeController);
+    consumer.apply(RealtimeAuthMiddleware).exclude({ path: 'probe/venue', method: RequestMethod.POST }, { path: 'probe/venuecaller', method: RequestMethod.POST }).forRoutes(ProbeController);
     consumer.apply(RealtimeAdminMiddleware).forRoutes({ path: 'probe/admin', method: RequestMethod.POST });
-    consumer.apply(RealtimeVenueAuthMiddleware).forRoutes({ path: 'probe/venue', method: RequestMethod.POST });
+    consumer.apply(RealtimeVenueAuthMiddleware).forRoutes({ path: 'probe/venue', method: RequestMethod.POST }, { path: 'probe/venuecaller', method: RequestMethod.POST });
   }
 }
 
@@ -131,6 +133,30 @@ describe('realtime auth through the HTTP pipeline', () => {
     const keyed = await request(app.getHttpServer()).post('/probe/venue').set('x-etabella-service-key', 'svc-key').send({ nUserid: VICTIM });
     expect(keyed.status).toBe(201);
     expect(keyed.body).toEqual({ nUserid: VICTIM });
+  });
+
+  // Per-case access limit: CaseAccessInterceptor checks req.etCaller.userId (a UUID) and lets everything else through.
+  // This pins which caller each way into the venue routes leaves behind for it.
+  it('a venue-box call (service key, or none in transition mode) carries no etCaller, so the access interceptor passes it untouched', async () => {
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const keyed = await request(app.getHttpServer()).post('/probe/venuecaller').set('x-etabella-service-key', 'svc-key').send({});
+    expect(keyed.status).toBe(201);
+    expect(keyed.body).toEqual({ caller: null });
+    const transition = await request(app.getHttpServer()).post('/probe/venuecaller').send({});
+    expect(transition.body).toEqual({ caller: null });
+  });
+
+  it('a global admin token on a venue route is stamped as a platform admin, which the access interceptor lets through', async () => {
+    session = { id: 'browser-1', a: true };
+    const admin = await request(app.getHttpServer()).post('/probe/venuecaller').set('Authorization', `Bearer ${token()}`).send({});
+    expect(admin.status).toBe(201);
+    expect(admin.body.caller).toMatchObject({ userId: ME, isPlatformAdmin: true });
+  });
+
+  it('a browser login is stamped with its user id, so the access interceptor does check it', async () => {
+    const res = await request(app.getHttpServer()).post('/probe/usercaller').set('Authorization', `Bearer ${token()}`).send({});
+    expect(res.status).toBe(201);
+    expect(res.body.caller).toMatchObject({ userId: ME, isPlatformAdmin: false, family: 'cloud-jwt' });
   });
 
   it('a non-admin login does not open a venue route; a global admin token does', async () => {

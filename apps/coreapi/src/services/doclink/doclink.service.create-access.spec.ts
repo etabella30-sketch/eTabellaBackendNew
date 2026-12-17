@@ -307,6 +307,18 @@ describe('coreapi doclink/insertdoc create gate: active case member or global ad
             expect(DOCLINK_SESSION_ACCESS_SQL).toContain('u."isAdmin" = true');
         });
 
+        // Found on real PostgreSQL (Task 11c): the text had one "(" more than ")" and did not parse.
+        it('the session check has balanced brackets and never closes one it did not open', () => {
+            let depth = 0;
+            for (const ch of DOCLINK_SESSION_ACCESS_SQL) {
+                if (ch === '(') depth++;
+                if (ch === ')') depth--;
+                expect(depth).toBeGreaterThanOrEqual(0);
+            }
+            expect(depth).toBe(0);
+            expect(DOCLINK_SESSION_ACCESS_SQL.trimEnd().endsWith(') AS "bSessionVisible"')).toBe(true);
+        });
+
         it('the membership rule is the fact create rule: active TeamRelation or global admin, the case exists, the document in it', () => {
             expect(FACT_CREATE_ACCESS_SQL).toContain(`tr."cStatus" = 'A'`);
             expect(FACT_CREATE_ACCESS_SQL).not.toContain('"isAdmin"'); // 7b: the platform-admin exemption is the stamped Caller's, not a UserMaster read

@@ -7,6 +7,7 @@ import { Caller, CallerGuard, CaseScopeGuard, DomainErrorFilter, RouteId, SHARED
 
 import { DocLinkIdQuery } from '../dto/doclink.dto';
 import { DOCLINK_OPS, DocLinkOperations } from '../doclink.operations';
+import { CaseAccessAssignmentRoute } from '@app/permissions';
 
 export const DOCLINK_LIVE_ROUTE_IDS = Object.freeze(['doclink.shared']);
 
@@ -19,6 +20,7 @@ export class DocLinkLiveController {
 
   @Get('docshared')
   @RouteId('doclink.shared')
+  @CaseAccessAssignmentRoute('own DocLinks: the B1 own-work rule decides (teamReadableDocLinkIds / assertCanChangeCaseObjectsAsTeam)')
   shared(@Caller() caller: Caller, @Query() query: DocLinkIdQuery): Promise<unknown> {
     return this.operations.shared(caller, query);
   }

@@ -21,6 +21,13 @@ export const QUICK_MARK_SESSION_CHECK_FAILED = 'Could not check access to this s
 export const QUICK_MARK_DELETE_REFUSED = 'You can only delete your own quick marks';
 export const QUICK_MARK_OWNER_CHECK_FAILED = 'Could not check who owns this quick mark';
 
+/**
+ * Task 26 fix round 1 (review I-1): $1 = quick-mark ids (uuid[]); one row per mark that still exists, with or without a
+ * case. The team rule of the deletes (realtime FactService.assertCanDeleteQuickMarksAsTeam) leaves out ids with no row,
+ * as the owner rule below does (a missing row has nothing to protect), so a retry of a delete is a quiet success.
+ */
+export const QUICK_MARKS_EXISTING_SQL = `SELECT h."nHid"::text AS "nHid" FROM "RHighlights" h WHERE h."nHid" = ANY($1::uuid[])`;
+
 /** $1 nSessionid, $2 nCaseid: one row when the session exists, is not deleted and belongs to that case. */
 export const QUICK_MARK_SESSION_SQL = `SELECT 1 FROM "RSessionMaster" r
  WHERE r."nSesid" = $1::uuid AND r."nCaseid" = $2::uuid AND r."dDelDt" IS NULL

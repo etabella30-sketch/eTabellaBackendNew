@@ -13,7 +13,12 @@ import { DbService } from '@app/global/db/pg/db.service';
 // import { AlphaQueueService } from '@app/alpha-queue';
 import { QueueManageService } from '../queue-manage/queue-manage.service';
 import { isChunkNumber, isOptionalIdSegment, isSafeChunkIdentifier, isSafeIdSegment, isUploadFileType, isUploadName, resolveUploadDocPath } from '../../utility/upload-paths';
-import { UploadCaller, assertUploadCaseAccess } from '../../auth/upload-access';
+import { CaseAccessGateService } from '@app/global/case-access';
+import {
+    UPLOAD_JOBS_MAX, UploadCaller, assertCanUseUploadJobs, assertUploadCaseAccess, assertUploadJobsAccess, assertUploadWithinLimit, uploadJobIds,
+} from '../../auth/upload-access';
+import { assertUploadAllowed, dbModulePermissionReader } from '@app/global/utility/module-permission/module-permission';
+import { DOCS_SERVICE_KEYS, assertCaseKeys, isReplaceTarget } from '@app/global/utility/module-permission/case-keys';
 
 /**
  * Who opened an upload with /status, and the document path it merges into: Redis
@@ -44,6 +49,7 @@ export class ChunksUploadService {
         // , private db: DbService
         , private queueManage: QueueManageService
         , private readonly db: DbService
+        , private readonly gate: CaseAccessGateService
     ) {
         this.fileMergeQueue.on('error', (error) => {
             // throw new Error('Error in file merge queue: ' + error);
@@ -98,6 +104,9 @@ export class ChunksUploadService {
         // case, and the upload job (nUPid) must be one of its jobs. Then the caller owns the identifier:
         // only they may add chunks to it or complete it, and only into this path.
         await assertUploadCaseAccess(this.db, caller?.userId, { nCaseid, nUPids: [nUPid] });
+        await assertUploadWithinLimit(this.gate, this.db, caller?.userId, { nCaseid });
+        // UL then UM (blocked only when denied and switched on), before the owner claim, the folder and any chunk state.
+        await assertUploadAllowed(dbModulePermissionReader(this.db), caller.userId, nCaseid);
         await this.claimUpload(caller, identifier, nCaseid, cPath);
         let MaxChunks = -1;
         try {
@@ -315,6 +324,14 @@ export class ChunksUploadService {
             nCaseid: body.nCaseid, nSectionid: body.nSectionid, nBundleid: body.nBundleid,
             nBundledetailids: [body.nBundledetailid], nUPids: [body.nUPid], nUDids: [body.nUDid],
         });
+        await assertUploadWithinLimit(this.gate, this.db, caller?.userId, { nCaseid: body.nCaseid });
+        // UL then UM again at completion (a role or switch change after /status applies), before Redis, queue or SP.
+        await assertUploadAllowed(dbModulePermissionReader(this.db), caller.userId, body.nCaseid);
+        // Documents card S2 (owner D4 (a)): replacing a document (nBundledetailid named) also needs View case and Replace
+        // duplicate documents on in the case (a super admin always has them), before Redis, queue or SP.
+        if (isReplaceTarget(body.nBundledetailid)) {
+            await assertCaseKeys(this.db, body.nCaseid, caller.userId, [DOCS_SERVICE_KEYS.REPLACE_DUPLICATES]);
+        }
         // Only the caller who opened the identifier, and only into the path it was opened for (the
         // chunks were appended there; the final merge verifies and stores the path built above).
         const owner = await this.uploadOwner(body.identifier);
@@ -426,10 +443,11 @@ export class ChunksUploadService {
         await this.fileMergeQueue.clean(0, 'delayed');
         await this.fileMergeQueue.clean(0, 'failed');
 
+        // OCR hand-offs (2f) are kept when waiting, waiting to retry or being sent: each belongs to a file that is
+        // already stored, and dropping it here meant that file was never made searchable. One sent twice is safe:
+        // et_ocr3_start refuses a file already waiting for OCR or being read. Old 2.0 jobs left in this queue are
+        // ignored by OcrReadProcessor.
         await this.fileocrQueue.clean(0, 'completed');
-        await this.fileocrQueue.clean(0, 'wait');
-        await this.fileocrQueue.clean(0, 'active');
-        await this.fileocrQueue.clean(0, 'delayed');
         await this.fileocrQueue.clean(0, 'failed');
 
         await this.convertQueue.clean(0, 'completed');
@@ -441,7 +459,16 @@ export class ChunksUploadService {
         console.log('All jobs cleared.');
     }
 
-    async setUploadStatus(body: uploadStatusSet) {
+    async setUploadStatus(body: uploadStatusSet, caller: UploadCaller) {
+        // Task 20: the status is written for nUPid whatever case it is in, so before the write the caller must be
+        // allowed on that job's case (assertCanUseUploadJobs, the rule of /status). No job or no total: no write, as before.
+        if (body?.nTotal && body?.nUPid) {
+            const ids = uploadJobIds([body.nUPid]);
+            if (!ids) throw new BadRequestException('An upload job id is required');
+            await assertCanUseUploadJobs(this.db, this.gate, caller?.userId, ids);
+        }
+        // SEC-U1, as well: any upload job named must be of a case the caller may use on an active account, before Redis is touched.
+        await assertUploadJobsAccess(this.db, this.gate, caller?.userId, [body?.nUPid]);
         try {
             if (body.nTotal && body.nUPid) {
                 this.redisDbService.setValue(`file:status:${body.nUPid}`, JSON.stringify(body), 24 * 3600);
@@ -454,7 +481,19 @@ export class ChunksUploadService {
         return { msg:1 } // res ? 1 : -1
     }
 
-    async uploadJob(body: UploadJob) {
+    async uploadJob(body: UploadJob, caller: UploadCaller) {
+        // Task 20: every job the list names (a non-empty nUPid) is cleared below whatever case it is in, so before any
+        // Redis call the caller must be allowed on every one (assertCanUseUploadJobs); one refused job refuses all. A
+        // list that is too long, holds a non-object or a malformed id is a 400; a list naming no job does nothing, as before.
+        const named = Array.isArray(body?.jUPids) ? body.jUPids : [];
+        if (named.length > UPLOAD_JOBS_MAX || !named.every((e) => !!e && typeof e === 'object' && !Array.isArray(e))) {
+            throw new BadRequestException('Upload job ids are required');
+        }
+        const ids = uploadJobIds(named.map((e) => e.nUPid).filter((id) => !!id));
+        if (!ids) throw new BadRequestException('Upload job ids are required');
+        if (ids.length) await assertCanUseUploadJobs(this.db, this.gate, caller?.userId, ids);
+        // SEC-U1, as well: every upload job named must be of a case the caller may use on an active account, before Redis is touched.
+        await assertUploadJobsAccess(this.db, this.gate, caller?.userId, Array.isArray(body?.jUPids) ? body.jUPids.map((e) => e?.nUPid) : []);
 
         try {
             const list = body.jUPids;

@@ -10,6 +10,7 @@ import { JwtMiddleware } from '@app/global/middleware/jwt.middleware';
 import { CloudPlatformModule, LegacyEnvelope } from '@app/platform-cloud';
 import { CODE_TABLE_LEGACY_SHAPES, CodeTableCoreHttpModule, CodeTableService, CoreCodeTableController } from '@app/rt-features/code-tables';
 import { CODE_ROWS, CONFORMANCE_CATEGORY, expectConformantCodes } from '@app/rt-features/code-tables/testing/conformance';
+import { withActiveAccountCache } from '@app/global/middleware/account-status.testing';
 
 /**
  * G0 characterization of GET common/getcode as coreapi serves it (Phase 10 of the shared-libraries plan, D12),
@@ -30,7 +31,7 @@ const GRADES = [
   { nValue: 3, cKey: 'High', jObject: null, nSerialno: 3 },
 ];
 const db = { executeRef: jest.fn(), rowQuery: jest.fn(async () => ({ success: false, error: 'unexpected query' })) };
-const rds = { getValue: jest.fn(async () => JSON.stringify({ id: 'browser-1', a: false })), deleteValue: jest.fn() };
+const rds = { getValue: jest.fn(withActiveAccountCache(async () => JSON.stringify({ id: 'browser-1', a: false }))), deleteValue: jest.fn() };
 
 @Module({
   imports: [

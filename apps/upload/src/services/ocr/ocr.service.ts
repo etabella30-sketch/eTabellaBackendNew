@@ -18,6 +18,7 @@ import { LogService } from '@app/global/utility/log/log.service';
 // import * as AWS from 'aws-sdk';
 import { S3Client, GetObjectCommand } from '@aws-sdk/client-s3';
 import { Readable } from 'stream';
+import { OCR_HANDOFF_OPTIONS, UploadOcrJob } from './ocr-handoff';
 
 @Injectable()
 export class OcrService {
@@ -78,8 +79,9 @@ export class OcrService {
         }
     }
 
-    async ocrQueue(data) {
-        await this.fileocrQueue.add({ cPath: data.cPath, data: data, nBundledetailid: data.nBundledetailid }, { removeOnComplete: true, removeOnFail: true, timeout: 1000 * 60 * 60 * 1, attempts: 3, backoff: 1000 * 60 * 5 });
+    /** Queues the 3.0 OCR start of a stored upload (OCR plan item 2f; ZIP entries). */
+    async ocrQueue(job: UploadOcrJob) {
+        await this.fileocrQueue.add(job, OCR_HANDOFF_OPTIONS);
     }
 
 

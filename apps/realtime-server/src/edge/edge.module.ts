@@ -30,6 +30,7 @@ import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
 import { WebSocketModule } from '@app/global/modules/websocket.module';
 
 import { RealtimeAdminMiddleware, RealtimeAuthMiddleware } from '../middleware/realtime-auth.middleware';
+import { RealtimeCardMiddleware } from '../middleware/realtime-card.middleware';
 import { EDGE_ASSIGN_PUSH, EdgeAssignPush } from '../services/transcript-completeness/edge-assign-push';
 import { EDGE_APPLY_PORT, FeedDataApplyAdapter, resolveLiveFeedTargets } from './edge-apply.port';
 import { EdgeAuthService } from './edge-auth.middleware';
@@ -112,5 +113,7 @@ export class EdgeModule implements NestModule {
         consumer.apply(RealtimeAuthMiddleware).forRoutes(...EDGE_ADMIN_ROUTES, ...EDGE_SESSION_ROUTES);
         // Registered after the auth middleware above, which sets req.user (fails closed without it).
         consumer.apply(RealtimeAdminMiddleware).forRoutes(...EDGE_ADMIN_ROUTES);
+        // Realtime card (plan 2026-12-13, D5): Acknowledge warnings in the session's case, before the procedure's own rule.
+        consumer.apply(RealtimeCardMiddleware).forRoutes(post('session/warnack'));
     }
 }

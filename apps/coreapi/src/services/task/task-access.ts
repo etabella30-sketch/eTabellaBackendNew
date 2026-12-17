@@ -1,4 +1,4 @@
-import { ForbiddenException, InternalServerErrorException, Logger } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, InternalServerErrorException, Logger } from '@nestjs/common';
 import { DbService } from '@app/global/db/pg/db.service';
 
 const logger = new Logger('TaskAccess');
@@ -72,7 +72,8 @@ SELECT
         FROM "TaskShared" ts
         JOIN "UserMaster" u ON u."nUserid" = ts."nUserid"
         WHERE ts."nTaskid" = t."nTaskid"
-    ), '[]'::jsonb) AS "jAssignees"
+    ), '[]'::jsonb) AS "jAssignees",
+    t."nCaseid"::text AS "nCaseid"
 FROM "TaskMaster" t
 WHERE t."nTaskid" = $1::uuid
 `;
@@ -100,6 +101,8 @@ export interface TaskAccess {
     delete: boolean;
     /** The current assignees (lower case), see TASK_ACCESS_SQL jAssignees. */
     assignees: string[];
+    /** The task's stored case (lower case); null when unknown. */
+    nCaseid?: string | null;
 }
 
 export type TaskAction = 'view' | 'status' | 'edit' | 'assign' | 'delete';
@@ -128,7 +131,8 @@ export async function taskAccess(db: RowDb, nMasterid: unknown, nTaskid: unknown
     const assignees = (Array.isArray(row.jAssignees) ? row.jAssignees : [])
         .filter((id: unknown): id is string => typeof id === 'string')
         .map((id: string) => id.toLowerCase());
-    return { view: involved, status: involved, edit: involved, assign: owner, delete: owner, assignees };
+    const nCaseid = typeof row.nCaseid === 'string' ? row.nCaseid.toLowerCase() : null;
+    return { view: involved, status: involved, edit: involved, assign: owner, delete: owner, assignees, nCaseid };
 }
 
 /**
@@ -207,4 +211,51 @@ export function sameAssignees(a: string[], b: string[]): boolean {
     const left = new Set(a.map((id) => id.toLowerCase()));
     const right = new Set(b.map((id) => id.toLowerCase()));
     return left.size === right.size && [...left].every((id) => right.has(id));
+}
+
+/**
+ * Workspace card W1 (plan 2026-12-13-workspace-card, owner D5 (a); the owner's team rule: nothing crosses teams): who
+ * may be given a task on case $1 by caller $2. Of the user ids in $3 (uuid[]), the ones that are an ACTIVE member of
+ * the case sharing an active team with the caller there; for a super admin with no active team row on the case, any
+ * active member. et_workspace_task_users (the assignee picker) applies the same rule (2026-12-13b).
+ */
+export const TASK_ASSIGNABLE_SQL = `SELECT DISTINCT r.id::text AS "nUserid"
+ FROM unnest($3::uuid[]) AS r(id)
+ WHERE EXISTS (
+   SELECT 1 FROM "TeamRelation" t
+   WHERE t."nCaseid" = $1::uuid AND t."nUserid" = r.id AND t."cStatus" = 'A'
+     AND (EXISTS (SELECT 1 FROM "TeamRelation" c WHERE c."nCaseid" = $1::uuid AND c."nUserid" = $2::uuid AND c."cStatus" = 'A' AND c."nTeamid" = t."nTeamid")
+          OR (NOT EXISTS (SELECT 1 FROM "TeamRelation" c WHERE c."nCaseid" = $1::uuid AND c."nUserid" = $2::uuid AND c."cStatus" = 'A')
+              AND EXISTS (SELECT 1 FROM "UserMaster" u WHERE u."nUserid" = $2::uuid AND u."isAdmin" = true))))`;
+
+export const TASK_ASSIGNEE_OUTSIDE_TEAM = 'You can only assign people of your team on this case';
+
+/** The ids of `userIds` the caller may give a task to on the case (lower case); 'failed' when the look-up failed. */
+export async function assignableTaskUsers(db: RowDb, nCaseid: unknown, nMasterid: unknown, userIds: readonly string[]): Promise<Set<string> | 'failed'> {
+    const wanted = [...new Set(userIds.filter(isUuid).map((id) => id.toLowerCase()))];
+    if (!isUuid(nCaseid) || !isUuid(nMasterid) || !wanted.length) return new Set();
+    let res: any;
+    try {
+        res = await db.rowQuery(TASK_ASSIGNABLE_SQL, [nCaseid, nMasterid, wanted]);
+    } catch (error) {
+        res = { success: false, error };
+    }
+    if (!res?.success || !Array.isArray(res.data)) {
+        logger.error(`task assignee look-up failed: ${res?.error?.message ?? res?.error}`);
+        return 'failed';
+    }
+    return new Set(res.data.map((r: any) => String(r?.nUserid ?? '').toLowerCase()).filter(Boolean));
+}
+
+/**
+ * Write gate for the people a task build ADDS (the caller may always keep themselves): 400 with
+ * TASK_ASSIGNEE_OUTSIDE_TEAM when one is not assignable, 500 (no database text) when the look-up failed.
+ */
+export async function assertTaskAssigneesInTeam(db: RowDb, nCaseid: unknown, nMasterid: unknown, added: readonly string[]): Promise<void> {
+    const me = typeof nMasterid === 'string' ? nMasterid.toLowerCase() : '';
+    const others = [...new Set(added.map((id) => id.toLowerCase()))].filter((id) => id !== me);
+    if (!others.length) return;
+    const assignable = await assignableTaskUsers(db, nCaseid, nMasterid, others);
+    if (assignable === 'failed') throw new InternalServerErrorException({ msg: -1, value: 'Could not check who can be assigned' });
+    if (others.some((id) => !assignable.has(id))) throw new BadRequestException({ msg: -1, value: TASK_ASSIGNEE_OUTSIDE_TEAM });
 }

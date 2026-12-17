@@ -1,4 +1,6 @@
 import { Module } from '@nestjs/common';
+import { APP_INTERCEPTOR } from '@nestjs/core';
+import { CaseAccessInterceptor, CaseAccessModule } from '@app/global/case-access';
 import { PaginationController } from './pagination.controller';
 import { PaginationService } from './pagination.service';
 import { GlobalModule } from '@app/global';
@@ -13,12 +15,14 @@ import { KafkaModule } from '@app/global/modules/kafka.module';
 
 @Module({
   imports: [GlobalModule, PaginationdataModule,
+    // Per-case access limit: the cached gate CaseAccessInterceptor asks (inert unless CASE_ACCESS_ENFORCE is 'true').
+    CaseAccessModule,
     // KafkaSharedModule,
 
     KafkaModule.register('etabella-pagination', 'pagination-group'),
     WinstonConfigModule.forRoot('pagination')
   ],
   controllers: [PaginationController],
-  providers: [PaginationService],
+  providers: [PaginationService, { provide: APP_INTERCEPTOR, useClass: CaseAccessInterceptor }],
 })
 export class PaginationModule { }

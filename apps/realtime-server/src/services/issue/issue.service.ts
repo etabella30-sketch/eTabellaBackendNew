@@ -1,5 +1,6 @@
 import { DbService } from '@app/global/db/pg/db.service';
-import { Injectable } from '@nestjs/common';
+import { ForbiddenException, Injectable, InternalServerErrorException, Logger } from '@nestjs/common';
+import { isRefusedUnassignedYellowChange, isReservedUnassignedColor, RESERVED_UNASSIGNED_COLOR_MESSAGE } from '@app/api-kernel';
 import { FactService } from '../fact/fact.service';
 import { assertCanDeleteQuickMark } from '../session/quick-mark-gate';
 import { SessionListReq } from '../../interfaces/session.interface';
@@ -42,7 +43,11 @@ import {
 } from '../../interfaces/issue.interface';
 import { ExportService } from '../export/export.service';
 import { schemaType } from '@app/global/interfaces/db.interface';
-import { assertCallerCanSeeSessions } from '../session/session-access-gate';
+import {
+  assertCallerCanAddIssueDetail, assertCallerCanChangeIssueDetail, assertCallerCanReadIssueDetail, assertCallerCanSeeSessions,
+  assertIssueDetailStaysPut, markPlaceOf,
+} from '../session/session-access-gate';
+import { assertCallerCanChangeCaseObjects, assertIssuesOfCase, markIssueIdsOf, objectIdOf, objectIdsOf } from './issue-change-gate';
 import { assertCanAddQuickMark } from '../session/quick-mark-gate';
 import type { RealtimeUser } from '../../middleware/realtime-auth.middleware';
 // import { IssueFgaService } from '../issue-fga/issue-fga.service';
@@ -55,8 +60,32 @@ import type { RealtimeUser } from '../../middleware/realtime-auth.middleware';
  * nUserid / nMasterid can never win. The key goes into the SP parameter, never into the validated
  * DTO, so forbidNonWhitelisted is not involved. Without a caller nothing reaches the DB.
  */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Task 31 fix round 2 (B): how many of the ids in $1 are marks of user $2 on session $3 (issue/updateHighlightIssueIds). */
+export const HIGHLIGHT_IDS_OWNED_SQL = `SELECT count(DISTINCT h."nHid")::int AS n
+  FROM "RHighlights" h
+ WHERE h."nHid" = ANY($1::uuid[]) AND h."nUserid" = $2::uuid AND h."nSessionId" = $3::uuid`;
+
+/**
+ * Task 31 fix round 3 (out of scope 2): how many of the issue ids in $1 are issues of the case of session $2 (and of $3
+ * when the request names a case), or case-less shared issues (the rule ISSUES_IN_CASE_SQL uses for Marks).
+ */
+export const DEF_ISSUES_IN_SESSION_CASE_SQL = `SELECT count(DISTINCT i."nIid")::int AS n
+  FROM public."RIssueMaster" i
+  JOIN "RSessionMaster" r ON r."nSesid" = $2::uuid AND ($3::uuid IS NULL OR r."nCaseid" = $3::uuid)
+ WHERE i."nIid" = ANY($1::uuid[]) AND (i."nCaseid" = r."nCaseid" OR i."nCaseid" IS NULL)`;
+
 function missingCaller() {
   return { msg: -1, value: 'A token is required for authentication', error: 'Missing user' };
+}
+
+const logger = new Logger('IssueService');
+/** A failed SP's error (a message string or the driver's error object) as one log line; never sent to the client. */
+function dbErrorText(error: any): string {
+  if (typeof error === 'string') return error;
+  const code = error?.code ? `${error.code} ` : '';
+  return `${code}${error?.message ?? ''}${error?.where ? ` (${error.where})` : ''}`.trim() || 'unknown error';
 }
 
 @Injectable()
@@ -132,6 +161,21 @@ export class IssueService {
     caller: string | undefined,
   ): Promise<any> {
     if (!caller) return missingCaller();
+    // Task 19 fix round 1 (issue/updateCategory): 'U' overwrites cCategory / nUserid of whatever claim nICid names, so
+    // the claim gate of updateClaimDetail runs first, before the stored colour is read.
+    if (permission === 'U') {
+      const nICid = objectIdOf(body?.nICid, 'A claim id is required');
+      await assertCallerCanChangeCaseObjects(this.db, caller, 'claim', [nICid], 'You are not permitted to change this claim');
+    }
+    // The yellow kept for Unassigned (2026-11-06): an update may not change a claim's colour into it; a claim that
+    // already has it keeps it. A create is refused on the body (NotUnassignedYellow).
+    if (permission === 'U' && body.nICid && isReservedUnassignedColor(body.cColor)) {
+      const read = await this.db.rowQuery('SELECT "cColor" FROM public."IssueCategory" WHERE "nICid" = $1::uuid', [body.nICid]);
+      const stored = read?.success && Array.isArray(read.data) && read.data.length ? (read.data[0]?.cColor ?? null) : undefined;
+      if (isRefusedUnassignedYellowChange(body.cColor, stored, body.cCategory)) {
+        return { msg: -1, value: RESERVED_UNASSIGNED_COLOR_MESSAGE, error: 'reserved colour' };
+      }
+    }
     // The SP reads nUserid today; nMasterid carries the same caller for an acting-user check keyed on it.
     const parameter = { ...body, cICtype: permission, nUserid: caller, nMasterid: caller };
     const res = await this.db.executeRef(
@@ -152,6 +196,9 @@ export class IssueService {
 
   async deleteIssueCategory(param: DeleteIssueCategoryParam, caller: string | undefined): Promise<any> {
     if (!caller) return missingCaller();
+    // Task 31 (review C2): deleteCategory ran no check at all; it now runs the claim gate of updateCategory first.
+    const nICid = objectIdOf(param?.nICid, 'A claim id is required');
+    await assertCallerCanChangeCaseObjects(this.db, caller, 'claim', [nICid], 'You are not permitted to change this claim');
     const parameter = { ...param, cICtype: 'D', nUserid: caller, nMasterid: caller };
     console.log('deleteIssueCategory', parameter);
     const res = await this.db.executeRef(
@@ -176,6 +223,29 @@ export class IssueService {
     caller: string | undefined,
   ): Promise<any> {
     if (!caller) return missingCaller();
+    // Task 19: 'D' deletes whatever RIssueDetail row nIDid names: its author (with a path to its case) or an admin only.
+    if (permission === 'D') await assertCallerCanChangeIssueDetail(this.db, caller, (body as DeleteIssueDetailParam)?.nIDid);
+    // Task 20 Addendum 12 / 13: 'I' inserts a mark with the body's nCaseid / nSessionid and links nLID / cIidStr. Both
+    // places are required, the session must be a live one of that case and the caller on its team or assigned to it (or a
+    // platform admin), and every linked issue an issue of that case. The 400s run before any look-up.
+    if (permission === 'I') {
+      const insert = body as InsertIssueDetailRequestBody;
+      const place = markPlaceOf(insert);
+      const issues = markIssueIdsOf(insert);
+      await assertCallerCanAddIssueDetail(this.db, caller, place);
+      await assertIssuesOfCase(this.db, caller, place.nCaseid, issues);
+    }
+    // Fix round 1: 'U' rewrites that row too, makes the caller its nUserid and sets its nCaseid / nSessionid from the
+    // body: the same gate, and the mark stays in its own case and session. Task 20 Addendum 14: an absent nCaseid /
+    // nSessionid would be written as NULL (the mark detached), so both are required (400 before any look-up); Addendum
+    // 13: every linked issue is an issue of the mark's case.
+    if (permission === 'U') {
+      const update = body as UpdateIssueDetailRequestBody;
+      const place = markPlaceOf(update);
+      const issues = markIssueIdsOf(update);
+      assertIssueDetailStaysPut(await assertCallerCanChangeIssueDetail(this.db, caller, update?.nIDid), update);
+      await assertIssuesOfCase(this.db, caller, place.nCaseid, issues);
+    }
     const parameter =
       permission === 'D'
         ? {
@@ -213,6 +283,10 @@ export class IssueService {
   async removemultihighlights(body: removeMultipleHighlightsReq, user: RealtimeUser | undefined): Promise<any> {
     const caller = user?.userId;
     if (!caller) return missingCaller();
+    // Task 26 (C1 writes): first the case team of every mark named (all or nothing; FactService's rule, shared with
+    // fact/deleteHighlights). An empty list deletes nothing and asks nothing, as before.
+    const jHids = Array.isArray(body?.jHids) ? body.jHids : [];
+    if (jHids.length) await this.facts.assertCanDeleteQuickMarksAsTeam(caller, jHids);
     // 7b / D8: every quick mark named must be the caller's (or the caller a platform admin), as fact/deleteHighlights checks.
     for (const nHid of Array.isArray(body?.jHids) ? body.jHids : []) await assertCanDeleteQuickMark(this.db, user, nHid);
     const res = await this.db.executeRef(
@@ -266,17 +340,17 @@ export class IssueService {
     }
   }
 
-  async getIssueDetails(param: GetIssueDetailsParam): Promise<any> {
+  /** One mark by id, for its author or a platform admin only (assertCallerCanReadIssueDetail): never the SP's "every mark" answer to no id. */
+  async getIssueDetails(param: GetIssueDetailsParam, user: RealtimeUser | undefined): Promise<any> {
+    await assertCallerCanReadIssueDetail(this.db, user, param?.nIDid);
     const res = await this.db.executeRef('realtime_get_issue_details', param);
 
     if (res.success) {
       return res.data[0];
     } else {
-      return {
-        msg: -1,
-        value: 'Failed to fetch issue details',
-        error: res.error,
-      };
+      // The SP's error (SQL / Postgres text) is logged here and never sent to the client.
+      logger.error(`realtime_get_issue_details failed: ${dbErrorText(res.error)}`);
+      return { msg: -1, value: 'Failed to fetch issue details' };
     }
   }
 
@@ -363,7 +437,9 @@ export class IssueService {
     }
   }
 
-  async getIssueDetailById(body: isseDetailByIdBody): Promise<any> {
+  /** One mark by id, for its author or a platform admin only (assertCallerCanReadIssueDetail). */
+  async getIssueDetailById(body: isseDetailByIdBody, user: RealtimeUser | undefined): Promise<any> {
+    await assertCallerCanReadIssueDetail(this.db, user, body?.nIDid);
     const res = await this.db.executeRef(
       'realtime_get_issuedetail_by_id',
       body,
@@ -372,11 +448,9 @@ export class IssueService {
     if (res.success) {
       return res.data[0];
     } else {
-      return {
-        msg: -1,
-        value: 'Failed to fetch realtime_get_issuedetail_by_id',
-        error: res.error,
-      };
+      // The SP's error (SQL / Postgres text) is logged here and never sent to the client, nor is the SP's name.
+      logger.error(`realtime_get_issuedetail_by_id failed: ${dbErrorText(res.error)}`);
+      return { msg: -1, value: 'Failed to fetch issue details' };
     }
   }
 
@@ -407,11 +481,72 @@ export class IssueService {
 
   // getcCodeMaster (combo_codemaster) moved to @app/rt-features/code-tables CodeTableService (Phase 10).
 
+  /**
+   * Task 31 fix round 2 (B): et_realtime_update_default_h_issue rewrites RHighlightMapid and RHighlights."nLID" for every
+   * id in jHids with no owner or session test, so before it runs every id must be the caller's own mark on the named
+   * session (any caller; no admin bypass). Anything else (foreign, unknown, other session, malformed, no session, failed
+   * look-up) is 403 and the SP is not called. An empty jHids (the preference path) needs no look-up.
+   */
+  private async assertOwnHighlightsOnSession(body: updateHighlightIssueIdsReq, caller: string): Promise<void> {
+    const raw: unknown[] = Array.isArray(body?.jHids) ? body.jHids : [];
+    if (!raw.length) return;
+    const refuse = () => new ForbiddenException('A mark in this request is not yours on this session');
+    if (!raw.every((id) => typeof id === 'string' && UUID_RE.test(id)) || typeof body?.nSessionid !== 'string' || !UUID_RE.test(body.nSessionid)) {
+      throw refuse();
+    }
+    const ids = [...new Set((raw as string[]).map((id) => id.toLowerCase()))];
+    const res = await this.db.rowQuery(HIGHLIGHT_IDS_OWNED_SQL, [ids, caller, body.nSessionid]);
+    const owned = res?.success ? Number(res.data?.[0]?.n ?? 0) : -1;
+    if (owned !== ids.length) throw refuse();
+  }
+
+  /**
+   * Task 31 fix round 3 (out of scope 2): the SP stores cDefHIssues on the caller's session row and maps every jHids mark
+   * to each nIid with no case test. Every nIid must be an issue of the named session's case (and of nCaseid when sent),
+   * or a case-less shared issue: 403 otherwise, 500 when the look-up fails. An empty list asks nothing.
+   * Task 31 fix round 4 (Low): the SP also writes nLID (the last-used issue) to the caller's marks and session row with
+   * no case test, even when cDefHIssues is empty, so nLID goes into the same look-up under the same rule. An absent,
+   * null or empty nLID (the SP's NULLIF) asks nothing; a non-uuid one is 403.
+   */
+  private async assertDefaultIssuesInCase(body: updateHighlightIssueIdsReq): Promise<void> {
+    const raw: unknown[] = Array.isArray(body?.cDefHIssues) ? body.cDefHIssues : [];
+    const nLID: unknown = body?.nLID;
+    const hasLID = nLID !== undefined && nLID !== null && nLID !== '';
+    if (!raw.length && !hasLID) return;
+    const refuse = () => new ForbiddenException('An issue in this request is not an issue of this case');
+    const ids: string[] = [];
+    for (const item of raw) {
+      const nIid = item && typeof item === 'object' ? (item as { nIid?: unknown }).nIid : undefined;
+      if (typeof nIid !== 'string' || !UUID_RE.test(nIid)) throw refuse();
+      ids.push(nIid.toLowerCase());
+    }
+    if (hasLID) {
+      if (typeof nLID !== 'string' || !UUID_RE.test(nLID)) throw refuse();
+      ids.push(nLID.toLowerCase());
+    }
+    if (typeof body?.nSessionid !== 'string' || !UUID_RE.test(body.nSessionid)) throw refuse();
+    const named = typeof body?.nCaseid === 'string' && UUID_RE.test(body.nCaseid) ? body.nCaseid : null;
+    const distinct = [...new Set(ids)];
+    let res: any;
+    try {
+      res = await this.db.rowQuery(DEF_ISSUES_IN_SESSION_CASE_SQL, [distinct, body.nSessionid, named]);
+    } catch (error) {
+      res = { success: false, error };
+    }
+    if (!res?.success) {
+      logger.error(`default issue look-up failed: ${res?.error?.message ?? res?.error}`);
+      throw new InternalServerErrorException('Could not check the issues of this case');
+    }
+    if (Number(res.data?.[0]?.n ?? -1) !== distinct.length) throw refuse();
+  }
+
   async updateHighlightIssueIds(
     body: updateHighlightIssueIdsReq,
     caller: string | undefined,
   ): Promise<any> {
     if (!caller) return missingCaller();
+    await this.assertOwnHighlightsOnSession(body, caller);
+    await this.assertDefaultIssuesInCase(body);
     const res = await this.db.executeRef(
       'realtime_update_default_h_issue',
       { ...body, nUserid: caller, nMasterid: caller },
@@ -467,8 +602,16 @@ export class IssueService {
     }
   }
 
-  async deleteDemoIssueDetails(param: any): Promise<any> {
-    const res = await this.db.executeRef('realtime_demo_issues_delete', param);
+  /**
+   * et_realtime_demo_issues_delete deletes the caller's marks on the demo session of nCaseid, or creates that session,
+   * and seeds the case's Unassigned claim and issue: Task 19 lets only a member of that case (or an admin) run it.
+   */
+  async deleteDemoIssueDetails(param: any, caller: string | undefined): Promise<any> {
+    if (!caller) return missingCaller();
+    const nCaseid = objectIdOf(param?.nCaseid, 'A case id is required');
+    await assertCallerCanChangeCaseObjects(this.db, caller, 'case', [nCaseid], 'You are not permitted to change this case');
+    // Fix round 1 (M5): the SP deletes the marks of its nUserid: always the token user, never the body's.
+    const res = await this.db.executeRef('realtime_demo_issues_delete', { ...param, nUserid: caller });
 
     if (res.success) {
       return res.data[0];
@@ -497,6 +640,8 @@ export class IssueService {
 
   async updateIssueDetailNote(param: updateDetailIssueNote, caller: string | undefined): Promise<any> {
     if (!caller) return missingCaller();
+    // Task 19: et_realtime_issue_detail_note rewrites the note of whatever mark nIDid names: its author or an admin only.
+    await assertCallerCanChangeIssueDetail(this.db, caller, param?.nIDid);
     const res = await this.db.executeRef('realtime_issue_detail_note', { ...param, nUserid: caller, nMasterid: caller });
 
     if (res.success) {
@@ -596,7 +741,11 @@ export class IssueService {
     }
   }
 
-  async issueSequence(body: issueSequenceParam): Promise<any> {
+  /** Task 19: upserts RIssueSequence for every jIssues nIid: each issue must be on a case the caller may change. */
+  async issueSequence(body: issueSequenceParam, caller: string | undefined): Promise<any> {
+    if (!caller) return missingCaller();
+    const ids = objectIdsOf(body?.jIssues, 'nIid', 'Issue ids are required');
+    await assertCallerCanChangeCaseObjects(this.db, caller, 'issue', ids, 'You are not permitted to re-order these issues');
     let res = await this.db.executeRef(
       'realtime_handle_issue_secquence',
       body,
@@ -610,7 +759,11 @@ export class IssueService {
   }
 
   
-  async claimSequence(body: claimSequenceParam): Promise<any> {
+  /** Task 19: upserts RClaimSequence (and its nUserid) for every jClaims nICid: each claim must be on a case the caller may change. */
+  async claimSequence(body: claimSequenceParam, caller: string | undefined): Promise<any> {
+    if (!caller) return missingCaller();
+    const ids = objectIdsOf(body?.jClaims, 'nICid', 'Claim ids are required');
+    await assertCallerCanChangeCaseObjects(this.db, caller, 'claim', ids, 'You are not permitted to re-order these claims');
     let res = await this.db.executeRef(
       'realtime_handle_claim_secquence',
       body,
@@ -627,6 +780,9 @@ export class IssueService {
 
   async deleteClaim(body: deleteClaimRequestBody, caller: string | undefined): Promise<any> {
     if (!caller) return missingCaller();
+    // Task 19: et_realtime_handle_claim_delete deletes the claim nICid and its issues whatever case it is in.
+    const nICid = objectIdOf(body?.nICid, 'A claim id is required');
+    await assertCallerCanChangeCaseObjects(this.db, caller, 'claim', [nICid], 'You are not permitted to delete this claim');
     const parameter = {
       ...body,
       cPermission: 'SD',

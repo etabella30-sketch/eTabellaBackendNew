@@ -3,6 +3,7 @@ import { Injectable } from '@nestjs/common';
 import { CaseCreationResonce, CaseDeleteReq, CaseDeleteRes, CaseDetailReq, CaseDetailResponce, CaseModal, NotificationDelete, NotificationReq } from '../../interfaces/case.interface';
 import { FilesystemService } from '@app/global/utility/filesystem/filesystem.service';
 import { withHearingWallClock } from './hearing-wall-clock';
+import { isRolesBusy, rolesBusy } from '../permission/roles-busy';
 
 @Injectable()
 export class CaseService {
@@ -15,8 +16,10 @@ export class CaseService {
     async casebuilder(body: CaseModal): Promise<CaseCreationResonce> {
         let res = await this.db.executeRef('admin_insertupdate_case', body);
         if (res.success) {
-            if (body.permission == 'N') {
-                const nCaseid = res.data[0][0]["nCaseid"];
+            const nCaseid = res.data[0][0]["nCaseid"];
+            // Only a case that was created gets its folder and Unassigned issue: a refusal row ('Admin rights required',
+            // or migration D's 'Roles are being updated, try again') has no nCaseid and is passed on as it came.
+            if (body.permission == 'N' && nCaseid) {
                 await this.fs.createDirectoryHierarchy('doc/case' + nCaseid);
                 // Seed the default Unassigned issue (cColor='FFFF00') under
                 // the case's Unassigned claim so QFact captures with no
@@ -33,9 +36,25 @@ export class CaseService {
                 }
             }
             return res.data[0][0];
+        } else if (isRolesBusy(res.error)) {
+            // Migration D: the new case's seed found the global roles key busy (55P03); nothing was written.
+            return rolesBusy();
         } else {
             return { msg: -1, value: 'Creation failed', error: res.error }
         }
+    }
+
+    /**
+     * Case card plan C1 (b), 2026-12-11: true when View case is on for the person in the case, read from the catalogue
+     * (et_my_case_catalogue, migration 2026-12-11a: an active team row, and no UserPermission row for module 16). Ended
+     * access and archived cases are the case-access check's business. False on any doubt (bad ids, a database error).
+     */
+    async viewCaseOn(nCaseid: unknown, nUserid: unknown): Promise<boolean> {
+        if (typeof nCaseid !== 'string' || !nCaseid || typeof nUserid !== 'string' || !nUserid) return false;
+        const res: any = await this.db.rowQuery(
+            'SELECT EXISTS (SELECT 1 FROM public.et_my_case_catalogue($1::uuid, $2::uuid) c WHERE c."cKey" = $3) AS ok',
+            [nCaseid, nUserid, 'case.view_case']);
+        return !!(res?.success && res?.data?.[0]?.ok === true);
     }
 
     async getCaseDetail(body: CaseDetailReq): Promise<CaseDetailResponce> {

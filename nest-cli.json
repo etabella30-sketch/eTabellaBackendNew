@@ -145,15 +145,6 @@
         "tsConfigPath": "apps/pagination/tsconfig.app.json"
       }
     },
-    "batchfile": {
-      "type": "application",
-      "root": "apps/batchfile",
-      "entryFile": "main",
-      "sourceRoot": "apps/batchfile/src",
-      "compilerOptions": {
-        "tsConfigPath": "apps/batchfile/tsconfig.app.json"
-      }
-    },
     "export": {
       "type": "application",
       "root": "apps/export",

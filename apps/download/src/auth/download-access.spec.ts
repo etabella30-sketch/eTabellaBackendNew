@@ -1,4 +1,5 @@
-import { ForbiddenException, InternalServerErrorException } from '@nestjs/common';
+import { ForbiddenException, InternalServerErrorException, ServiceUnavailableException } from '@nestjs/common';
+import { assertModuleAllowedInScope } from '@app/global/utility/module-permission/module-permission';
 import {
     assertCanReadObject, assertCaseAccess, assertFilesInCase, CASE_ACCESS_SQL, FILES_IN_CASE_SQL, KEY_CASE_ACCESS_SQL,
     KEY_DOCUMENT_ACCESS_SQL, parseDocumentKey, presentReportCase, selectionDocumentIds,
@@ -104,6 +105,58 @@ describe('assertCaseAccess', () => {
     });
 });
 
+describe('Export / Download (ED): the case scope each gate hands on (checked after the access limit)', () => {
+    const OTHER = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const blocked = { jPermission: ['ED'], jEnforced: ['ED'] };
+    const reader = (rows: Record<string, any>) => ({ read: jest.fn(async (_u: string, c: string) => rows[c] ?? null) });
+    const rowsDb = (...rows: Array<Record<string, unknown>>) => ({
+        rowQuery: jest.fn(async (_sql: string, _params: unknown[]) => ({ success: true, data: [rows.shift() ?? { bAllowed: false }] })),
+    });
+
+    it('assertCaseAccess hands on the case it checked; a non-member keeps today\'s refusal', async () => {
+        await expect(assertCaseAccess(dbAnswering(true), USER, CASE, SECTION)).resolves.toEqual({ bAdmin: false, nCaseids: [CASE] });
+        const err = await assertCaseAccess(dbAnswering(false), USER, CASE, SECTION).catch((e) => e);
+        expect(err.getResponse()).toEqual({ msg: -1, value: 'You are not permitted to download from this case' });
+    });
+
+    it("assertCanReadObject hands on the key's member cases, with the explicit admin flag of the gate SQL", async () => {
+        const scope = await assertCanReadObject(rowsDb({ bAllowed: true, bAdmin: false, aCases: [CASE] }), USER, 'doc/case1131/a.pdf');
+        expect(scope).toMatchObject({ bAdmin: false, nCaseids: [CASE] });
+        const admin = await assertCanReadObject(rowsDb({ bAllowed: true, bAdmin: true, aCases: [] }), USER, `doc/case${CASE}/a.pdf`);
+        expect(admin).toMatchObject({ bAdmin: true, nCaseids: [] });
+    });
+
+    it('an empty case list without the admin flag is not read as admin: the ED step fails closed', async () => {
+        const scope = await assertCanReadObject(rowsDb({ bAllowed: true, aCases: [] }), USER, `doc/case${CASE}/a.pdf`);
+        expect(scope.bAdmin).toBe(false);
+        const ed = reader({});
+        await expect(assertModuleAllowedInScope(ed, USER, scope, 'ED')).rejects.toBeInstanceOf(ServiceUnavailableException);
+    });
+
+    it("falls back to the cases whose documents store the key only when ED blocks in the key's case", async () => {
+        const db = rowsDb({ bAllowed: true, bAdmin: false, aCases: [CASE] }, { bAllowed: true, aCases: [OTHER] });
+        const scope = await assertCanReadObject(db, USER, `doc/case${CASE}/a.pdf`);
+        expect(db.rowQuery).toHaveBeenCalledTimes(1);
+        await expect(assertModuleAllowedInScope(reader({ [CASE]: blocked }), USER, scope, 'ED')).resolves.toBeUndefined();
+        expect(db.rowQuery.mock.calls.map(([sql]) => sql)).toEqual([KEY_CASE_ACCESS_SQL, KEY_DOCUMENT_ACCESS_SQL]);
+        const lone = await assertCanReadObject(rowsDb({ bAllowed: true, bAdmin: false, aCases: [CASE] }, { bAllowed: false, aCases: [] }), USER, 'doc/case1131/a.pdf');
+        const err = await assertModuleAllowedInScope(reader({ [CASE]: blocked }), USER, lone, 'ED').catch((e) => e);
+        expect(err.getResponse()).toEqual({ msg: -1, value: 'You do not have permission to export or download from this case.' });
+    });
+
+    it('a key granted only through a document: its member cases, never admin', async () => {
+        const scope = await assertCanReadObject(rowsDb({ bAllowed: false, bAdmin: false, aCases: [] }, { bAllowed: true, aCases: [OTHER] }), USER, 'doc/case1154/a.pdf');
+        expect(scope).toMatchObject({ bAdmin: false, nCaseids: [OTHER] });
+    });
+
+    it('the key queries name the member cases that grant the key, and the key query says whether the caller is an admin', () => {
+        for (const sql of [KEY_CASE_ACCESS_SQL, KEY_DOCUMENT_ACCESS_SQL]) {
+            expect(sql).toContain('AS "aCases"');
+            expect(sql).toContain('"nCaseid"::text');
+        }
+        expect(KEY_CASE_ACCESS_SQL).toContain('AS "bAdmin"');
+    });
+});
 describe('selectionDocumentIds / assertFilesInCase', () => {
     const DOC = 'd0c0a0a0-a0a0-4a0a-8a0a-a0a0a0a0a0a0';
 

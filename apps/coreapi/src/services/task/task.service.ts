@@ -15,7 +15,9 @@ import {
 // import { query } from 'express';
 import { UtilityService } from '../utility/utility.service';
 import { assertCanEditFact } from '../fact/fact-access';
-import { assertCanCreateTask, assertTaskAccess, requestedAssigneeIds, sameAssignees, taskAccess } from './task-access';
+import { assertCanCreateTask, assertTaskAccess, assertTaskAssigneesInTeam, requestedAssigneeIds, sameAssignees, taskAccess } from './task-access';
+import { isUuidText } from '@app/api-kernel';
+import { dbFailureReply } from '../db-failure-reply';
 // import { TaskfgaService } from '../fga/taskfga/taskfga.service';
 
 @Injectable()
@@ -39,12 +41,27 @@ export class TaskService {
    * everyone. Returns whether the caller may run the assign step.
    */
   async authorizeTaskBuild(body: TaskCreateReq | TaskCreateReqV2, format: 'ids' | 'objects'): Promise<{ assign: boolean }> {
+    // Workspace card W1 (owner D5 (a)): when the build runs the assign step, a jUsers it cannot read is refused before
+    // anything is written, and the people it adds must be active members of the caller's team on the case.
+    const assigning = (): string[] => {
+      const named = body?.jUsers !== undefined && body?.jUsers !== null && body?.jUsers !== '';
+      const ids = named ? requestedAssigneeIds(body.jUsers, format) : [];
+      if (ids === null || ids.some((id) => !isUuidText(id))) {
+        throw new BadRequestException({ msg: -1, value: 'The assignee list is not valid' });
+      }
+      return ids;
+    };
     if (body?.permission === 'N') {
       await assertCanCreateTask(this.db, body.nMasterid, body.nCaseid);
+      await assertTaskAssigneesInTeam(this.db, body.nCaseid, body.nMasterid, assigning());
       return { assign: true };
     }
     const access = await assertTaskAccess(this.db, body?.nMasterid, body?.nTaskid, 'edit');
-    if (access.assign) return { assign: true };
+    if (access.assign) {
+      const stored = new Set(access.assignees);
+      await assertTaskAssigneesInTeam(this.db, access.nCaseid, body.nMasterid, assigning().filter((id) => !stored.has(id)));
+      return { assign: true };
+    }
     const asked = requestedAssigneeIds(body?.jUsers, format);
     if (!asked || !sameAssignees(asked, access.assignees)) {
       throw new ForbiddenException({ msg: -1, value: 'Only the task creator can change who is assigned' });
@@ -72,10 +89,10 @@ export class TaskService {
       try {
         return res.data[0][0];
       } catch (error) {
-        return { msg: -1, value: 'Failed ', error: res.error };
+        return dbFailureReply(this.logger, 'task_insert', 'Failed ', res);
       }
     } else {
-      return { msg: -1, value: 'Failed ', error: res.error };
+      return dbFailureReply(this.logger, 'task_insert', 'Failed ', res);
     }
     // return [{ msg: 1 }]
   }
@@ -86,10 +103,10 @@ export class TaskService {
       try {
         return res.data[0];
       } catch (error) {
-        return [{ msg: -1, value: 'Failed ', error: res.error }];
+        return [dbFailureReply(this.logger, 'task_insert_detail', 'Failed ', res)];
       }
     } else {
-      return [{ msg: -1, value: 'Failed ', error: res.error }];
+      return [dbFailureReply(this.logger, 'task_insert_detail', 'Failed ', res)];
     }
   }
 
@@ -99,10 +116,10 @@ export class TaskService {
       try {
         return res.data[0];
       } catch (error) {
-        return [{ msg: -1, value: 'Failed ', error: res.error }];
+        return [dbFailureReply(this.logger, 'task_insert_reminder', 'Failed ', res)];
       }
     } else {
-      return [{ msg: -1, value: 'Failed ', error: res.error }];
+      return [dbFailureReply(this.logger, 'task_insert_reminder', 'Failed ', res)];
     }
   }
 
@@ -119,10 +136,10 @@ export class TaskService {
         } catch (error) { }
         return res.data[0];
       } catch (error) {
-        return [{ msg: -1, value: 'Failed ', error: res.error }];
+        return [dbFailureReply(this.logger, 'task_insert_assign', 'Failed ', res)];
       }
     } else {
-      return [{ msg: -1, value: 'Failed ', error: res.error }];
+      return [dbFailureReply(this.logger, 'task_insert_assign', 'Failed ', res)];
     }
   }
 
@@ -134,10 +151,10 @@ export class TaskService {
       try {
         return res.data[0];
       } catch (error) {
-        return [{ msg: -1, value: 'Failed ', error: res.error }];
+        return [dbFailureReply(this.logger, 'task_delete', 'Failed ', res)];
       }
     } else {
-      return [{ msg: -1, value: 'Failed ', error: res.error }];
+      return [dbFailureReply(this.logger, 'task_delete', 'Failed ', res)];
     }
   }
 
@@ -149,7 +166,7 @@ export class TaskService {
     if (res.success) {
       return res.data;
     } else {
-      return [{ msg: -1, value: 'Failed to fetch', error: res.error }];
+      return [dbFailureReply(this.logger, 'task_list', 'Failed to fetch', res)];
     }
   }
 
@@ -173,7 +190,7 @@ export class TaskService {
     if (res.success) {
       return res.data;
     } else {
-      return [{ msg: -1, value: 'Failed to fetch', error: res.error }];
+      return [dbFailureReply(this.logger, 'task_detail', 'Failed to fetch', res)];
     }
   }
 
@@ -191,10 +208,10 @@ export class TaskService {
       try {
         return res.data[0];
       } catch (error) {
-        return [{ msg: -1, value: 'Failed ', error: res.error }];
+        return [dbFailureReply(this.logger, 'fact_task_delete', 'Failed ', res)];
       }
     } else {
-      return [{ msg: -1, value: 'Failed ', error: res.error }];
+      return [dbFailureReply(this.logger, 'fact_task_delete', 'Failed ', res)];
     }
   }
 
@@ -212,10 +229,10 @@ export class TaskService {
       try {
         return res.data[0];
       } catch (error) {
-        return [{ msg: -1, value: 'Failed ', error: res.error }];
+        return [dbFailureReply(this.logger, 'task_insert_detail', 'Failed ', res)];
       }
     } else {
-      return [{ msg: -1, value: 'Failed ', error: res.error }];
+      return [dbFailureReply(this.logger, 'task_insert_detail', 'Failed ', res)];
     }
   }
 
@@ -235,10 +252,10 @@ export class TaskService {
 
         return res.data[0][0];
       } catch (error) {
-        return { msg: -1, value: 'Failed ', error: res.error };
+        return dbFailureReply(this.logger, 'task_insert', 'Failed ', res);
       }
     } else {
-      return { msg: -1, value: 'Failed ', error: res.error };
+      return dbFailureReply(this.logger, 'task_insert', 'Failed ', res);
     }
     // return [{ msg: 1 }]
   }
@@ -249,10 +266,10 @@ export class TaskService {
       try {
         return res.data[0];
       } catch (error) {
-        return [{ msg: -1, value: 'Failed ', error: res.error }];
+        return [dbFailureReply(this.logger, 'task_insert_detail_v2', 'Failed ', res)];
       }
     } else {
-      return [{ msg: -1, value: 'Failed ', error: res.error }];
+      return [dbFailureReply(this.logger, 'task_insert_detail_v2', 'Failed ', res)];
     }
   }
 
@@ -262,10 +279,10 @@ export class TaskService {
       try {
         return res.data[0];
       } catch (error) {
-        return [{ msg: -1, value: 'Failed ', error: res.error }];
+        return [dbFailureReply(this.logger, 'task_insert_reminder_v2', 'Failed ', res)];
       }
     } else {
-      return [{ msg: -1, value: 'Failed ', error: res.error }];
+      return [dbFailureReply(this.logger, 'task_insert_reminder_v2', 'Failed ', res)];
     }
   }
 
@@ -321,7 +338,7 @@ export class TaskService {
       }
       return [[taskDetail], taskShared, res.data[2]];
     } else {
-      return [{ msg: -1, value: 'Failed to fetch', error: res.error }];
+      return [dbFailureReply(this.logger, 'task_detail_v2', 'Failed to fetch', res)];
     }
   }
 
@@ -334,10 +351,10 @@ export class TaskService {
       try {
         return res.data[0];
       } catch (error) {
-        return [{ msg: -1, value: 'Failed ', error: res.error }];
+        return [dbFailureReply(this.logger, 'task_update_status', 'Failed ', res)];
       }
     } else {
-      return [{ msg: -1, value: 'Failed ', error: res.error }];
+      return [dbFailureReply(this.logger, 'task_update_status', 'Failed ', res)];
     }
   }
 

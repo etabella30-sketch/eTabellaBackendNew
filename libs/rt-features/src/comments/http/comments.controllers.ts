@@ -12,6 +12,7 @@ import { Caller, CallerGuard, CaseScopeGuard, DomainErrorFilter, RouteId, SHARED
 
 import { CommentListQuery, CommentManageBody, CommentUsersQuery } from '../dto/comments.dto';
 import { COMMENTS_OPS, CommentsOperations } from '../comments.operations';
+import { CaseAccessSessionRoute } from '@app/permissions';
 
 /** The manifest ids of the rows the box relays (and the envelope keys of every comment route). */
 export const COMMENTS_ROUTE_IDS = Object.freeze({
@@ -31,12 +32,14 @@ export class CommentsController {
 
   @Get('grid')
   @RouteId(COMMENTS_ROUTE_IDS.grid)
+  @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
   grid(@Caller() caller: Caller, @Query() query: CommentListQuery): Promise<readonly unknown[]> {
     return this.operations.grid(caller, query);
   }
 
   @Post('add')
   @RouteId(COMMENTS_ROUTE_IDS.add)
+  @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
   add(@Caller() caller: Caller, @Body() body: CommentManageBody): Promise<unknown> {
     return this.operations.manage(caller, body, 'N');
   }
@@ -51,18 +54,21 @@ export class CommentsLiveController {
 
   @Get('users')
   @RouteId(COMMENTS_ROUTE_IDS.users)
+  @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
   users(@Caller() caller: Caller, @Query() query: CommentUsersQuery): Promise<readonly unknown[]> {
     return this.operations.users(caller, query);
   }
 
   @Put('edit')
   @RouteId(COMMENTS_ROUTE_IDS.edit)
+  @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
   edit(@Caller() caller: Caller, @Body() body: CommentManageBody): Promise<unknown> {
     return this.operations.manage(caller, body, 'E');
   }
 
   @Delete('delete')
   @RouteId(COMMENTS_ROUTE_IDS.delete)
+  @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
   remove(@Caller() caller: Caller, @Body() body: CommentManageBody): Promise<unknown> {
     return this.operations.manage(caller, body, 'D');
   }

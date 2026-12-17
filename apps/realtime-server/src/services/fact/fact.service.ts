@@ -1,22 +1,34 @@
 import { DbService } from '@app/global/db/pg/db.service';
-import { ForbiddenException, Inject, Injectable, Optional } from '@nestjs/common';
+import { ForbiddenException, Inject, Injectable, InternalServerErrorException, Optional } from '@nestjs/common';
+import { assertCanChangeCaseObjectsAsTeam, assertCanReadFactAsTeam, CASE_OBJECT_CHECK_FAILED, CaseAccessGateService, isCaseObjectRefusal } from '@app/global/case-access';
+import { KafkaGlobalService } from '@app/global/utility/kafka/kafka.shared.service';
 import { FeedDataService } from '../feed-data/feed-data.service';
 import type { MarkEventsService } from '../marks/mark-events.service';
 import { MARK_EVENTS_SINK } from '../marks/mark-events.port';
 import { LiveQfactCaptureRequest, LiveQfactContextRequest } from '../../interfaces/live-qfact-capture.dto';
 import { captureLiveQfact, liveQfactContext } from './live-qfact-capture';
+import type { CaptureTiming } from './live-qfact-timing';
 import { UtilityService } from '../utility/utility.service';
 import { assertCanEditFact, assertCanViewFact, callerCanViewFact } from '../factsheet/fact-view-gate';
-import { assertCanCreateFact } from './fact-create-gate';
+import { assertCanCreateFact, assertCanEditFactLinks } from './fact-create-gate';
+
+/** Task 31 fix round 3 (I3): insertquickfact / insertfact (and their single-call save) keep the session-assignee exception. */
+const FACT_CREATE_ROUTE = { allowSessionAssignee: true } as const;
 import { assertCanAddQuickMark, assertCanDeleteQuickMark } from '../session/quick-mark-gate';
 import { isDomainError } from '@app/api-kernel';
-import { assertSameTeamRecipients } from '@app/permissions';
+import { assertCaseModeWrite, assertQfactShareWrite, assertSameTeamRecipients, FACT_NOT_VIEWABLE, isObjectId, QUICK_MARK_DELETE_REFUSED, QUICK_MARK_OWNER_SESSION_ASSIGNED_SQL, QUICK_MARKS_EXISTING_SQL, quickUpdateLinks } from '@app/permissions';
 import { PgRowQuery } from '@app/platform-cloud';
 import { normalizeShareRecipients, shareListJson, shareRecipientIds } from '@app/rt-features/factsheet';
-import { addedShareRecipients, priorFactShareRecipients, factShareNotifications } from '@app/permissions/share-notifications';
+import { factShareChanges, factShareWriteNotifications, priorFactShares, PriorShare } from '@app/permissions/share-notifications';
 
 /** The refusal row of a share whose recipients are not all on the caller's teams (the Full Fact editor shows `error`). */
-const CROSS_TEAM_SHARE = Object.freeze({ msg: -1, value: 'Share recipients must be on your team', error: 'cross_team_recipient' });
+const CROSS_TEAM_SHARE = Object.freeze({ msg: -1, value: 'Share recipients must be on your team', error: 'cross_team_recipient', cCode: 'forbidden' });
+/**
+ * R4-009: the refusal row when a rule inside the write transaction (db.service: assertQfactShareWrite and the other
+ * @app/permissions asserts) said no before realtime.et_fact_insert ran: the rule's own words as `value`, so the
+ * controller answers them (saveRefusal) instead of the generic "Fact not inserted successfully".
+ */
+const refusedWrite = (res: { error?: unknown; code?: string }) => ({ msg: -1, value: String(res.error), error: 'write_refused', cCode: res.code });
 import type { RealtimeUser } from '../../middleware/realtime-auth.middleware';
 import {
   FactDetailReq,
@@ -27,6 +39,7 @@ import {
   UpdatePermissionsRequestBody,
 } from '../../interfaces/fact.interface';
 import { schemaType } from '@app/global/interfaces/db.interface';
+import { assertIssuesInCase, assertTranscriptPosition, withoutSelfShare } from './mark-write-guards';
 import {
   deleteHighlightsRequestBody,
   InsertHighlightsRequestBody,
@@ -41,6 +54,15 @@ export const FACT_REVIEW_STATUS_SQL = `UPDATE "FactDetail"
   WHERE "nFSid" = $1
     AND "nReviewid" IS DISTINCT FROM $2`;
 
+/**
+ * FACT_SAVE_SINGLE_CALL=1: a mark save is one database call (realtime.et_fact_save_quick / et_fact_save_full,
+ * migration 2026-11-03_fact_save_single_call) instead of a call per step. Off by default: the venue box and any
+ * database without that migration keep the step-by-step path. Read per save, so a restart is enough to switch.
+ */
+export function singleCallSave(): boolean {
+  return process.env.FACT_SAVE_SINGLE_CALL === '1';
+}
+
 @Injectable()
 export class FactService {
   realTimeSchema: schemaType = 'realtime';
@@ -49,17 +71,24 @@ export class FactService {
     private utility: UtilityService,
     @Optional() private feedData?: FeedDataService,
     @Optional() @Inject(MARK_EVENTS_SINK) private markEvents?: MarkEventsService,
+    @Optional() private kafka?: KafkaGlobalService,
     // private openFga: OpenFgaService,
     // private factFga: FactFgaService,
     // private issueFga: IssueFgaService,
+    // fact/detail's case-team rule (Task 20 fix round 3, B2): CaseAccessModule is global in RealtimeServerModule, so Nest
+    // injects it; @Optional only for the specs that build FactService in a module without it (the access limit then
+    // cannot pass while CASE_ACCESS_ENFORCE is on: fails closed).
+    @Optional() private gate?: CaseAccessGateService,
   ) { }
 
   liveCaptureContext(target: LiveQfactContextRequest, user: RealtimeUser) {
     return liveQfactContext(this.db,target,user);
   }
 
-  async captureLiveLine(body: LiveQfactCaptureRequest, user: RealtimeUser) {
-    const result = await captureLiveQfact(this.db,this.feedData,body,user);
+  async captureLiveLine(body: LiveQfactCaptureRequest, user: RealtimeUser, timing?: CaptureTiming) {
+    // A capture that files the QFACT in a Private Group tells the user's own sockets (userId only, queued until COMMIT).
+    const groupChanged = (userId: string) => this.kafka?.sendMessage('private-groups-changed',{userId});
+    const result = await captureLiveQfact(this.db,this.feedData,body,user,Date.now(),timing,groupChanged);
     if (result.msg===1 && !('replayed' in result && result.replayed)) {
       // Capture groups are private and untouched; edited/shared groups are never
       // changed here. Publish only after the atomic save has committed, including
@@ -140,6 +169,16 @@ export class FactService {
   async getFactDetailById(query: FactDetailReq): Promise<any> {
     // Same bCanView gate as factsheet/detail: et_fact_get_detail_single filters on nFSid alone.
     await assertCanViewFact(this.db, query.nMasterid, query.nFSid);
+    // Task 20 fix round 3 (B2; owner 2026-12-05 "Yes, same rule"): then the FACT's case team (platform admin, ACTIVE
+    // member, or the owner assigned to a session of the case) and its access limit, before the SP. One id, so a refusal
+    // is this route's 403 in the view rule's words; a failed look-up its 500 (fixed text).
+    try {
+      await assertCanReadFactAsTeam(this.gate, this.db, query.nMasterid, query.nFSid, FACT_NOT_VIEWABLE);
+    } catch (error) {
+      if (isCaseObjectRefusal(error, FACT_NOT_VIEWABLE)) throw new ForbiddenException(FACT_NOT_VIEWABLE);
+      if (error instanceof InternalServerErrorException) throw new InternalServerErrorException(CASE_OBJECT_CHECK_FAILED);
+      throw error;
+    }
     query['ref'] = 3;
     let res = await this.db.executeRef(
       'fact_get_detail_single',
@@ -153,10 +192,14 @@ export class FactService {
     }
   }
 
-  async quickfactUpdate(body: quickfactUpdate): Promise<any> {
+  async quickfactUpdate(body: quickfactUpdate, user?: RealtimeUser): Promise<any> {
     // et_fact_quick_update rewrites FactDetail / FMContact / FMIssue by nFSid alone, so the edit
     // right is checked first: the bCanEdit rule factsheet/save uses (owner or edit share).
     await assertCanEditFact(this.db, body.nMasterid, body.nFSid);
+    // Task 31 fix round 4: it also rewrites FMContact from jContacts. The contacts it would add are of the fact's case,
+    // and a session assignee edits only their own unshared fact with no contact. The actor is the token user (the
+    // auth middleware replaced any client nMasterid with it), as the edit right above.
+    await assertCanEditFactLinks(this.db, user ?? { userId: body.nMasterid, isAdmin: false }, body.nFSid, quickUpdateLinks(body));
     try {
       const res = await this.db.executeRef(
         'fact_quick_update',
@@ -173,10 +216,29 @@ export class FactService {
     }
   }
 
+  /**
+   * Task 26 (C1 reads, audit §3.2): the read rule of the single-FACT list reads (factcontact, factshared, facttask).
+   * The fact view rule (callerCanViewFact; its 500 / 404 still throw), then Task 20 fix round 3 B2's rule
+   * (assertCanReadFactAsTeam: platform admin, ACTIVE member of the FACT's case, or the FACT's owner assigned to a
+   * session of that case) and the access limit of that case. false for either refusal (the route answers its empty
+   * body, no SP); a failed look-up is a 500 with fixed text; the limit's 403 / 503 pass.
+   */
+  private async callerCanReadFactAsTeam(query: factDetailSingle): Promise<boolean> {
+    if (!(await callerCanViewFact(this.db, query.nMasterid, query.nFSid))) return false;
+    try {
+      await assertCanReadFactAsTeam(this.gate, this.db, query.nMasterid, query.nFSid, FACT_NOT_VIEWABLE);
+      return true;
+    } catch (error) {
+      if (isCaseObjectRefusal(error, FACT_NOT_VIEWABLE)) return false;
+      if (error instanceof InternalServerErrorException) throw new InternalServerErrorException(CASE_OBJECT_CHECK_FAILED);
+      throw error;
+    }
+  }
+
   async getFactcontact(query: factDetailSingle): Promise<any> {
     // List read: a caller who may not view the fact gets the SP's empty result, not a 403
     // (see callerCanViewFact: the legacy app redirects 403s to its dashboard).
-    if (!(await callerCanViewFact(this.db, query.nMasterid, query.nFSid))) return [];
+    if (!(await this.callerCanReadFactAsTeam(query))) return [];
     try {
       const res = await this.db.executeRef(
         'fact_get_contact',
@@ -196,7 +258,7 @@ export class FactService {
   async getFactshared(query: factDetailSingle): Promise<any> {
     // List read, as getFactcontact. The legacy task table reads this for a task's fact, which the
     // assignee may not be allowed to view.
-    if (!(await callerCanViewFact(this.db, query.nMasterid, query.nFSid))) return [];
+    if (!(await this.callerCanReadFactAsTeam(query))) return [];
     try {
       // const permissions = await this.factFga.getFactUserPermissions(
       //   query.nFSid,
@@ -219,10 +281,21 @@ export class FactService {
     }
   }
 
+  /**
+   * Content rules every new transcript QFact / Fact meets (Day 3 load QA 2026-10-29): its lines exist,
+   * its issues are this case's, and the share list does not name its own creator.
+   */
+  private async assertMarkContent(body: InsertQuickFact | InsertFact, user: RealtimeUser | undefined): Promise<void> {
+    assertTranscriptPosition(body, this.feedData);
+    await assertIssuesInCase(this.db, body);
+    body.jUsers = withoutSelfShare(body.jUsers, user?.userId) as string;
+  }
+
   async insertQuickFact(body: InsertQuickFact, user: RealtimeUser | undefined): Promise<any> {
     // et_fact_insert stores the client's nCaseid / nBDid / nSesid as given: case membership (or a
     // global admin) and the document / session belonging to that case are checked first (403 / 500).
-    await assertCanCreateFact(this.db, user, body);
+    await assertCanCreateFact(this.db, user, body, FACT_CREATE_ROUTE);
+    await this.assertMarkContent(body, user);
     try {
       const res = await this.db.executeRef(
         'fact_insert',
@@ -237,6 +310,46 @@ export class FactService {
     } catch (error) {
       return { msg: -1, value: 'Fact insert  failed', error: error };
     }
+  }
+
+  /**
+   * A QFact (`quick`) or Full Fact (`full`) saved in one database call (user 2026-11-03: the step-by-step save was ~30
+   * round trips, 1.06 s on live). The same checks as the step-by-step path, once: the create gate (alone first), the
+   * content and team-share checks, then the write checks executeRef ran before every step — for a new fact the
+   * `fact_insert` check covers them all (a QFact's later steps return early; a Fact's repeat its Advanced-mode check).
+   * The database function runs the existing procedures in the same order, in one transaction: a failure saves nothing.
+   */
+  async saveFactSingleCall(kind: 'quick' | 'full', body: InsertQuickFact | InsertFact, user: RealtimeUser | undefined): Promise<any> {
+    await assertCanCreateFact(this.db, user, body, FACT_CREATE_ROUTE);
+    await this.assertMarkContent(body, user);
+    const list = normalizeShareRecipients(body.jUsers);
+    const refusal = await this.refuseCrossTeamShare(body.nCaseid, user?.userId ?? (body as any).nMasterid, list);
+    if (refusal) return refusal;
+    const rows = new PgRowQuery(this.db);
+    try {
+      await assertQfactShareWrite(rows, 'fact_insert', body as any);
+      await assertCaseModeWrite(rows, 'fact_insert', body as any);
+    } catch (error) {
+      if (isDomainError(error)) return { msg: -1, value: error.message, code: error.code };
+      throw error;
+    }
+    const res = await this.db.executeRef(
+      kind === 'quick' ? 'fact_save_quick' : 'fact_save_full',
+      { ...body, jUsers: shareListJson(list) },
+      this.realTimeSchema,
+    );
+    if (!res.success) return { msg: -1, value: 'Fact insert failed', error: res.error };
+    const saved = res.data?.[0]?.[0];
+    if (!saved?.nFSid) return { msg: -1, value: 'Fact insert failed' };
+    // As insertFactteam for a new fact: everyone on the share list is a new recipient.
+    if (list.length) {
+      try {
+        const actor = (body as any).nMasterid;
+        const notifications = await factShareWriteNotifications(rows, saved.nFSid, actor, factShareChanges(new Map(), list, actor));
+        if (notifications.length) this.utility.sendNotification(notifications, actor);
+      } catch { /* a notification never fails the save */ }
+    }
+    return saved;
   }
 
   async insertFactDetail(body: any): Promise<any> {
@@ -334,7 +447,8 @@ export class FactService {
 
   async insertFact(body: InsertFact, user: RealtimeUser | undefined): Promise<any> {
     // Same create gate as insertQuickFact, before et_fact_insert or any other write.
-    await assertCanCreateFact(this.db, user, body);
+    await assertCanCreateFact(this.db, user, body, FACT_CREATE_ROUTE);
+    await this.assertMarkContent(body, user);
     // 7b item 4: the share list is checked against the team rule BEFORE the fact exists, so a refused share writes nothing.
     const refusal = await this.refuseCrossTeamShare(body.nCaseid, user?.userId, body.jUsers);
     if (refusal) return refusal;
@@ -410,6 +524,7 @@ export class FactService {
         }*/
         return fact;
       } else {
+        if (res.code === 'forbidden') return refusedWrite(res);
         return { msg: -1, value: 'Failed ', error: res.error };
       }
     } catch (error) {
@@ -473,8 +588,8 @@ export class FactService {
     if (refusal) return refusal;
     try {
       const rows = new PgRowQuery(this.db);
-      let prior: Set<string> | null = null;
-      try { prior = await priorFactShareRecipients(rows, body.nFSid); } catch { /* Unknown prior access is not a new grant. */ }
+      let prior: Map<string, PriorShare> | null = null;
+      try { prior = await priorFactShares(rows, body.nFSid); } catch { /* Unknown prior access is not a new grant. */ }
       const res = await this.db.executeRef(
         'fact_insert_team',
         { ...body, jUsers: shareListJson(list) },
@@ -483,8 +598,9 @@ export class FactService {
 
       if (res.success) {
         try {
+          // R4-004: new recipients (FS), re-levelled ones (FS-LEVEL) and dropped ones (FS-REMOVED); this route is the full replacement.
           const notificationlist = prior
-            ? await factShareNotifications(rows, body.nFSid, addedShareRecipients(prior, shareRecipientIds(list, body.nMasterid), body.nMasterid)) : [];
+            ? await factShareWriteNotifications(rows, body.nFSid, body.nMasterid, factShareChanges(prior, list, body.nMasterid)) : [];
           if (notificationlist.length) {
             this.utility.sendNotification(notificationlist, body.nMasterid);
           }
@@ -510,7 +626,7 @@ export class FactService {
 
   async getFacttask(query: factDetailSingle): Promise<any> {
     // List read, as getFactcontact. Empty result = the three empty cursors of et_fact_get_task.
-    if (!(await callerCanViewFact(this.db, query.nMasterid, query.nFSid))) return [[], [], []];
+    if (!(await this.callerCanReadFactAsTeam(query))) return [[], [], []];
     try {
       query['ref'] = 3;
       const res = await this.db.executeRef('fact_get_task', query);
@@ -556,11 +672,59 @@ export class FactService {
     }
   }
 
+  /**
+   * Task 26 (C1 writes, audit §3.2): the quick-mark deletes (fact/deleteHighlights, also the box relay row
+   * fact.quickmark.delete with the person's edge token; issue/deleteHighlights; issue/removemultihighlights). All or
+   * nothing, for the verified caller, before the owner rule: a platform admin, an ACTIVE member of every mark's case,
+   * or the mark's owner assigned to a session of that case (QUICK_MARK_OWNER_SESSION_ASSIGNED_SQL); a mark with no case
+   * is refused for a non-admin. Then the access limit of those cases (403 case_access_ended / 503 pass). A refusal is
+   * the owner rule's own 403 words; a failed look-up a 500 with fixed text.
+   * Fix round 1 (review I-1, controller ruling 2026-12-06): ids with no RHighlights row (QUICK_MARKS_EXISTING_SQL) are
+   * left out of the check, as the owner rule leaves them (a missing row has nothing to protect), so a retry from a
+   * second device or a stale tab is the quiet success it was; the SP deletes nothing for them. An EXISTING mark with no
+   * case is still refused for a non-admin. A failed existence look-up is the same 500, and nothing is deleted.
+   */
+  async assertCanDeleteQuickMarksAsTeam(userId: unknown, nHids: readonly unknown[]): Promise<void> {
+    if (!isObjectId(userId) || !nHids.length || !nHids.every((id) => isObjectId(id))) throw new ForbiddenException(QUICK_MARK_DELETE_REFUSED);
+    const existing = await this.existingQuickMarks(nHids as readonly string[]);
+    if (!existing.length) return;
+    try {
+      await assertCanChangeCaseObjectsAsTeam(this.gate, this.db, 'quickMark', userId, existing, QUICK_MARK_OWNER_SESSION_ASSIGNED_SQL, QUICK_MARK_DELETE_REFUSED);
+    } catch (error) {
+      if (isCaseObjectRefusal(error, QUICK_MARK_DELETE_REFUSED)) throw new ForbiddenException(QUICK_MARK_DELETE_REFUSED);
+      if (error instanceof InternalServerErrorException) throw new InternalServerErrorException(CASE_OBJECT_CHECK_FAILED);
+      throw error;
+    }
+  }
+
+  /** The ids among `nHids` (uuids) whose quick mark still exists, as asked; a failed look-up is a 500 (error logged only). */
+  private async existingQuickMarks(nHids: readonly string[]): Promise<string[]> {
+    let rows: Array<{ nHid?: unknown }>;
+    try {
+      const res: any = await this.db.rowQuery(QUICK_MARKS_EXISTING_SQL, [[...new Set(nHids.map((id) => id.toLowerCase()))]]);
+      if (!res?.success || !Array.isArray(res.data)) throw new Error(String(res?.error?.message ?? res?.error ?? 'no result'));
+      rows = res.data;
+    } catch (error) {
+      console.error('quick-mark existence look-up failed:', (error as Error)?.message ?? error);
+      throw new InternalServerErrorException(CASE_OBJECT_CHECK_FAILED);
+    }
+    const found = new Set(rows.map((row) => (typeof row?.nHid === 'string' ? row.nHid.toLowerCase() : '')));
+    return nHids.filter((id) => found.has(id.toLowerCase()));
+  }
+
   async deleteHighlights(
     body: deleteHighlightsRequestBody,
     permission: 'I' | 'D',
     isAdmin = false,
   ): Promise<any> {
+    // Task 26 (C1 writes): first the case team of the mark (assertCanDeleteQuickMarksAsTeam); a failed look-up
+    // answers the failure row, never a delete. Its 403s (refusal, access limit) and 503 pass.
+    try {
+      await this.assertCanDeleteQuickMarksAsTeam(body.nMasterid, [body.nHid]);
+    } catch (error) {
+      if (error instanceof InternalServerErrorException) return { msg: -1, value: 'Failed to handle issue highlights', error: CASE_OBJECT_CHECK_FAILED };
+      throw error;
+    }
     // et_qmark_handler deletes by nHid alone, so the shared owner rule runs first (owner or platform admin; a
     // failed owner lookup answers the failure row, never a delete).
     try {

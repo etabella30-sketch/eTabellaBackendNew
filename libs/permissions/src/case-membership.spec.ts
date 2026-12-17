@@ -1,4 +1,4 @@
-import { CASE_MEMBER_SQL, caseMemberParams, hasCaseMemberRow, isUuidText } from './case-membership';
+import { ACTIVE_CASE_MEMBER_SQL, CASE_MEMBER_SQL, caseMemberParams, hasCaseMemberRow, isUuidText } from './case-membership';
 
 const CASE = '11111111-1111-4111-8111-111111111111';
 const USER = '33333333-3333-4333-8333-333333333333';
@@ -13,10 +13,29 @@ describe('case-membership', () => {
       expect(CASE_MEMBER_SQL).not.toMatch(/\$3/);
     });
 
-    it('carries neither the cStatus test nor the admin exemption: those belong to the create gates', () => {
-      expect(CASE_MEMBER_SQL).not.toContain('cStatus');
+    it('requires an ACTIVE row (Task 30 R1: an inactive row is no membership) and carries no admin exemption', () => {
+      expect(CASE_MEMBER_SQL).toContain(`t."cStatus" = 'A'`);
       expect(CASE_MEMBER_SQL).not.toContain('isAdmin');
       expect(CASE_MEMBER_SQL).not.toContain('UserMaster');
+    });
+  });
+
+  describe('ACTIVE_CASE_MEMBER_SQL (G2: read gates that stop at once)', () => {
+    it('takes the same ($1 case, $2 user) parameters, one row at most', () => {
+      expect(ACTIVE_CASE_MEMBER_SQL).toContain('t."nCaseid" = $1');
+      expect(ACTIVE_CASE_MEMBER_SQL).toContain('t."nUserid" = $2');
+      expect(ACTIVE_CASE_MEMBER_SQL).toMatch(/LIMIT 1$/);
+      expect(ACTIVE_CASE_MEMBER_SQL).not.toMatch(/\$3/);
+    });
+
+    it('counts only an active TeamRelation row of an active account, and has no admin exemption', () => {
+      expect(ACTIVE_CASE_MEMBER_SQL).toContain(`t."cStatus" = 'A'`);
+      expect(ACTIVE_CASE_MEMBER_SQL).toContain(`JOIN "UserMaster" um ON um."nUserid" = t."nUserid" AND um."cStatus" = 'A'`);
+      expect(ACTIVE_CASE_MEMBER_SQL).not.toContain('isAdmin');
+    });
+
+    it('leaves the plain rule alone', () => {
+      expect(ACTIVE_CASE_MEMBER_SQL).not.toBe(CASE_MEMBER_SQL);
     });
   });
 

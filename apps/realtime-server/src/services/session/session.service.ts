@@ -1,5 +1,6 @@
 import { DbService } from '@app/global/db/pg/db.service';
-import { Inject, Injectable, OnApplicationBootstrap, Optional } from '@nestjs/common';
+import { Inject, Injectable, OnApplicationBootstrap, Optional, Logger } from '@nestjs/common';
+import { dbFailureReply } from '@app/global/utility/db-failure-reply';
 import { ActiveSessionDetailReq, ActiveSessionReq, CaseListReq, DocInfoReq, DocInfoRes, DocinfoReq, RTLogsReq, RTLogsSessionUserReq, RTLogsUserLGReq, SearchedUserListReq, ServerBuilderReq, SessionBuilderReq, SessionByCaseIdReq, SessionsByCaseIdsReq, SessionDataReq, SessionDataV2Req, SessionDeleteReq, SessionListReq, TranscriptFileReq, assignMentReq, bundleDetailSEC, caseDetailSEC, createUserInterfaceReq, filedataReq, filedataRes, logJoinReq, publishSEC, sectionDetailSEC, sessionDertailReq, setServerReq, synsSessionsMDL, updateTransStatusMDL, userListReq, userSesionData } from '../../interfaces/session.interface';
 import { DateTimeService } from '@app/global/utility/date-time/date-time.service';
 import { SchedulerService } from '@app/global/utility/scheduler/scheduler.service';
@@ -22,10 +23,12 @@ import { EclipseSessionService } from '../eclipse-session/eclipse-session.servic
 import { schemaType } from '@app/global/interfaces/db.interface';
 import * as moment from 'moment-timezone';
 import { isSafeBasename, isUuid } from '../utility/safe-path';
-import { CASE_OF_BUNDLE_DETAIL_SQL, CASE_OF_BUNDLE_SQL, CASE_OF_SECTION_SQL, callerCanListCaseSessions, callerCanSeeSession, callerIsOnCase, caseOf, casesCallerCanList } from './session-access-gate';
+import { CASE_OF_BUNDLE_DETAIL_SQL, CASE_OF_BUNDLE_SQL, CASE_OF_SECTION_SQL, callerCanListCaseSessions, callerCanSeeSession, callerIsOnCase, caseOf, casesCallerCanList, casesCallerMayList, scopeCaseSessionRows, scopeCasesSessionRows, sessionIsLive, sessionsCallerMayList } from './session-access-gate';
 import type { RealtimeUser } from '../../middleware/realtime-auth.middleware';
 import { CompletenessVerdict, TranscriptCompletenessService, acknowledgementRequested, completenessSummary, toBlockedResponse } from '../transcript-completeness/transcript-completeness.service';
 import { EDGE_ASSIGN_PUSH, EdgeAssignPush } from '../transcript-completeness/edge-assign-push';
+import { KafkaGlobalService } from '@app/global/utility/kafka/kafka.shared.service';
+import { announceCaseAccessChanged } from '@app/global/case-access';
 
 /**
  * The venue-edge columns of listed sessions (2026-10-01 rt_edge migration, file 02), for rows that ever had a feed
@@ -37,6 +40,8 @@ export const SESSION_VENUE_FIELDS_SQL = `SELECT "nSesid", "cFeedSource", "nEdgei
 
 @Injectable()
 export class SessionService implements OnApplicationBootstrap {
+    /** Failed database calls are logged here, never sent back (Realtime card R2). */
+    private readonly failureLog = new Logger(SessionService.name);
 
     public tempFilePath = './assets/export-excel';
     private readFileAsync = promisify(fs.readFile);
@@ -48,7 +53,9 @@ export class SessionService implements OnApplicationBootstrap {
         private readonly config: ConfigService, private issueService: IssueService, private feedData: FeedDataService,
         private conversionJs: ConversionJsService, private eclipseSession: EclipseSessionService,
         // Pushes c.assign{op:'end'} to a venue box (spec 4.4); provided by the edge module, absent until then.
-        @Optional() @Inject(EDGE_ASSIGN_PUSH) private readonly edgeAssignPush?: EdgeAssignPush) {
+        @Optional() @Inject(EDGE_ASSIGN_PUSH) private readonly edgeAssignPush?: EdgeAssignPush,
+        // CASE-ACCESS-CHANGED after session/assign (Task 24). Absent without Kafka: nothing is sent.
+        @Optional() private readonly kafka?: KafkaGlobalService) {
 
     }
 
@@ -66,8 +73,49 @@ export class SessionService implements OnApplicationBootstrap {
             // }
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_upcomming_sessions', 'Failed to fetch', res)
         }
+    }
+
+    /**
+     * Task 20: GET session/list, session/todaysessions and session/caselist. Their SPs (et_realtime_sessionlist,
+     * et_realtime_todays_sessions, et_realtime_caselist) list the sessions (or the cases) of a realtime operator code
+     * (cUnicuserid) in every case, whoever asks, and name no case before they run. So the SP runs with its arguments
+     * unchanged and its rows are then cut to what the token user (req.user from RealtimeAuthMiddleware, never a query
+     * id) may see, by the rules this app already applies, with an ACTIVE team row required (fix round 1, review I2,
+     * owner 2026-12-05 "Yes, refuse inactive"):
+     *  - session rows: sessionsCallerMayList (@app/permissions SESSIONS_LIST_ACCESS_SQL: the socket / session-read rule
+     *    with TeamRelation cStatus 'A'): assigned to the session or an active member of its case, access to the case
+     *    not ended, session not deleted;
+     *  - case rows: casesCallerMayList (CASES_LIST_AUDIENCE_SQL: session/getSessionsByCaseIds' rule, same change).
+     * A global admin keeps every row with no look-up. No user, a failed look-up or a row without a usable id keeps
+     * nothing (fails closed, as getSessionsByCaseIdsAsCaller). The SP's own failure answer and an empty page are
+     * returned as before. Rows keep the SP's order; a page may come back shorter than the SP's page size.
+     */
+    async getSessionsAsCaller(body: SessionListReq, user: RealtimeUser | undefined): Promise<any> {
+        return this.keepRowsCallerMaySee(await this.getSessions(body), user, 'nSesid', sessionsCallerMayList);
+    }
+
+    /** GET session/todaysessions: see getSessionsAsCaller. */
+    async getTodaySessionsAsCaller(body: any, user: RealtimeUser | undefined): Promise<any> {
+        return this.keepRowsCallerMaySee(await this.getTodaySessions(body), user, 'nSesid', sessionsCallerMayList);
+    }
+
+    /** GET session/caselist: see getSessionsAsCaller. */
+    async getCaseListAsCaller(body: CaseListReq, user: RealtimeUser | undefined): Promise<any> {
+        return this.keepRowsCallerMaySee(await this.getCaseList(body), user, 'nCaseid', casesCallerMayList);
+    }
+
+    private async keepRowsCallerMaySee(
+        rows: any,
+        user: RealtimeUser | undefined,
+        key: 'nSesid' | 'nCaseid',
+        allowedOf: (db: DbService, user: RealtimeUser | undefined, ids: unknown[]) => Promise<Set<string>>,
+    ): Promise<any> {
+        if (!Array.isArray(rows) || !rows.length) return rows;
+        if (user?.isAdmin === true && isUuid(user.userId)) return rows;
+        const allowed = await allowedOf(this.db, user, rows.map((row) => row?.[key]));
+        return rows.filter((row) => isUuid(row?.[key]) && allowed.has(row[key].toLowerCase()));
     }
 
     async getSessions(body: SessionListReq): Promise<any> {
@@ -76,7 +124,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_sessionlist', 'Failed to fetch', res)
         }
     }
 
@@ -85,7 +133,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_sessiondata', 'Failed to fetch', res)
         }
     }
 
@@ -110,7 +158,7 @@ export class SessionService implements OnApplicationBootstrap {
 
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_sessiondata', 'Failed to fetch', res)
         }
     }
 
@@ -203,7 +251,8 @@ export class SessionService implements OnApplicationBootstrap {
      */
     async getSessionByCaseIdAsCaller(body: SessionByCaseIdReq, user: RealtimeUser | undefined): Promise<any> {
         if (!(await callerCanListCaseSessions(this.db, user, body?.nCaseid))) return [];
-        return this.getSessionByCaseId(body);
+        // Task 30 fix round 2 (N1): a caller with no active team row (inactive = removed) sees only their assigned sessions.
+        return scopeCaseSessionRows(this.db, user, body?.nCaseid, await this.getSessionByCaseId(body));
     }
 
     /**
@@ -218,9 +267,11 @@ export class SessionService implements OnApplicationBootstrap {
         const cType = typeof body?.cType === 'string' && body.cType.trim() ? body.cType.trim() : undefined;
         const res = await this.db.executeRef('realtime_combo_sessionlist_bycases', { nCaseids: [...allowed], ...(cType ? { cType } : {}) });
         if (res.success) {
-            return await this.withVenueFields(res.data[0]);
+            // Task 31 (N1, ruling from Task 30 fix round 2 concern 6): a case where the caller has no active team row
+            // lists only the sessions they are assigned to; members and platform admins are unchanged.
+            return await this.withVenueFields(await scopeCasesSessionRows(this.db, user, res.data[0]));
         }
-        return { msg: -1, value: 'Failed to fetch realtime_combo_sessionlist_bycases', error: res.error };
+        return dbFailureReply(this.failureLog, 'realtime_combo_sessionlist_bycases', 'Failed to fetch realtime_combo_sessionlist_bycases', res);
     }
 
     async getSessionByCaseId(body: SessionByCaseIdReq): Promise<any> {
@@ -228,7 +279,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return await this.withVenueFields(res.data[0]);
         } else {
-            return { msg: -1, value: 'Failed to fetch realtime_combo_sessionlist', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_combo_sessionlist', 'Failed to fetch realtime_combo_sessionlist', res)
         }
     }
 
@@ -274,7 +325,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch realtime_combo_sessionlist', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_livesession_bycaseid', 'Failed to fetch realtime_combo_sessionlist', res)
         }
     }
 
@@ -287,7 +338,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_assignedusers', 'Failed to fetch', res)
         }
     }
 
@@ -309,7 +360,7 @@ export class SessionService implements OnApplicationBootstrap {
             }
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_insertupdate_session', 'Failed to fetch', res)
         }
     }
 
@@ -357,7 +408,7 @@ export class SessionService implements OnApplicationBootstrap {
             // }
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_insertupdate_session', 'Failed to fetch', res)
         }
     }
 
@@ -371,7 +422,7 @@ export class SessionService implements OnApplicationBootstrap {
         // steps unchanged and in today's order. A failed read ends nothing, like a failed SP 'C'.
         const provenance = await this.completeness.provenance(body.nSesid);
         if (provenance.error) {
-            return { msg: -1, value: 'Failed to fetch', error: provenance.error };
+            return dbFailureReply(this.failureLog, 'session end provenance', 'Failed to fetch', provenance);
         }
         if (provenance.gated) {
             const requested = await this.requestGatedSessionEnd(body);
@@ -414,7 +465,7 @@ export class SessionService implements OnApplicationBootstrap {
             if (!dumped) return { msg: -1, value: 'The session has ended, but its draft could not be persisted. Keep this view open and retry the end operation.', cCode: 'DRAFT_PERSIST_FAILED', sessionEnded: true, dumped: false };
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_insertupdate_session', 'Failed to fetch', res)
         }
     }
 
@@ -429,7 +480,7 @@ export class SessionService implements OnApplicationBootstrap {
     private async requestGatedSessionEnd(body: SessionDeleteReq): Promise<any | null> {
         const end = await this.completeness.requestEnd(body.nSesid);
         if ('error' in end) {
-            return { msg: -1, value: 'Failed to fetch', error: end.error };
+            return dbFailureReply(this.failureLog, 'et_rtedge_session_end', 'Failed to fetch', end);
         }
         const row = end.row;
         if (Number(row.msg) !== 1) {
@@ -470,12 +521,13 @@ export class SessionService implements OnApplicationBootstrap {
     async completeGatedSessionEnd(nSesid: string, nCaseid?: string): Promise<any> {
         const sealed = await this.completeness.isSealed(nSesid);
         if (!sealed.sealed) {
+            // A failed read is logged, never sent back (Realtime card R2).
+            const failed = sealed.error ? dbFailureReply(this.failureLog, 'session seal read', 'Failed to fetch', sealed) : null;
             return {
                 msg: -1,
-                value: sealed.error ? 'Failed to fetch' : 'The session is not sealed yet',
-                cCode: sealed.error ? 'UNVERIFIED' : 'NOT_SEALED',
+                value: failed ? failed.value : 'The session is not sealed yet',
+                cCode: failed ? 'UNVERIFIED' : 'NOT_SEALED',
                 cSyncState: sealed.cSyncState ?? null,
-                ...(sealed.error ? { error: sealed.error } : {}),
             };
         }
         try {
@@ -524,7 +576,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_setserver', 'Failed to fetch', res)
         }
     }
 
@@ -547,7 +599,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_serverslist', 'Failed to fetch', res)
         }
     }
 
@@ -558,7 +610,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_insertupdate_servers', 'Failed to fetch', res)
         }
     }
 
@@ -567,7 +619,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch insert_rtusers', error: res.error }
+            return dbFailureReply(this.failureLog, 'insert_rtusers', 'Failed to fetch insert_rtusers', res)
         }
     }
 
@@ -578,7 +630,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_userlist', 'Failed to fetch', res)
         }
     }
 
@@ -590,7 +642,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_users_search', 'Failed to fetch', res)
         }
     }
 
@@ -603,12 +655,15 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             console.log('ASSIGNED', res);
             // this.setNotifcation(res.data[0]);
+            // Task 24: the write may have removed people from the session; open sockets are re-checked (everyone: the
+            // SP does not say who was removed). Never awaited, never fails the request; the 60 s re-check is the guarantee.
+            void announceCaseAccessChanged(this.kafka, res.data?.[0]?.[0]?.nCaseid ?? (body as any)?.nCaseid, []);
 
             this.sessionSchedular(res.data[0][0]);
 
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_assignment', 'Failed to fetch', res)
         }
     }
 
@@ -650,7 +705,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_todays_sessions', 'Failed to fetch', res)
         }
     }
 
@@ -659,7 +714,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_connection_servers', 'Failed to fetch', res)
         }
     }
 
@@ -668,7 +723,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_insertupdate_rtconnectivitylogs', 'Failed to fetch', res)
         }
     }
     async deleteConnectivityLog(body: any): Promise<any> {
@@ -676,7 +731,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_insertupdate_rtconnectivitylogs', 'Failed to fetch', res)
         }
     }
 
@@ -693,7 +748,7 @@ export class SessionService implements OnApplicationBootstrap {
             }
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_update_running_session', 'Failed to fetch', res)
         }
     }
 
@@ -703,7 +758,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_get_connectivityLogs', 'Failed to fetch', res)
         }
     }
 
@@ -732,7 +787,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_caselist', 'Failed to fetch', res)
         }
     }
 
@@ -743,7 +798,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_transcriptfiles', 'Failed to fetch', res)
         }
     }
 
@@ -754,7 +809,9 @@ export class SessionService implements OnApplicationBootstrap {
      * Case-scoped reads (casedetail, sectiondetail, bundle, filedata, getDocinfo): a global admin or a
      * member of the case the row belongs to (TeamRelation). Anyone else gets the route's own empty
      * answer and no SP runs (et_get_filedata would also write a RecentFiles row). Neither frontend
-     * calls these on realtime-server; the venue app serves its own copies.
+     * calls these on realtime-server; the venue app serves its own copies. With DOC_ACCESS_GUARD_ENABLED
+     * 'true', filedata and docinfobytab also ask the open-document gate (callerCanOpenFile, S2 Phase 2);
+     * getDocinfo needs none: et_individual_doc_info leaves out documents the caller may not see.
      */
 
     async caseDetailAsCaller(query: caseDetailSEC, user: RealtimeUser | undefined): Promise<any> {
@@ -781,7 +838,36 @@ export class SessionService implements OnApplicationBootstrap {
         const byTab = body?.cTab !== undefined && body?.cTab !== null && String(body.cTab) !== '';
         const nCaseid = byTab ? body?.nCaseid : () => caseOf(this.db, CASE_OF_BUNDLE_DETAIL_SQL, body?.nBundledetailid);
         if (!(await callerIsOnCase(this.db, user, nCaseid))) return [];
+        if (this.docAccessGuard && !(await this.callerCanOpenFile(user, body))) return [];
         return this.getFiledata(body);
+    }
+
+    /**
+     * S2 Phase 2 (2026-12-16): DOC_ACCESS_GUARD_ENABLED 'true', the switch coreapi reads for bundles/filedata, also turns
+     * on the open-document gate for session/filedata and session/docinfobytab. Anything else is off.
+     */
+    private get docAccessGuard(): boolean {
+        return typeof this.config?.get === 'function' && this.config.get('DOC_ACCESS_GUARD_ENABLED') === 'true';
+    }
+
+    /**
+     * et_can_access_filedata for the token user about the document(s) the reader SP would return: by tab within nCaseid
+     * when cTab is set (et_get_filedata's rule; the gate requires every document with that tab to be open), else by id.
+     * Only an answer row with allowed === true opens; a failed or thrown call, or any other answer, refuses. Runs after
+     * the case-membership check, also for a global admin (a file hide binds a super admin too).
+     */
+    private async callerCanOpenFile(user: RealtimeUser | undefined, q: { nBundledetailid?: string; cTab?: string; nCaseid?: string } | undefined): Promise<boolean> {
+        const byTab = q?.cTab !== undefined && q?.cTab !== null && String(q.cTab) !== '';
+        const params = byTab
+            ? { nMasterid: user?.userId, cTab: q.cTab, nCaseid: q?.nCaseid }
+            : { nMasterid: user?.userId, nBundledetailid: q?.nBundledetailid };
+        try {
+            const res = await this.db.executeRef('can_access_filedata', params);
+            return res?.success === true && res.data?.[0]?.[0]?.allowed === true;
+        } catch (error) {
+            this.failureLog.warn(`can_access_filedata failed: ${(error as Error)?.message ?? error}`);
+            return false;
+        }
     }
 
     async getDocinfoAsCaller(query: DocinfoReq, user: RealtimeUser | undefined): Promise<any> {
@@ -798,6 +884,7 @@ export class SessionService implements OnApplicationBootstrap {
      */
     async getDocInfobyTabAsCaller(query: DocInfoReq, user: RealtimeUser | undefined): Promise<DocInfoRes> {
         if (!(await callerIsOnCase(this.db, user, query?.nCaseid))) return { msg: -1, value: 'Failed to fetch' };
+        if (this.docAccessGuard && !(await this.callerCanOpenFile(user, query))) return { msg: -1, value: 'Failed to fetch' };
         return this.getDocInfobyTab(query);
     }
 
@@ -816,7 +903,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Creation failed', error: res.error }
+            return dbFailureReply(this.failureLog, 'upload_getcasedetail', 'Creation failed', res)
         }
     }
 
@@ -825,7 +912,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Creation failed', error: res.error }
+            return dbFailureReply(this.failureLog, 'upload_getsectiondetail', 'Creation failed', res)
         }
     }
 
@@ -834,7 +921,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Creation failed', error: res.error }
+            return dbFailureReply(this.failureLog, 'upload_getbundledetail', 'Creation failed', res)
         }
     }
 
@@ -843,7 +930,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0][0];
         } else {
-            return { msg: -1, value: 'Creation failed', error: res.error }
+            return dbFailureReply(this.failureLog, 'upload_checkduplicacy', 'Creation failed', res)
         }
     }
 
@@ -852,7 +939,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0][0];
         } else {
-            return { msg: -1, value: 'Creation failed', error: res.error }
+            return dbFailureReply(this.failureLog, 'upload_filestatus', 'Creation failed', res)
         }
     }
 
@@ -886,9 +973,19 @@ export class SessionService implements OnApplicationBootstrap {
      * global admin; deleted sessions excluded). Anyone else gets the route's normal "no data" answer,
      * not a 403, so the legacy transcript viewer on /individual/doc and the file explorer is not
      * redirected to its dashboard; no file or annotation is read for them.
+     *
+     * R3-001: while the session is live (LIVE_SESSIONS_SQL: live status, started within the window) the
+     * transcript is only reachable through the RT page, so a member gets { msg: -2, code: 'LIVE_SESSION' }
+     * before any file, feed or annotation read. A global admin still reads it. A venue box's edge-token
+     * request (`viaEdgeToken`, req.edge) is exempt: the box's feed card reads the day-long live session
+     * through this route (rt-route-manifest `session.transcript`). feed/pages/* is not gated: the RT page's
+     * live-feed recovery uses it.
      */
-    async getRealtimeSessionDataAsCaller(mdl: userSesionData, user: RealtimeUser | undefined) {
+    async getRealtimeSessionDataAsCaller(mdl: userSesionData, user: RealtimeUser | undefined, viaEdgeToken = false) {
         if (!(await callerCanSeeSession(this.db, user, mdl?.nSesid))) return { msg: -1 };
+        if (user?.isAdmin !== true && !viaEdgeToken && (await sessionIsLive(this.db, mdl.nSesid))) {
+            return { msg: -2, code: 'LIVE_SESSION' };
+        }
         return this.getRealtimeSessionData(mdl);
     }
 
@@ -1037,7 +1134,7 @@ export class SessionService implements OnApplicationBootstrap {
 
             } catch (error) {
                 console.log('Error-', error);
-                return { msg: -1, value: 'File Not found', error: error }
+                return dbFailureReply(this.failureLog, 'updateTranscriptStatus', 'File Not found', error)
             }
 
         }
@@ -1045,7 +1142,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return gate?.gated ? { ...res.data[0][0], completeness: completenessSummary(gate) } : res.data[0][0];
         } else {
-            return { msg: -1, value: 'Creation failed', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_transcript_upload_status', 'Creation failed', res)
         }
     }
 
@@ -1054,7 +1151,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0][0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_docinfo_by_tab', 'Failed to fetch', res)
         }
     }
 
@@ -1109,7 +1206,7 @@ export class SessionService implements OnApplicationBootstrap {
                 value: 'The session has ended, but its draft could not be persisted. Keep this view open and retry the end operation.', failedSessionIds: failedDumps };
             return res.data[0][0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_sync_sessions', 'Failed to fetch', res)
         }
     }
 
@@ -1119,7 +1216,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_sync_allusers', 'Failed to fetch', res)
         }
     }
 
@@ -1161,7 +1258,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch insert_rtusers', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_insertlog', 'Failed to fetch insert_rtusers', res)
         }
     }
 
@@ -1186,7 +1283,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch ', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_sessions_bycaseid', 'Failed to fetch ', res)
         }
     }
 
@@ -1196,7 +1293,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch ', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_sessions_users_bycaseid', 'Failed to fetch ', res)
         }
     }
 
@@ -1205,7 +1302,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch ', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_logs_list', 'Failed to fetch ', res)
         }
     }
 
@@ -1239,7 +1336,7 @@ export class SessionService implements OnApplicationBootstrap {
             }
             return { msg: -1, value: 'Log not found for export' };
         } else {
-            return { msg: -1, value: 'Failed to export ', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_export_logs', 'Failed to export ', res)
         }
     }
 
@@ -1251,7 +1348,7 @@ export class SessionService implements OnApplicationBootstrap {
         if (res.success) {
             return res.data[0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'get_filedata', 'Failed to fetch', res)
         }
     }
 
@@ -1262,10 +1359,10 @@ export class SessionService implements OnApplicationBootstrap {
             try {
                 return res.data[0][0];
             } catch (error) {
-                return { msg: -1, value: 'Failed ', error: res.error }
+                return dbFailureReply(this.failureLog, 'individual_doc_info', 'Failed ', res)
             }
         } else {
-            return { msg: -1, value: 'Failed ', error: res.error }
+            return dbFailureReply(this.failureLog, 'individual_doc_info', 'Failed ', res)
         }
     }
 
@@ -1276,11 +1373,24 @@ export class SessionService implements OnApplicationBootstrap {
             try {
                 return res.data[0][0];
             } catch (error) {
-                return { msg: -1, value: 'Failed ', error: res.error }
+                return dbFailureReply(this.failureLog, 'realtime_get_active_session', 'Failed ', res)
             }
         } else {
-            return { msg: -1, value: 'Failed ', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_get_active_session', 'Failed ', res)
         }
+    }
+
+    /**
+     * GET session/activesession/detail (Task 20 fix round 3, F3; owner 2026-12-05 "Implement consistent session
+     * authorisation"): the by-id session-open rule first, as session/realtimedatabysesid: callerCanSeeSession over
+     * SESSION_ACCESS_SQL for the token user (a platform admin, a person assigned to the session, or an ACTIVE team
+     * member of its case, none past the access limit; a deleted session, a non-UUID id or a failed look-up refused).
+     * A refused caller gets this route's failure body and et_realtime_sessiondata never runs. A venue box's relayed
+     * request (`session.detail`, a person's edge token) is checked the same way, after the edge-token authenticator.
+     */
+    async getActiveSessionDetailAsCaller(query: ActiveSessionDetailReq, user: RealtimeUser | undefined): Promise<any> {
+        if (!(await callerCanSeeSession(this.db, user, query?.nSesid))) return { msg: -1, value: 'Failed to fetch' };
+        return this.getActiveSessionDetail(query);
     }
 
     async getActiveSessionDetail(query: ActiveSessionDetailReq): Promise<any> {
@@ -1298,7 +1408,7 @@ export class SessionService implements OnApplicationBootstrap {
 
             return res.data[0][0];
         } else {
-            return { msg: -1, value: 'Failed to fetch', error: res.error }
+            return dbFailureReply(this.failureLog, 'realtime_sessiondata', 'Failed to fetch', res)
         }
 
     }

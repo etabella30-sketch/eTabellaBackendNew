@@ -50,7 +50,7 @@ pipeline {
                     echo "DEBUG: Install dependencies? ${INSTALL_DEPENDENCIES}"
 
                     // Map services to changes (all services are under /apps)
-                    def services = ['authapi', 'coreapi', 'upload', 'socket-app', 'pagination', 'download', 'export', 'hyperlink', 'batchfile', 'indexapi','presentation']
+                    def services = ['authapi', 'coreapi', 'upload', 'socket-app', 'pagination', 'download', 'export', 'hyperlink', 'indexapi','presentation']
                     def affectedServices = services.findAll { service ->
                         changedFiles.any { file ->
                             def matched = file.startsWith("apps/${service}/")
@@ -194,7 +194,7 @@ pipeline {
                             echo "Processing microservice: ${service}"
 
                             def frontendServices = ['authapi', 'coreapi', 'socket-app', 'presentation']
-                            def backendServices = ['upload', 'pagination', 'download', 'export', 'hyperlink', 'batchfile', 'indexapi']
+                            def backendServices = ['upload', 'pagination', 'download', 'export', 'hyperlink', 'indexapi']
                             def destinationPath = ''
                             def dockerComposeFile = ''
 
@@ -274,7 +274,7 @@ pipeline {
                 withCredentials([sshUserPrivateKey(credentialsId: 'SERVER2_SSH_KEY', keyFileVariable: 'SSH_KEY')]) {
                     script {
                         def frontendServices = ['authapi', 'coreapi', 'socket-app', 'presentation']
-                        def backendServices = ['upload', 'pagination', 'download', 'export', 'hyperlink', 'batchfile', 'indexapi']
+                        def backendServices = ['upload', 'pagination', 'download', 'export', 'hyperlink', 'indexapi']
                         
                         CHANGED_SERVICES.split(',').each { service ->
                             if (frontendServices.contains(service)) {

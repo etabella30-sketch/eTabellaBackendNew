@@ -2,6 +2,7 @@ import { ForbiddenException, HttpException, InternalServerErrorException, Logger
 import { FactService } from './fact.service';
 import { FactController } from '../../controllers/fact/fact.controller';
 import { MAX_FACT_IDS } from './fact-access';
+import { FACT_EDIT_TARGET_SQL } from '@app/permissions';
 
 const ME = '11111111-1111-4111-8111-111111111111';
 const OWNER = '22222222-2222-4222-8222-222222222222';
@@ -11,6 +12,7 @@ const FACT = '55555555-5555-4555-8555-555555555555';
 const MINE = '66666666-6666-4666-8666-666666666666';
 const OTHERS = '77777777-7777-4777-8777-777777777777';
 const GONE = '88888888-8888-4888-8888-888888888888';
+const CASE = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 
 /** et_fact_permissions answers, per fact id. */
 const ROW = {
@@ -49,6 +51,17 @@ function build(perm: any, extra: Record<string, any> = {}) {
             if (name in extra) return extra[name];
             return { success: true, data: SP_DATA[name] };
         }),
+        // Task 20 fix round 3 (B2): the single-fact list reads also ask the case team after the view rule
+        // (CASE_OBJECTS_ACCESS_SQL.fact). This world's caller is an active member of every fact's case; the team rule
+        // itself is covered in controllers/fact/fact.reads.case-team.spec.ts.
+        // Task 31 fix round 4: the edit routes' link rule reads the fact; the caller is an active member of its case and
+        // adds no link (the rule itself: fact.edit.links.spec.ts).
+        rowQuery: jest.fn(async (sql: string, params: any[]) => sql === FACT_EDIT_TARGET_SQL
+            ? { success: true, data: [{ nCaseid: CASE, bOwner: true, bMember: true, bShared: false, jDocs: [], jTasks: [], jContacts: [] }] }
+            : {
+                success: true,
+                data: (params[1] as string[]).map((nRefid) => ({ nRefid, nCaseid: CASE, bAdmin: false, bMember: true, bEnded: false })),
+            }),
     };
     const utility = { sendNotification: jest.fn() };
     const svc = new FactService(db as any, utility as any);

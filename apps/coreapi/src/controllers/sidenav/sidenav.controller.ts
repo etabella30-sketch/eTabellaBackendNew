@@ -2,6 +2,7 @@ import { Body, Controller, Get, Post, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { fileContact, sidenaveData, taskFileReq, tasksbyissues, taskStatusUpdate } from '../../interfaces/sidenav.interface';
 import { SidenavService } from '../../services/sidenav/sidenav.service';
+import { CaseAccessSessionRoute } from '@app/permissions';
 
 @ApiBearerAuth('JWT')
 @ApiTags('sidenav')
@@ -40,6 +41,7 @@ export class SidenavController {
     return await this.sidenavservice.getTaskFiles(query);
   }
   @Post('task/status/update')
+  @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
   async updateTaskStatus(@Body() body: taskStatusUpdate): Promise<any> {
     return await this.sidenavservice.updateTaskStatus(body);
   }

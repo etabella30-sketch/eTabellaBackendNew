@@ -4,7 +4,7 @@
  * apps/rt-edge). The SPs are scripted by name and every call recorded; the team rule's SQL by text. Test code only.
  */
 import type { Caller, RowQuery, SpExecutor, SpOutcome } from '@app/api-kernel';
-import { OUTSIDE_CALLER_TEAMS_SQL } from '@app/permissions';
+import { CASE_OBJECTS_ACCESS_SQL, OUTSIDE_CALLER_TEAMS_SQL } from '@app/permissions';
 
 export const ME = '11111111-1111-4111-8111-111111111111';
 export const MATE = '22222222-2222-4222-8222-222222222222';
@@ -60,11 +60,26 @@ export function scriptedExecutor(script: Record<string, SpOutcome<any>>): { sp: 
   return { sp, calls };
 }
 
-/** The team rule's SQL answered with `outsiders`; `fail` makes the lookup throw. */
+/**
+ * The change gate's look-up (Task 19, CASE_OBJECTS_ACCESS_SQL.issue / .claim; Task 20 adds .case for insertCategory)
+ * as Postgres answers it for the fixtures: every issue or claim asked is an object of CASE and every case asked exists,
+ * and ME, MATE and OUTSIDER are active members (not admins, not ended) of each. Its refusals are covered by
+ * issues.change-access.spec.ts and issues.create-access.spec.ts.
+ */
+export function caseObjectMemberRows(sql: string, params: readonly unknown[]): Record<string, unknown>[] | null {
+  const kase = sql === CASE_OBJECTS_ACCESS_SQL.case;
+  if (!kase && sql !== CASE_OBJECTS_ACCESS_SQL.issue && sql !== CASE_OBJECTS_ACCESS_SQL.claim) return null;
+  const member = [ME, MATE, OUTSIDER].includes(params[0] as string);
+  return (params[1] as readonly string[]).map((id) => ({ nRefid: id, nCaseid: kase ? id : CASE, bAdmin: false, bMember: member, bEnded: false }));
+}
+
+/** The team rule's SQL answered with `outsiders`; `fail` makes the lookup throw. The change gate's look-up is answered by caseObjectMemberRows. */
 export function teamRule(outsiders: readonly string[] = [OUTSIDER], fail = false): { rows: RowQuery; queries: Array<{ sql: string; params: readonly unknown[] }> } {
   const queries: Array<{ sql: string; params: readonly unknown[] }> = [];
   const rows: RowQuery = {
     async rows<R>(sql: string, params: readonly unknown[]): Promise<readonly R[]> {
+      const gate = caseObjectMemberRows(sql, params);
+      if (gate) return gate as unknown as R[];
       queries.push({ sql, params });
       if (fail) throw new Error('db down');
       if (sql !== OUTSIDE_CALLER_TEAMS_SQL) throw new Error(`unexpected sql: ${sql}`);

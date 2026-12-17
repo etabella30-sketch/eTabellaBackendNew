@@ -1,18 +1,28 @@
 import { DbService } from '@app/global/db/pg/db.service';
-import { Injectable, HttpException, HttpStatus, InternalServerErrorException } from '@nestjs/common';
+import { Injectable, HttpException, HttpStatus, InternalServerErrorException, Optional } from '@nestjs/common';
 import { addhighlight, factConvertMDL, factDetail, factDetailSingle, factNoteUpdateReq, factUpdate, highlightDelete, InsertFact, InsertFactV2, InsertQuickFact, InsertQuickFactV2, quickfactUpdate, resInsertData, resInsertFact } from '../../interfaces/fact.interface';
 import { UtilityService } from '../utility/utility.service';
 import { notificationReq } from '../../interfaces/notification.interface';
 import { FactFgaService } from '../fact-fga/fact-fga.service';
-import { assertCanCreateFact, assertCanEditFact, factReadAccess, viewableFactIds } from './fact-access';
+import { assertCanCreateFact, assertCanEditFact, assertCanEditFactLinks, factReadAccess, viewableFactIds } from './fact-access';
 import { isDomainError, type Caller } from '@app/api-kernel';
-import { assertSameTeamRecipients, factCaseOf } from '@app/permissions';
+import { assertSameTeamRecipients, factCaseOf, factUpdateLinks, factUpdateShares, quickUpdateLinks } from '@app/permissions';
 import { PgRowQuery } from '@app/platform-cloud';
 import { normalizeShareRecipients, shareListJson, shareRecipientIds } from '@app/rt-features/factsheet';
-import { addedShareRecipients, priorFactShareRecipients, factShareNotifications } from '@app/permissions/share-notifications';
+import { factShareChanges, factShareWriteNotifications, priorFactShares, PriorShare } from '@app/permissions/share-notifications';
+import { assertCanReadFactAsTeam, CaseAccessGateService, FACT_OWN_WORK, isCaseObjectRefusal, teamCaseObjectIds } from '@app/global/case-access';
+
+/** The team rule's refusal text for the single-FACT reads (never answered: the routes answer their hidden body). */
+const FACT_TEAM_REFUSED = 'You are not permitted to view this fact';
 
 /** The refusal row of a share whose recipients are not all on the caller's teams (the Full Fact editor shows `error`). */
-const CROSS_TEAM_SHARE = Object.freeze({ msg: -1, value: 'Share recipients must be on your team', error: 'cross_team_recipient' });
+const CROSS_TEAM_SHARE = Object.freeze({ msg: -1, value: 'Share recipients must be on your team', error: 'cross_team_recipient', cCode: 'forbidden' });
+/**
+ * R4-009: the refusal row when a rule inside the write transaction (db.service: assertQfactShareWrite and the other
+ * @app/permissions asserts) said no before realtime.et_fact_insert ran: the rule's own words as `value`, so the
+ * controller answers them (saveRefusal) instead of the generic "Fact not inserted successfully".
+ */
+const refusedWrite = (res: { error?: unknown; code?: string }) => ({ msg: -1, value: String(res.error), error: 'write_refused', cCode: res.code });
 /** The actor of a fact write: the stamped Caller when the route passed one, else the token user JwtMiddleware wrote into nMasterid. */
 const actorOf = (caller: Caller | null | undefined, body: { nMasterid?: string }) => caller ?? (body?.nMasterid ? { userId: body.nMasterid, isPlatformAdmin: false } : null);
 
@@ -28,10 +38,56 @@ const fetchFailed = (): resInsertData => ({ msg: -1, value: 'Fetch failed' });
 
 @Injectable()
 export class FactService {
+    // gate: Nest injects it (CaseAccessGateService, the global CaseAccessModule of CoreapiModule); @Optional() lets a
+    // module that does not load CaseAccessModule (an HTTP harness such as http-surface.spec.ts), or a spec that builds
+    // the service by hand, leave it out: the team rule still runs, and the access limit then cannot pass while
+    // CASE_ACCESS_ENFORCE is on (fails closed, 503).
     constructor(private db: DbService,
-        private utility: UtilityService
+        private utility: UtilityService,
         // , private factFgaService: FactFgaService
+        @Optional() private readonly gate?: CaseAccessGateService,
     ) { }
+
+    /**
+     * The read rule of the single-FACT list reads (factlinks, factcontact, factshared, facttask): the fact view rule
+     * (factReadAccess: et_fact_permissions bCanView), then Task 20 fix round 3's team rule (B2; owner 2026-12-05 "Yes,
+     * same rule"; @app/global/case-access assertCanReadFactAsTeam): a platform admin, an ACTIVE member of the FACT's case,
+     * or the FACT's owner assigned to a session of that case (fix round 2's own-FACT exception), then the access limit of
+     * that case. 'hidden' for either refusal (the routes answer their empty body, no SP), 'failed' when a look-up failed
+     * (their failure body). The access limit's own 403 / 503 are thrown (the controller turns a throw into its
+     * `{msg: -1}` body; CaseAccessInterceptor refuses an ended caller with the real 403 before the handler, via nFSid).
+     * `nMasterid` is the token user JwtMiddleware wrote over the client's value.
+     */
+    private async factListReadAccess(query: factDetailSingle): Promise<'view' | 'hidden' | 'failed'> {
+        const access = await factReadAccess(this.db, query.nMasterid, query.nFSid);
+        if (access !== 'view') return access;
+        try {
+            await assertCanReadFactAsTeam(this.gate, this.db, query.nMasterid, query.nFSid, FACT_TEAM_REFUSED);
+            return 'view';
+        } catch (error) {
+            if (isCaseObjectRefusal(error, FACT_TEAM_REFUSED)) return 'hidden';
+            if (error instanceof InternalServerErrorException) return 'failed';
+            throw error;
+        }
+    }
+
+    /**
+     * Task 26 (C1 reads, audit §3.2): the read rule of the multi-FACT reads (factdetail, factissuelinks). After the fact
+     * view rule (viewableFactIds), each id is kept only for a platform admin, an ACTIVE member of the FACT's case or the
+     * FACT's owner assigned to a session of that case (Task 20 fix round 3 B2's rule; teamCaseObjectIds with
+     * FACT_OWN_WORK), and the access limit of the kept cases runs (its 403 / 503 are thrown). The ids keep their
+     * original spelling and order. null when a look-up failed (the routes answer their failure body).
+     */
+    private async teamReadableFactIds(nMasterid: string, visible: string[]): Promise<string[] | null> {
+        let kept: Set<string>;
+        try {
+            kept = new Set((await teamCaseObjectIds(this.gate, this.db, 'fact', nMasterid, visible, FACT_OWN_WORK)).kept);
+        } catch (error) {
+            if (error instanceof InternalServerErrorException) return null;
+            throw error;
+        }
+        return visible.filter((id) => kept.has(id.toLowerCase()));
+    }
 
     async insertFact(body: InsertFact, caller?: Caller | null): Promise<resInsertFact> {
         // Outside the try: a refusal is a 403, not a { msg: -1 } body. The case is the one named, else nBDid's (the shared rule
@@ -45,6 +101,7 @@ export class FactService {
             if (res.success) {
                 return res.data[0][0];
             } else {
+                if (res.code === 'forbidden') return refusedWrite(res) as any;
                 return { msg: -1, value: 'Failed ', error: res.error }
             }
         } catch (error) {
@@ -166,7 +223,10 @@ export class FactService {
         const visible = await viewableFactIds(this.db, query.nMasterid, query.jFSids);
         if (!visible) return fetchFailed();
         if (!visible.length) return emptyRows();
-        query.jFSids = JSON.stringify(visible);
+        const readable = await this.teamReadableFactIds(query.nMasterid, visible);
+        if (!readable) return fetchFailed();
+        if (!readable.length) return emptyRows();
+        query.jFSids = JSON.stringify(readable);
         try {
             const res = await this.db.executeRef('fact_get_detail', query);
             if (res.success) {
@@ -193,7 +253,7 @@ export class FactService {
     }
 
     async getFactlinks(query: factDetailSingle): Promise<resInsertData> {
-        const access = await factReadAccess(this.db, query.nMasterid, query.nFSid);
+        const access = await this.factListReadAccess(query);
         if (access === 'failed') return fetchFailed();
         if (access === 'hidden') return emptyRows();
         try {
@@ -209,7 +269,7 @@ export class FactService {
     }
 
     async getFactcontact(query: factDetailSingle): Promise<resInsertData> {
-        const access = await factReadAccess(this.db, query.nMasterid, query.nFSid);
+        const access = await this.factListReadAccess(query);
         if (access === 'failed') return fetchFailed();
         if (access === 'hidden') return emptyRows();
         try {
@@ -225,7 +285,7 @@ export class FactService {
     }
 
     async getFactshared(query: factDetailSingle): Promise<resInsertData> {
-        const access = await factReadAccess(this.db, query.nMasterid, query.nFSid);
+        const access = await this.factListReadAccess(query);
         if (access === 'failed') return fetchFailed();
         if (access === 'hidden') return emptyRows();
         try {
@@ -246,7 +306,7 @@ export class FactService {
 
 
     async getFacttask(query: factDetailSingle): Promise<resInsertData> {
-        const access = await factReadAccess(this.db, query.nMasterid, query.nFSid);
+        const access = await this.factListReadAccess(query);
         if (access === 'failed') return fetchFailed();
         if (access === 'hidden') return emptyRows(3); // [tasks, assignees, reminders]
         try {
@@ -268,7 +328,10 @@ export class FactService {
         const visible = await viewableFactIds(this.db, query.nMasterid, query.jFSids);
         if (!visible) return fetchFailed();
         if (!visible.length) return emptyRows(2); // [issues, links]
-        query.jFSids = JSON.stringify(visible);
+        const readable = await this.teamReadableFactIds(query.nMasterid, visible);
+        if (!readable) return fetchFailed();
+        if (!readable.length) return emptyRows(2); // [issues, links]
+        query.jFSids = JSON.stringify(readable);
         try {
             query["ref"] = 2;
             const res = await this.db.executeRef('fact_get_issue_links', query);
@@ -296,9 +359,13 @@ export class FactService {
     }
 
 
-    async factUpdate(body: factUpdate): Promise<resInsertData> {
+    async factUpdate(body: factUpdate, caller?: Caller | null): Promise<resInsertData> {
         // et_fact_update rewrites any fact by nFSid alone: bCanEdit first.
         const permission = await assertCanEditFact(this.db, body.nMasterid, body.nFSid);
+        // Task 31 fix round 4: it also rewrites FMContact (jC) and FMTasks (jT) and adds FMLinks (jL entries without an
+        // nFMLid): what it would add is of the fact's case; a session assignee edits only their own unshared fact.
+        // Fix round 5 (R4-I2): and it replaces FMShared from jU: an assignee's jU may name nobody but themself.
+        await assertCanEditFactLinks(this.db, actorOf(caller, body), body.nFSid, factUpdateLinks(body), factUpdateShares(body));
         if (!permission.bCanReshare) {
             // It also replaces FMShared with jU. Only a caller with bCanReshare may change who the
             // fact is shared with (the rule factsheet/submit applies), so keep the current list.
@@ -337,9 +404,12 @@ export class FactService {
         return (res.data?.[0] ?? []).map((row: any) => row?.nUserid).filter(Boolean);
     }
 
-    async quickfactUpdate(body: quickfactUpdate): Promise<resInsertData> {
+    async quickfactUpdate(body: quickfactUpdate, caller?: Caller | null): Promise<resInsertData> {
         // et_fact_quick_update overwrites jTexts, contacts and issues by nFSid alone.
         await assertCanEditFact(this.db, body.nMasterid, body.nFSid);
+        // Task 31 fix round 4: the contacts it would add (jContacts) are of the fact's case; a session assignee edits only
+        // their own unshared fact with no contact.
+        await assertCanEditFactLinks(this.db, actorOf(caller, body), body.nFSid, quickUpdateLinks(body));
         try {
             const res = await this.db.executeRef('fact_quick_update', body, 'realtime');
             if (res.success) {
@@ -490,6 +560,7 @@ export class FactService {
             if (res.success) {
                 return res.data[0][0];
             } else {
+                if (res.code === 'forbidden') return refusedWrite(res) as any;
                 return { msg: -1, value: 'Failed ', error: res.error }
             }
         } catch (error) {
@@ -530,13 +601,14 @@ export class FactService {
         if (refusal) return refusal;
         try {
             const rows = new PgRowQuery(this.db);
-            let prior: Set<string> | null = null;
-            try { prior = await priorFactShareRecipients(rows, body.nFSid); } catch { /* Unknown prior access must not become a new-share event. */ }
+            let prior: Map<string, PriorShare> | null = null;
+            try { prior = await priorFactShares(rows, body.nFSid); } catch { /* Unknown prior access must not become a new-share event. */ }
             const res = await this.db.executeRef('fact_insert_team', { ...body, jUsers: shareListJson(list) }, 'realtime');
             if (res.success) {
                 try {
+                    // R4-004: new recipients (FS), re-levelled ones (FS-LEVEL) and dropped ones (FS-REMOVED); this route is the full replacement.
                     const notificationlist = prior
-                        ? await factShareNotifications(rows, body.nFSid, addedShareRecipients(prior, shareRecipientIds(list, body.nMasterid), body.nMasterid)) : [];
+                        ? await factShareWriteNotifications(rows, body.nFSid, body.nMasterid, factShareChanges(prior, list, body.nMasterid)) : [];
                     if (notificationlist.length) {
                         this.utility.sendNotification(notificationlist, body.nMasterid);
                     }

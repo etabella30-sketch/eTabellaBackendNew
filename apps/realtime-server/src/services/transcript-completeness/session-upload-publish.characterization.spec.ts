@@ -155,10 +155,10 @@ describe('SessionService.updateTranscriptStatus: the upload-publish pipeline (ch
     expect(calls).toEqual([['fs.existsSync', TXT]]);
   });
 
-  it("a transfer that throws answers 'File Not found' with the error, and the status SP does not run", async () => {
+  it("a transfer that throws answers 'File Not found' (the error is logged, not sent: Realtime card R2), and the status SP does not run", async () => {
     const boom = new Error('python missing');
     const { calls, svc } = build({ transferThrows: boom });
-    await expect(svc.updateTranscriptStatus(statusBody())).resolves.toEqual({ msg: -1, value: 'File Not found', error: boom });
+    await expect(svc.updateTranscriptStatus(statusBody())).resolves.toEqual({ msg: -1, value: 'File Not found' });
     expect(calls).toEqual(todaysSequence().slice(0, 4));
   });
 
@@ -171,8 +171,8 @@ describe('SessionService.updateTranscriptStatus: the upload-publish pipeline (ch
     expect(reads).toEqual([]);
   });
 
-  it("a failing status SP answers 'Creation failed' with the error", async () => {
+  it("a failing status SP answers 'Creation failed' (the error is logged, not sent: Realtime card R2)", async () => {
     const { svc } = build({ status: { success: false, error: 'db down' } });
-    await expect(svc.updateTranscriptStatus(statusBody())).resolves.toEqual({ msg: -1, value: 'Creation failed', error: 'db down' });
+    await expect(svc.updateTranscriptStatus(statusBody())).resolves.toEqual({ msg: -1, value: 'Creation failed' });
   });
 });

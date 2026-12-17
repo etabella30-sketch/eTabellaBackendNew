@@ -1,4 +1,6 @@
 import { MiddlewareConsumer, Module } from '@nestjs/common';
+import { APP_INTERCEPTOR } from '@nestjs/core';
+import { CaseAccessInterceptor, CaseAccessModule } from '@app/global/case-access';
 import { SfuController } from './sfu.controller';
 import { SfuService } from './sfu.service';
 import { StatsController } from './controllers/stats/stats.controller';
@@ -19,6 +21,8 @@ import { SfuConfigService } from './services/sfu-config/sfu-config.service';
 
 @Module({
   imports: [GlobalModule,
+    // Per-case access limit: the cached gate CaseAccessInterceptor asks (inert unless CASE_ACCESS_ENFORCE is 'true').
+    CaseAccessModule,
     RedisModule.forRootAsync({
       inject: [ConfigService],
       useFactory: async (config: ConfigService) => ({
@@ -31,7 +35,7 @@ import { SfuConfigService } from './services/sfu-config/sfu-config.service';
   controllers: [
     SfuController, StatsController, ManageController
   ],
-  providers: [SfuService, RedisDbService, LogService, DbService, QueryBuilderService, UtilityService, ManageService, WorkersService, SfuConfigService],
+  providers: [SfuService, { provide: APP_INTERCEPTOR, useClass: CaseAccessInterceptor }, RedisDbService, LogService, DbService, QueryBuilderService, UtilityService, ManageService, WorkersService, SfuConfigService],
 })
 export class SfuModule {
   configure(consumer: MiddlewareConsumer) {

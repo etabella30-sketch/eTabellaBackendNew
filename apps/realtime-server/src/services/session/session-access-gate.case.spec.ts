@@ -17,6 +17,7 @@ const CASE = '66666666-6666-4666-8666-666666666666';
 const membershipClause = (sql: string) => sql.slice(sql.indexOf('r."dDelDt" IS NULL'), sql.includes('LIMIT') ? sql.lastIndexOf('LIMIT') : undefined).trim();
 
 describe('SESSIONS_ACCESS_BATCH_SQL', () => {
+  // Task 20 fix round 2, F1: both texts need an active team row now (the transcript list text followed one commit later).
   it('uses the single-session rule word for word, so lists and single reads cannot disagree', () => {
     expect(membershipClause(SESSIONS_ACCESS_BATCH_SQL)).toBe(membershipClause(SESSION_ACCESS_SQL));
     expect(membershipClause(SESSION_ACCESS_SQL)).toContain('"RSessionDetail"');

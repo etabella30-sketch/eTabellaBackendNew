@@ -2,6 +2,7 @@ import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
 import { JwtMiddleware } from '@app/global/middleware/jwt.middleware';
 import { CommentsController, CommentsHttpModule, CommentsLiveController, CommentsService } from '@app/rt-features/comments';
 import { SharedModule } from '../../shared/shared.module';
+import { ReaderCardMiddleware } from '../reader-card/reader-card.middleware';
 
 /**
  * The fact comments are the shared comments feature since Phase 10 of the shared-libraries plan: CommentsHttpModule
@@ -18,5 +19,7 @@ export class CommentsModule implements NestModule {
         consumer
             .apply(JwtMiddleware)
             .forRoutes(CommentsController, CommentsLiveController);
+        // Reader and analysis card (plan 2026-12-11): Comment on facts, after the sign-in above.
+        consumer.apply(ReaderCardMiddleware).forRoutes(CommentsController, CommentsLiveController);
     }
 }

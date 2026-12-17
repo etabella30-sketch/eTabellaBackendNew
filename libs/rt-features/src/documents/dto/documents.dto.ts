@@ -42,6 +42,11 @@ export interface BundleDetailFields extends Actor {
   readonly nEndtabid?: string | null;
   readonly jFTypes?: string;
   readonly jFilter?: string;
+  /** Search only (2026-12-15): the Advanced Search fields, JSON {cTab, cFilename, cExhibitno, cDesc, cAuthor}. */
+  readonly cFields?: string;
+  /** Search only (2026-12-15): documents dated from / to, YYYY-MM-DD, both included. */
+  readonly dFrom?: string;
+  readonly dTo?: string;
 }
 
 export interface FolderSearchFields extends Actor {
@@ -107,9 +112,11 @@ export class BundleDetailQuery extends ActorFields implements BundleDetailFields
   @IsString()
   cSearch?: string;
 
+  // R4-012: the same defaults as coreapi's BundleDetailReq (et_bundledetail nulls its SQL text on a NULL cFiletype /
+  // cSortby / cSorttype: "SQL query is NULL").
   @IsOptional()
   @IsString()
-  cFiletype?: string;
+  cFiletype?: string = 'ALL';
 
   @IsOptional()
   @IsString()
@@ -117,11 +124,11 @@ export class BundleDetailQuery extends ActorFields implements BundleDetailFields
 
   @IsOptional()
   @IsString()
-  cSortby?: string;
+  cSortby?: string = 'cTab';
 
   @IsOptional()
   @IsString()
-  cSorttype?: string;
+  cSorttype?: string = 'ASC';
 
   @IsOptional()
   @IsString()
@@ -142,6 +149,20 @@ export class BundleDetailQuery extends ActorFields implements BundleDetailFields
   @IsOptional()
   @IsString()
   jFilter?: string;
+
+  // Search 2026-12-15 (et_bundledetail_search): the Advanced Search fields and the date range. Their content is checked
+  // by unsafeDocumentListQuery before the procedure runs; et_bundledetail ignores them.
+  @IsOptional()
+  @IsString()
+  cFields?: string;
+
+  @IsOptional()
+  @IsString()
+  dFrom?: string;
+
+  @IsOptional()
+  @IsString()
+  dTo?: string;
 }
 
 /** `GET bundles/folder-search` (BundleSearchReq). */

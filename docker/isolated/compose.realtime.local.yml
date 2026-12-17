@@ -1,0 +1,45 @@
+# Realtime card (2026-12-13, D8 a): the realtime-server on the isolated test stack, so the live page, its refusals and
+# the live feed socket can be tested against a real back end. ISO ONLY, TEST IMAGE ONLY.
+#
+# Image: etabella-realtime-rtcard:9683d0d79 = monorepo-base + main.js of `nest build realtime-server` from the worktree
+# D:\etabella tech\be-iso-rtcard-2026-12-13 (commit 9683d0d79, Realtime card S0-S3). etabella-firebase.json was a stub
+# {} at build time, so no Firebase key is in the image (the service then leaves Firebase off).
+#
+# The app sits ONLY on the internal "closed" network and reads env.docker.local (make-env.py: local database, Redis,
+# Kafka and MinIO; every outside address emptied). Its own gateway publishes 127.0.0.1:5920 only (5005 inside), so the
+# shared iso-gateway is not restarted. FE: environment.isostack.ts points api.realtime and sockets.realtime at 5920.
+#
+# Use, from this folder:
+#   docker compose --env-file compose.env.local -f docker-compose.yml -f compose.realtime.local.yml up -d --no-deps realtime-server rt-gateway
+# Stop only these:
+#   docker compose --env-file compose.env.local -f docker-compose.yml -f compose.realtime.local.yml stop realtime-server rt-gateway
+# NEVER "down -v" (it deletes this stack's volumes and the test data in them).
+
+services:
+  realtime-server:
+    image: etabella-realtime-rtcard:9683d0d79
+    container_name: iso-realtime-server
+    hostname: realtime-server
+    restart: "no"
+    working_dir: /usr/src/app
+    networks: [closed]
+    environment:
+      APP_NAME: realtime-server
+    volumes:
+      - type: bind
+        source: ./env.docker.local
+        target: /usr/src/app/.env.docker
+        read_only: true
+      - ./data/assets:/usr/src/app/assets
+
+  rt-gateway:
+    image: nginx:1.27-alpine
+    container_name: iso-rt-gateway
+    restart: "no"
+    networks: [closed, edge]
+    volumes:
+      - ./gateway.realtime.conf:/etc/nginx/nginx.conf:ro
+    ports:
+      - "127.0.0.1:5920:5005"
+    depends_on:
+      realtime-server: { condition: service_started }

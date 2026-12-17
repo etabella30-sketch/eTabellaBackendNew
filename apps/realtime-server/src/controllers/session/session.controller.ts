@@ -7,6 +7,7 @@ import { Ctx, KafkaContext, MessagePattern, Payload } from '@nestjs/microservice
 import { query, Request, Response } from 'express';
 import { FileproviderService } from '../../services/fileprovider/fileprovider.service';
 import type { RealtimeRequest } from '../../middleware/realtime-auth.middleware';
+import { CaseAccessAssignmentRoute, CaseAccessSessionRoute } from '@app/permissions';
 @ApiTags('session')
 @Controller('session')
 export class SessionController {
@@ -27,24 +28,28 @@ export class SessionController {
 
     @Get('list')
     @UsePipes(new ValidationPipe({ transform: true }))
-    async getList(@Query() query: SessionListReq): Promise<any> {
-        return await this.sessionService.getSessions(query);
+    async getList(@Query() query: SessionListReq, @Req() req: Request): Promise<any> {
+        // The SP lists an operator code's sessions in every case: only the rows the token user may see (Task 20).
+        return await this.sessionService.getSessionsAsCaller(query, (req as RealtimeRequest).user);
     }
 
     @Get('sessiondata')
     @UsePipes(new ValidationPipe({ transform: true }))
+    @CaseAccessSessionRoute('session', 'live session: a person with no active team row is served only on a session they are assigned to (Task 31, B1 + SESSION_ACCESS_SQL)')
     async getSessiondata(@Query() query: SessionDataReq): Promise<any> {
         return await this.sessionService.getSessiondata(query);
     }
 
     @Get('SessionDataV2')
     @UsePipes(new ValidationPipe({ transform: true }))
+    @CaseAccessSessionRoute('session', 'live session: a person with no active team row is served only on a session they are assigned to (Task 31, B1 + SESSION_ACCESS_SQL)')
     async getSessionV2(@Query() query: SessionDataV2Req): Promise<any> {
         return await this.sessionService.getSessiondataV2(query);
     }
 
     @Get('getSessionsByCaseId')
     @UsePipes(new ValidationPipe({ transform: true }))
+    @CaseAccessAssignmentRoute('live session list: the session audience of the case decides (CASE_SESSIONS_AUDIENCE_SQL); no active row = only the assigned sessions (CASE_SESSIONS_SCOPE_SQL)')
     async getSessionByCaseId(@Query() query: SessionByCaseIdReq, @Req() req: Request): Promise<any> {
         // nCaseid required; the caller must be on that case or assigned to one of its sessions.
         return await this.sessionService.getSessionByCaseIdAsCaller(query, (req as RealtimeRequest).user);
@@ -59,12 +64,14 @@ export class SessionController {
 
     @Get('getlivesessionbycaseid')
     @UsePipes(new ValidationPipe({ transform: true }))
+    @CaseAccessSessionRoute('case', 'own live session: the SP lists only the caller\'s assigned sessions; a person with no active team row needs an assignment in the case (Task 31)')
     async getlivesessionbycaseid(@Query() query: SessionByCaseIdReq): Promise<any> {
         return await this.sessionService.getlivesessionbycaseid(query);
     }
 
     @Get('getassigned')
     @UsePipes(new ValidationPipe({ transform: true }))
+    @CaseAccessSessionRoute('session', 'live session: a person with no active team row is served only on a session they are assigned to (Task 31, B1 + SESSION_ACCESS_SQL)')
     async getAssigned(@Query() query: sessionDertailReq): Promise<any> {
         return await this.sessionService.getAssignedusers(query);
     }
@@ -118,8 +125,9 @@ export class SessionController {
     }
 
     @Get('todaysessions')
-    async toSessions(@Query() query: any): Promise<any> {
-        return await this.sessionService.getTodaySessions(query);
+    async toSessions(@Query() query: any, @Req() req: Request): Promise<any> {
+        // Same cut as session/list (Task 20).
+        return await this.sessionService.getTodaySessionsAsCaller(query, (req as RealtimeRequest).user);
     }
 
     @Get('todayservers')
@@ -184,8 +192,9 @@ export class SessionController {
 
     @Get('caselist')
     @UsePipes(new ValidationPipe({ transform: true }))
-    async getCaseList(@Query() query: CaseListReq): Promise<any> {
-        return await this.sessionService.getCaseList(query);
+    async getCaseList(@Query() query: CaseListReq, @Req() req: Request): Promise<any> {
+        // Only the cases whose sessions the token user may list (getSessionsByCaseIds' rule; Task 20).
+        return await this.sessionService.getCaseListAsCaller(query, (req as RealtimeRequest).user);
     }
 
 
@@ -227,9 +236,12 @@ export class SessionController {
 
     @Get('realtimedatabysesid')
     @UsePipes(new ValidationPipe({ transform: true }))
+    @CaseAccessAssignmentRoute('live session: the session gate decides (SESSION_ACCESS_SQL via callerCanSeeSession)')
     async getRealtimeSessionData(@Query() query: userSesionData, @Req() req: Request): Promise<any> {
-        // The whole transcript of nSesid: only for a session the token user can see.
-        return await this.sessionService.getRealtimeSessionDataAsCaller(query, (req as RealtimeRequest).user);
+        // The whole transcript of nSesid: only for a session the token user can see, and not while it is
+        // live (R3-001) unless the caller is a global admin or a venue box's edge token (req.edge).
+        const rt = req as RealtimeRequest;
+        return await this.sessionService.getRealtimeSessionDataAsCaller(query, rt.user, rt.edge !== undefined);
     }
 
 
@@ -267,6 +279,7 @@ export class SessionController {
     }
 
     @Post('log/join')
+    @CaseAccessAssignmentRoute('live session: the session gate decides (SESSION_ACCESS_SQL via callerCanSeeSession)')
     async joiningLog(@Body() body: logJoinReq, @Req() req: Request): Promise<any> {
         // Only for a session the token user can see (same rule as the socket session rooms).
         return await this.sessionService.joiningLogAsCaller(body, (req as RealtimeRequest).user);
@@ -316,10 +329,12 @@ export class SessionController {
     }
 
 
+    // Task 20 fix round 3, F3: the by-id session rule for the token user before the SP (SessionService.getActiveSessionDetailAsCaller).
     @Get('activesession/detail')
     @UsePipes(new ValidationPipe({ transform: true }))
-    async getActiveSessionDetail(@Query() query: ActiveSessionDetailReq): Promise<any> {
-        return await this.sessionService.getActiveSessionDetail(query);
+    @CaseAccessAssignmentRoute('live session: the session gate decides (SESSION_ACCESS_SQL via callerCanSeeSession)')
+    async getActiveSessionDetail(@Query() query: ActiveSessionDetailReq, @Req() req: Request): Promise<any> {
+        return await this.sessionService.getActiveSessionDetailAsCaller(query, (req as RealtimeRequest).user);
     }
 
 }

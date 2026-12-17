@@ -132,6 +132,25 @@ export class RoleListRes {
   nRoleid?: string;
   cRole?: string;
   cRStatus?: string;
+  /** Case roles (2026-12-04): true for a custom role of the case, false for the five default roles. */
+  bCustom?: boolean;
+  /** The default role a custom role was copied from; null for the defaults. */
+  nBaseRoleid?: string;
+}
+
+/** GET team-data/rolelist: the five default roles; with nCaseid also that case's custom roles (members and super
+ *  admins only, decided by et_rolelist on nMasterid). No query = the legacy call, the five defaults. */
+export class roleListReq {
+
+  @ApiProperty({ description: 'Case id: adds the custom roles of this case', required: false })
+  @IsOptional()
+  @IsItUUID()
+  nCaseid?: string;
+
+  /** Injected from the JWT by the middleware, never trusted from the client. */
+  @IsOptional()
+  @IsItUUID()
+  nMasterid?: string;
 }
 
 

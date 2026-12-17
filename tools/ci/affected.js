@@ -32,7 +32,7 @@ const CONSUMERS_FILE = 'tools/ci/lib-consumers.json';
 /** A change here rebuilds every app: dependencies, the Nest project list, the compiler and bundler settings. */
 const ROOT_CONFIG = Object.freeze(['package.json', 'package-lock.json', 'nest-cli.json', 'tsconfig.json', 'tsconfig.build.json', 'webpack.config.js', 'webpack-hmr.config.js']);
 /** Upload order on the cloud: realtime-server carries the edge-token allowlist, so it goes first; the box is last. */
-const DEPLOY_ORDER = Object.freeze(['realtime-server', 'authapi', 'coreapi', 'download', 'downloadapi', 'export', 'upload', 'socket-app', 'indexapi', 'hyperlink', 'pagination', 'presentation', 'batchfile', 'sfu', 'realtime', 'backup', 'rt-edge']);
+const DEPLOY_ORDER = Object.freeze(['realtime-server', 'authapi', 'coreapi', 'download', 'downloadapi', 'export', 'upload', 'socket-app', 'indexapi', 'hyperlink', 'pagination', 'presentation', 'sfu', 'realtime', 'backup', 'rt-edge']);
 const BOX_APP = 'rt-edge';
 
 const ARG_SPEC = {

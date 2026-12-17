@@ -9,9 +9,11 @@ import { Request } from 'express';
 import { ConfigService } from '@nestjs/config';
 import { TranscriptpublishService } from '../../services/transcript/transcript_publish.service';
 import { DbService } from '@app/global/db/pg/db.service';
-import { assertCallerCanSeeSessions, callerCanListCaseSessions } from '../../services/session/session-access-gate';
+import { assertCallerCanSeeSessions, callerCanListCaseSessions, scopeCaseSessionRows } from '../../services/session/session-access-gate';
 import type { RealtimeRequest } from '../../middleware/realtime-auth.middleware';
+import { CaseAccessAssignmentRoute } from '@app/permissions';
 import { callerCanReadTranscriptFile, callerCanSeeTranscript, callerIsTranscriptAdmin, visibleTranscriptRows } from '../../services/transcript/transcript-access';
+import { isSafeBasename } from '../../services/utility/safe-path';
 
 /*
  * transcript/* reads: a produced transcript is readable by the token user when they can see the
@@ -83,10 +85,13 @@ export class TranscriptController {
 
     @Get('session_combo')
     @UsePipes(new ValidationPipe({ transform: true }))
+    @CaseAccessAssignmentRoute('session list: the session audience of the case decides (CASE_SESSIONS_AUDIENCE_SQL); no active row = only the assigned sessions (CASE_SESSIONS_SCOPE_SQL)')
     async sessionCombo(@Query() query: SessionComboRequest, @Req() req: Request): Promise<any> {
         // nCaseid's sessions: the session/getSessionsByCaseId audience (admin, case team, or assigned to one of them).
-        if (!(await callerCanListCaseSessions(this.db, (req as RealtimeRequest).user, query?.nCaseid))) return [];
-        return await this.trascriptService.sessionCombo(query);
+        const user = (req as RealtimeRequest).user;
+        if (!(await callerCanListCaseSessions(this.db, user, query?.nCaseid))) return [];
+        // Task 31 (N1): a caller with no active team row (inactive = removed) sees only their assigned sessions.
+        return scopeCaseSessionRows(this.db, user, query?.nCaseid, await this.trascriptService.sessionCombo(query));
     }
 
 
@@ -215,7 +220,15 @@ export class TranscriptController {
     }
 
     @Get('download')
-    async downloadFile(@Query() query: DwdpathReq, @Res() res: Response) {
+    async downloadFile(@Query() query: DwdpathReq, @Res() res: Response, @Req() req: Request) {
+        // Streams REALTIME_PATH/exports/<cPath>. Its callers are the admin transcript screens, fetching the .docx the
+        // admin-only html-file-to-doc-stream writes there under a timestamp name that ties it to no case or session:
+        // global admins only, like the other transcript-production reads (get_field_data, case_combo). A plain file
+        // name only: no folder, no traversal, nothing encoded.
+        if (!isSafeBasename(query?.cPath)) return res.status(400).send({ message: 'Invalid file path' });
+        if (!callerIsTranscriptAdmin((req as RealtimeRequest).user)) {
+            throw new ForbiddenException('You are not permitted to download this file');
+        }
         console.log('cPath:', query.cPath);
         return await this.exportS.downloadFile(query.cPath, res);
     }

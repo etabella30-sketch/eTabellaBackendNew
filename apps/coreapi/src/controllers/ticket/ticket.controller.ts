@@ -2,6 +2,7 @@ import { Body, Controller, Get, Post, Query, UsePipes, ValidationPipe } from '@n
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { TicketService } from '../../services/ticket/ticket.service';
 import { caseListReq, CaseListRes, caseTicketReq, caseTicketRes, clearTicketReq, clearTicketRes, ticketBuilderReq, ticketResolveClearReq, ticketResolveClearRes, ticketResolveReq, ticketResolveRes } from '../../interfaces/ticket.interface';
+import { CaseAccessSessionRoute } from '@app/permissions';
 
 @ApiBearerAuth('JWT')
 @ApiTags('tickets')
@@ -14,6 +15,7 @@ export class TicketController {
 
     @Get('tickets')
     @UsePipes(new ValidationPipe({ transform: true }))
+    @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
     async getCaseTicket(@Query() query: caseTicketReq): Promise<caseTicketRes> {
         return await this.ticketService.getCaseTicket(query);
     }
@@ -25,6 +27,7 @@ export class TicketController {
     }
 
     @Post('clearticket')
+    @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
     async cleartickets(@Body() body: clearTicketReq): Promise<clearTicketRes> {
         return await this.ticketService.clearTickets(body);
     }
@@ -48,6 +51,7 @@ export class TicketController {
 
 
     @Post('ticketbuilder')
+    @CaseAccessSessionRoute('case', 'own rows: a person with no active team row is served only when assigned to a session of the case (Task 31, B2 own work)')
     async ticketbuilder(@Body() body: ticketBuilderReq): Promise<clearTicketRes> {
         return await this.ticketService.ticketbuilder(body);
     }

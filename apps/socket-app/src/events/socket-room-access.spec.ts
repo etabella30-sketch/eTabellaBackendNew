@@ -9,7 +9,28 @@ import {
   roomNameOf,
   userIdOfRoom,
 } from './socket-room-access';
+import { CASE_OBJECTS_ACCESS_SQL } from '@app/permissions';
+import { PRESENT_STANDING_SQL } from './socket-room-access';
 
+const CASE = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+
+/*
+ * Task 24 (fix round 1, I2): presentRole also asks PRESENT_STANDING_SQL (account / team row) and canViewFact the Task
+ * 20 B2 read rule (CASE_OBJECTS_ACCESS_SQL.fact). These specs are about the role / view query, so those lookups get
+ * their own "yes" here and `rowQuery` keeps seeing only the role / view queries (its call counts are unchanged). The
+ * rules themselves are covered in events.gateway.revocation.spec.ts.
+ */
+const withStanding = (rowQuery: jest.Mock) => ({
+  rowQuery: (sql: string, params: any[]) => {
+    if (sql === PRESENT_STANDING_SQL) {
+      return Promise.resolve({ success: true, data: [{ nCaseid: CASE, bAccountActive: true, bAdmin: false, bHasRow: true, bActiveRow: true, bEnded: false }] });
+    }
+    if (sql === CASE_OBJECTS_ACCESS_SQL.fact) {
+      return Promise.resolve({ success: true, data: [{ nRefid: params[1][0], nCaseid: CASE, bAdmin: false, bMember: true, bEnded: false }] });
+    }
+    return rowQuery(sql, params);
+  },
+});
 const USER = '11111111-1111-4111-8111-111111111111';
 const PRES = '33333333-3333-4333-8333-333333333333';
 const FACT = '44444444-4444-4444-8444-444444444444';
@@ -47,7 +68,7 @@ describe('SocketRoomAccess.presentRole', () => {
   beforeEach(() => {
     rowQuery = jest.fn();
     onError = jest.fn();
-    access = new SocketRoomAccess({ rowQuery }, onError);
+    access = new SocketRoomAccess(withStanding(rowQuery), onError);
   });
 
   it('returns host / member from one parametrised query and caches the answer on the socket', async () => {
@@ -128,7 +149,7 @@ describe('SocketRoomAccess.canViewFact', () => {
 
   beforeEach(() => {
     rowQuery = jest.fn();
-    access = new SocketRoomAccess({ rowQuery });
+    access = new SocketRoomAccess(withStanding(rowQuery));
   });
 
   it('allows when the bCanView query returns a row, and caches it', async () => {

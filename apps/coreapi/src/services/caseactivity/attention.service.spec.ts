@@ -1,6 +1,8 @@
 import { BadRequestException, ForbiddenException, InternalServerErrorException } from '@nestjs/common';
 import { CaseactivityService } from './caseactivity.service';
 import { ATTENTION_ACCESS, ATTENTION_LIST, ATTENTION_SUMMARY } from './attention-documents.query';
+import { CASE_KEY_SQL } from '@app/global/utility/module-permission/case-keys';
+import { ACTIVE_MEMBER_SQL } from '@app/global/utility/module-permission/card-key-check';
 
 describe('Case attention endpoints', () => {
   const identity = { nCaseid: '00000000-0000-4000-8000-000000000001', nMasterid: '00000000-0000-4000-8000-000000000002' };
@@ -10,7 +12,10 @@ describe('Case attention endpoints', () => {
     // These endpoints use only DbService, avoiding unrelated S3/excel setup.
     service = Object.create(CaseactivityService.prototype);
     rowQuery = jest.fn().mockResolvedValue({ success: true, data: [{ allowed: true }] });
-    Object.assign(service, { db: { rowQuery } });
+    // Activity card D1: View case activity is on here (its own spec: caseactivity.activity-card.spec.ts); the key
+    // queries do not reach rowQuery, so the call order below is unchanged.
+    const keyOn = { success: true, data: [{ ok: true }] };
+    Object.assign(service, { db: { rowQuery: (sql: string, p: any[]) => (sql === ACTIVE_MEMBER_SQL || sql === CASE_KEY_SQL ? keyOn : rowQuery(sql, p)) } });
   });
   it('requires case access before querying document activity', async () => {
     rowQuery.mockResolvedValue({ success: true, data: [{ allowed: false }] });

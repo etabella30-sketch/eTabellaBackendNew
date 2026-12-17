@@ -1,5 +1,6 @@
 jest.mock('firebase-admin', () => ({ apps: [{}], messaging: jest.fn(), credential: { cert: jest.fn() }, initializeApp: jest.fn() }));
 import { NotificationService, NOTIFICATION_INSERT_SQL } from './notification.service';
+import { CASE_KEY_SQL } from '@app/global/utility/module-permission/case-keys';
 import { NotificationController } from '../../controllers/notification/notification.controller';
 
 const USER = '11111111-1111-4111-8111-111111111111';
@@ -10,7 +11,10 @@ const message = { nUserid: USER, nCaseid: CASE, cTitle: 'Shared', cMsg: 'A resou
 
 function fixture() {
   const db = { rowQuery: jest.fn().mockResolvedValue({ success: true, data: [] }) };
-  const service = new NotificationService(db as never);
+  // Activity card D4: the recipient's inbox key is on here (its own spec: notification.activity-card.spec.ts); the key
+  // read does not reach db.rowQuery, so the call order below is unchanged.
+  const keyOn = { success: true, data: [{ ok: true }] };
+  const service = new NotificationService({ rowQuery: (sql: string, p: unknown[]) => (sql === CASE_KEY_SQL ? keyOn : db.rowQuery(sql, p)) } as never);
   const socket = { to: jest.fn().mockReturnThis(), emit: jest.fn() };
   service.setServer(socket as never);
   const push = jest.spyOn(service, 'notification').mockResolvedValue({ msg: 1, res: 'sent' });
@@ -68,6 +72,12 @@ describe('durable notification delivery', () => {
     expect(f.socket.emit).not.toHaveBeenCalled(); expect(f.push).not.toHaveBeenCalled();
     expect(f.db.rowQuery.mock.calls[0][1][8]).toBe(CASE);
     expect(NOTIFICATION_INSERT_SQL).toContain('nt_resolve_target');
+  });
+
+  it('stores the requested target, so a Mark shared during a live session is not frozen to the case downgrade', () => {
+    // The resolved target only gates the insert; persisting it kept {type:'case'} after the session ended (R3).
+    expect(NOTIFICATION_INSERT_SQL).toContain('$13,$14::jsonb FROM permitted WHERE target IS NOT NULL');
+    expect(NOTIFICATION_INSERT_SQL).not.toMatch(/\$13,target FROM permitted/);
   });
 
   it('does not acknowledge a Kafka record until the persistence queue completes; redelivery gets the same legacy key', async () => {

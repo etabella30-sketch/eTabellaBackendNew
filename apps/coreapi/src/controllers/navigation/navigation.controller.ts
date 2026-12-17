@@ -2,12 +2,20 @@ import { Controller, Get, Query, UsePipes, ValidationPipe } from '@nestjs/common
 import { CheckNavigationReq, CheckNavigationRes, FactCompanyRes, FactListReq, FactListRes, FactCompParams, CompanyParams, filterReq, shareusers, AllListReq, AllLinkListReq } from '../../interfaces/navigation.interface';
 import { NavigationService } from '../../services/navigation/navigation.service';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { DbService } from '@app/global/db/pg/db.service';
+import { CaseAccessGateService } from '@app/global/case-access';
+import { assertCanReadSharedUsers } from '../../services/navigation/shared-users-gate';
+import { CaseAccessAssignmentRoute } from '@app/permissions';
 
 @ApiBearerAuth('JWT')
 @ApiTags('navigation')
 @Controller('navigation')
 export class NavigationController {
-    constructor(private readonly navigationService: NavigationService) {
+    // db / gate: Nest injects both (DbService from SharedModule, CaseAccessGateService from CaseAccessModule); the `?`
+    // only lets a spec that builds the controller by hand leave them out. Without them the sharedusers gate fails closed.
+    constructor(private readonly navigationService: NavigationService,
+        private readonly db?: DbService,
+        private readonly gate?: CaseAccessGateService) {
     }
 
     @Get('checknavigationdata')
@@ -101,7 +109,11 @@ export class NavigationController {
 
     @Get('sharedusers')
     @UsePipes(new ValidationPipe({ transform: true }))
+    @CaseAccessAssignmentRoute('own FACT audience: the B1 own-work rule decides (assertOwnFactBySessionAssignment)')
     async sharedusers(@Query() query: shareusers): Promise<FactCompanyRes[]> {
+        // Task 20: who a DocLink / fact / web link is shared with, only for a caller the neighbour read rule of that
+        // object allows (shared-users-gate.ts), then the access limit of its case; before the SP.
+        await assertCanReadSharedUsers(this.db, this.gate, query?.nMasterid, query?.cType, query?.nId);
         return await this.navigationService.getShareds(query);
     }
     @Get('all')

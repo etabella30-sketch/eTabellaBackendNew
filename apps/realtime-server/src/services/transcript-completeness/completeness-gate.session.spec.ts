@@ -151,7 +151,8 @@ describe('sessionEnd with the D16 gate', () => {
 
   it('a failed provenance read ends nothing and answers like a failed SP', async () => {
     const { calls, svc } = build({ provenance: () => ({ success: false, error: 'db down' }) });
-    await expect(svc.sessionEnd({ nSesid: SES, nCaseid: CASE } as any)).resolves.toEqual({ msg: -1, value: 'Failed to fetch', error: 'db down' });
+    // Realtime card R2: the database's words are logged, not sent
+    await expect(svc.sessionEnd({ nSesid: SES, nCaseid: CASE } as any)).resolves.toEqual({ msg: -1, value: 'Failed to fetch' });
     expect(calls).toEqual([provenanceRead()]);
   });
 
@@ -215,7 +216,7 @@ describe('sessionEnd with the D16 gate', () => {
 
   it('a failing end request ends nothing', async () => {
     const { calls, svc } = build({ provenance: { [SES]: VENUE }, sp: { rtedge_session_end: { success: false, error: 'lock timeout' } } });
-    await expect(svc.sessionEnd({ nSesid: SES } as any)).resolves.toEqual({ msg: -1, value: 'Failed to fetch', error: 'lock timeout' });
+    await expect(svc.sessionEnd({ nSesid: SES } as any)).resolves.toEqual({ msg: -1, value: 'Failed to fetch' }); // Realtime card R2: the database's words are logged, not sent
     expect(calls.map((c) => c[0])).toEqual(['db.rowQuery', 'db.executeRef']);
   });
 
@@ -271,7 +272,7 @@ describe('completeGatedSessionEnd: the deferred end body, run by the seal handle
 
   it('refuses when the state cannot be read', async () => {
     const { svc } = build({ provenance: () => ({ success: false, error: 'down' }) });
-    await expect(svc.completeGatedSessionEnd(SES)).resolves.toEqual({ msg: -1, value: 'Failed to fetch', cCode: 'UNVERIFIED', cSyncState: null, error: 'down' });
+    await expect(svc.completeGatedSessionEnd(SES)).resolves.toEqual({ msg: -1, value: 'Failed to fetch', cCode: 'UNVERIFIED', cSyncState: null }); // R2: no database words
   });
 
   it.each(['K', 'W', 'F'])("once '%s', runs today's end body: cancel, dump (awaited), route removal, then 'E'", async (state) => {

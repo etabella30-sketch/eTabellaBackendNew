@@ -9,8 +9,10 @@
     ],
     "api-kernel": [
       "coreapi",
+      "presentation",
       "realtime-server",
-      "rt-edge"
+      "rt-edge",
+      "socket-app"
     ],
     "edge-sync": [
       "realtime-server",
@@ -29,7 +31,6 @@
     "global": [
       "authapi",
       "backup",
-      "batchfile",
       "coreapi",
       "download",
       "downloadapi",
@@ -47,6 +48,9 @@
     "mipl-queue": [],
     "permissions": [
       "coreapi",
+      "export",
+      "hyperlink",
+      "pagination",
       "realtime-server",
       "socket-app",
       "upload"

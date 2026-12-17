@@ -1,0 +1,6 @@
+# Isolated-stack TEST image of coreapi (role creation flow, Task 9, 2026-12-09): the image the isolated stack ran before
+# (etabella-coreapi-pagfiles:20261207, s3cmd included) with main.js of `nest build coreapi` from the worktree
+# D:/sec0/be-rolecat, branch feat/role-catalogue-2026-12-09. Not a release build.
+# Build: see build-rolecat-image.sh next to this file. The build context holds only this file and main.js.
+FROM etabella-coreapi-pagfiles:20261207
+COPY main.js /usr/src/app/main.js

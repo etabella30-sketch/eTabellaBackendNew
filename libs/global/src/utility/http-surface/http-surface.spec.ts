@@ -9,7 +9,7 @@ import { JwtMiddleware } from '../../middleware/jwt.middleware';
 import { ALLOWED_METHODS, installHttpSurfaceGuards, refuseHeadRequests } from './http-surface';
 
 // A real Nest HTTP app wired like the apps that install this helper: the shared JwtMiddleware applied
-// with forRoutes(Controller) (batchfile, downloadapi, export, hyperlink, indexapi, pagination,
+// with forRoutes(Controller) (downloadapi, export, hyperlink, indexapi, pagination,
 // presentation, sfu) and with forRoutes({ path, method: GET }) (authapi auth/userinfo, upload
 // upload/status). Only Redis, the database and config are stand-ins.
 

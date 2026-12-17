@@ -130,6 +130,26 @@ describe('mark audience reads (live mark sync SQL contract)', () => {
         expect(Q).toContain(`'{}'::text[] AS "aShared"`);
     });
 
+    it.each(KINDS)('%s: every person it selects carries NOT public.et_case_access_ended(<person>, <the session case>) (security review S6)', kind => {
+        const sql = MARK_AUDIENCE_SQL[kind];
+        const [table, , session] = MARK_TABLE[kind];
+        const map = aliases(sql);
+        const mark = [...map].find(([, t]) => t === table)?.[0];
+        const ses = [...map].find(([, t]) => t === 'RSessionMaster')?.[0];
+        expect(ses).toBeDefined();
+        // The session's case, as SESSION_ACCESS_SQL reads it; a LEFT JOIN, so a mark without a session keeps its row.
+        expect(sql).toContain(`LEFT JOIN "RSessionMaster" ${ses} ON ${ses}."nSesid" = ${mark}."${session}"`);
+        const notEnded = (who: string) => `NOT public.et_case_access_ended(${who}, ${ses}."nCaseid")`;
+        // The author: a flag beside the author column (readMarkAudience leaves the author out unless it is true).
+        expect(sql).toContain(`${notEnded(`${mark}."nUserid"`)} AS "bOwnerOpen"`);
+        // The share recipients (Facts and DocLinks), inside the ARRAY that lists them.
+        const share = /ARRAY\((SELECT [\s\S]*?)\) AS "aShared"/.exec(sql)?.[1];
+        if (kind === 'Q') expect(share).toBeUndefined();
+        else expect(share).toContain(`AND ${notEnded('s."nUserid"')}`);
+        // Exactly these person clauses, and no other call of the function.
+        expect(sql.match(/public\.et_case_access_ended\(/g)).toHaveLength(kind === 'Q' ? 1 : 2);
+    });
+
     describe('readMarkAudience', () => {
         it.each(KINDS)('%s: sends the constant with the id, and answers the session and the author + share recipients', async kind => {
             const db = fakeDb({ success: true, data: [{ nSesid: SES.toUpperCase(), nOwner: OWNER, aShared: [FRIEND, OWNER, null, 'junk', FRIEND.toUpperCase()] }] });

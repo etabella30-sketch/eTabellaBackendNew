@@ -5,7 +5,7 @@ import { Test } from '@nestjs/testing';
 import type { NextFunction, Request, Response } from 'express';
 import * as request from 'supertest';
 import {
-  CALLER_KEY, CALLER_RESOLVER, Caller, CallerGuard, CASE_ACCESS, DomainError, DomainErrorFilter, ERROR_ENVELOPE, EVENT_DELIVERY,
+  CALLER_KEY, CALLER_RESOLVER, Caller, CallerGuard, CASE_ACCESS, CASE_ACCESS_SWITCH, CaseAccessSwitch, DomainError, DomainErrorFilter, ERROR_ENVELOPE, EVENT_DELIVERY,
   EventDelivery, HttpErrorFilter, ROW_QUERY, RouteId, RowQuery, SP_EXECUTOR, SpExecutor,
 } from '@app/api-kernel';
 import { CASE_MEMBER_SQL } from '@app/permissions';
@@ -113,8 +113,23 @@ describe('CloudPlatformModule on a host that provides DbService and the Kafka cl
   });
   afterEach(() => jest.useRealTimers());
 
-  it('binds the six port tokens to the live adapters', () => {
-    expect(CLOUD_PLATFORM_TOKENS).toEqual([SP_EXECUTOR, ROW_QUERY, CALLER_RESOLVER, CASE_ACCESS, EVENT_DELIVERY, ERROR_ENVELOPE]);
+  it('CASE_ACCESS_SWITCH (Task 24 fix round 1, C1) reads CASE_ACCESS_ENFORCE per call, exactly "true"', () => {
+    const accessSwitch = app.get<CaseAccessSwitch>(CASE_ACCESS_SWITCH);
+    const prev = process.env.CASE_ACCESS_ENFORCE;
+    try {
+      process.env.CASE_ACCESS_ENFORCE = 'true';
+      expect(accessSwitch.enforced()).toBe(true);
+      process.env.CASE_ACCESS_ENFORCE = 'TRUE';
+      expect(accessSwitch.enforced()).toBe(false);
+      delete process.env.CASE_ACCESS_ENFORCE;
+      expect(accessSwitch.enforced()).toBe(false);
+    } finally {
+      if (prev === undefined) delete process.env.CASE_ACCESS_ENFORCE; else process.env.CASE_ACCESS_ENFORCE = prev;
+    }
+  });
+
+  it('binds the seven port tokens to the live adapters', () => {
+    expect(CLOUD_PLATFORM_TOKENS).toEqual([SP_EXECUTOR, ROW_QUERY, CALLER_RESOLVER, CASE_ACCESS, EVENT_DELIVERY, ERROR_ENVELOPE, CASE_ACCESS_SWITCH]);
     expect(app.get(SP_EXECUTOR)).toBeInstanceOf(PgSpExecutor);
     expect(app.get(ROW_QUERY)).toBeInstanceOf(PgRowQuery);
     expect(app.get(CALLER_RESOLVER)).toBeInstanceOf(StampedCallerResolver);

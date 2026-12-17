@@ -8,6 +8,7 @@ import * as request from 'supertest';
 import { EDGE_TOKEN_ISSUER, EDGE_TOKEN_TYP, edgeAudience, generateEdgeSigningKey } from '@app/edge-token';
 import { DbService } from '@app/global/db/pg/db.service';
 import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
+import { CASES_LIST_AUDIENCE_LIMIT_OFF_SQL, CASES_LIST_AUDIENCE_SQL } from '@app/permissions';
 
 import {
   RealtimeAdminMiddleware,
@@ -44,7 +45,7 @@ class HighlightBody {
 
 @Controller('session')
 class SessionProbe {
-  @Get('realtimedatabysesid') data(@Query() q: SessionQuery, @Req() req: any) { return { q, user: req.user, edge: req.edge }; }
+  @Get('realtimedatabysesid') data(@Query() q: SessionQuery, @Req() req: any) { return { q, user: req.user, edge: req.edge, caller: req.etCaller }; }
   @Post('eclipse') create(@Body() b: SessionQuery) { return { created: true }; }
   @Post('sessionend') end(@Body() b: SessionQuery) { return { ended: true }; }
 }
@@ -63,6 +64,9 @@ const db = {
     if (sql === EDGE_USER_ACTIVE_SQL) return { success: true, data: params[0] === ME ? [{ bActive: true }] : [] };
     if (sql === EDGE_SCOPE_SESSIONS_SQL) return { success: true, data: params[0].filter((id: string) => id === SES).map((id: string) => ({ nSesid: id, nCaseid: CASE })) };
     if (sql === EDGE_BOX_CASES_SQL) return { success: true, data: params[1].filter((c: string) => c === CASE).map((c: string) => ({ nCaseid: c })) };
+    // Task 20 fix round 3, F2: the token user still stands in CASE (an active team row or an assignment, not ended).
+    // Fix round 3b (M1): the text without the ended test is asked while CASE_ACCESS_ENFORCE is off; same answer here.
+    if (sql === CASES_LIST_AUDIENCE_SQL || sql === CASES_LIST_AUDIENCE_LIMIT_OFF_SQL) return { success: true, data: params[1] === ME ? params[0].filter((c: string) => c === CASE).map((c: string) => ({ nCaseid: c })) : [] };
     return { success: true, data: [] };
   }),
 };
@@ -119,6 +123,16 @@ describe('edge tokens through the HTTP pipeline (D22)', () => {
     expect(res.body.q).toEqual({ nSesid: SES, nCaseid: CASE, nUserid: ME });
     expect(res.body.user).toEqual({ userId: ME, isAdmin: false });
     expect(res.body.edge).toMatchObject({ nEdgeid: BOX, cases: [CASE] });
+  });
+
+  // Per-case access limit: CaseAccessInterceptor checks every caller whose etCaller.userId is a UUID, edge-online included.
+  it('an edge-online caller leaves an etCaller with the person UUID, so the access interceptor DOES check it', async () => {
+    const res = await request(app.getHttpServer())
+      .get('/session/realtimedatabysesid')
+      .query({ nSesid: SES, nCaseid: CASE })
+      .set('Authorization', `Bearer ${await token()}`);
+    expect(res.status).toBe(200);
+    expect(res.body.caller).toEqual({ userId: ME, family: 'edge-online', isPlatformAdmin: false, caseScope: [CASE] });
   });
 
   it('the same read for a case outside the token is 403', async () => {

@@ -198,8 +198,8 @@ export class IndividualService {
     /**
      * et_share_sectionbundle's guard (assets/sql-migrations/2026-09-23_sec_share_sectionbundle_owner, also
      * BundleCreationService.canShareSectionDocument) with the section being the document's own, as the BDShare
-     * mirror writes it: the caller (nMasterid, set from the JWT) must be a global admin or a member
-     * (TeamRelation) of the document's case.
+     * mirror writes it: the caller (nMasterid, set from the JWT) must be a global admin or an ACTIVE member
+     * (TeamRelation cStatus 'A', Task 30 R1) of the document's case.
      */
     private async canShareDocument(nBundledetailid: string, nMasterid: string): Promise<{ success: boolean; allowed: boolean; recipients?: string[]; error?: unknown }> {
         const sql = `
@@ -214,7 +214,7 @@ SELECT (
         SELECT 1
         FROM "BundleDetail" sbd
         JOIN "SectionMaster" sds ON sds."nSectionid" = sbd."nSectionid"
-        JOIN "TeamRelation" tr ON tr."nCaseid" = sds."nCaseid"
+        JOIN "TeamRelation" tr ON tr."nCaseid" = sds."nCaseid" AND tr."cStatus" = 'A'
         WHERE sbd."nBundledetailid" = $1::uuid
           AND tr."nUserid" = $2::uuid
     )

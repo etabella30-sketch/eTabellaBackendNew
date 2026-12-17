@@ -4,7 +4,7 @@ import { isCaseAdmin } from '@app/global/middleware/case.admin.middleware';
 import { Request } from 'express';
 import { caseMemberRow, sameId } from '../team-access';
 import { TeamcolorRes } from 'apps/coreapi/src/interfaces/team-setup.interface';
-import { CaseTeamReq, CaseUserInfoReq, CaseUserInfoRes, CaseUserReq, RoleListRes, TeamColorReq, TeamComboRes, TimeZoneRes, UserListRes, assignedUsersReq, assignedUsersRes, checkEmailReq, teamListResonce } from 'apps/coreapi/src/interfaces/team.interface';
+import { CaseTeamReq, CaseUserInfoReq, CaseUserInfoRes, CaseUserReq, RoleListRes, TeamColorReq, TeamComboRes, TimeZoneRes, UserListRes, assignedUsersReq, assignedUsersRes, checkEmailReq, roleListReq, teamListResonce } from 'apps/coreapi/src/interfaces/team.interface';
 
 @Injectable()
 export class TeamDataService {
@@ -45,8 +45,10 @@ export class TeamDataService {
 
 
 
-    async getRoles(): Promise<RoleListRes> {
-        let res = await this.db.executeRef('rolelist', {});
+    /** et_rolelist decides which custom roles nMasterid (the caller, from the JWT) may see for nCaseid. Only these two
+     *  keys are sent. No query (the legacy call) = the five default roles. */
+    async getRoles(query?: roleListReq): Promise<RoleListRes> {
+        let res = await this.db.executeRef('rolelist', { nCaseid: query?.nCaseid, nMasterid: query?.nMasterid });
         if (res.success) {
             return res.data[0];
         } else {

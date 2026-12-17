@@ -19,7 +19,7 @@
  * Not bound on the box (no database there): the box binds a relay adapter to the same operations port.
  */
 import { Inject, Injectable, Optional } from '@nestjs/common';
-import { Caller, DomainError, SP_EXECUTOR, SpExecutor, SpOutcome } from '@app/api-kernel';
+import { Caller, DomainError, SP_EXECUTOR, SpExecutor, SpOutcome, unsafeDocumentListQuery } from '@app/api-kernel';
 
 import type { BundleDetailFields, BundleIndexFields, BundlesFields, FileDataFields, FolderSearchFields, SectionsFields } from './dto/documents.dto';
 import type { DocumentsOperations } from './documents.operations';
@@ -29,6 +29,17 @@ export const DOCUMENTS_OPTIONS = 'RT_DOCUMENTS_OPTIONS';
 export interface DocumentsOptions {
   /** Run et_can_access_filedata before get_filedata (coreapi's DOC_ACCESS_GUARD_ENABLED). */
   readonly fileAccessGuard: boolean;
+  /**
+   * Signs a short-lived link for a document's storage key (signed-doc-links plan, Phase 2; the host builds it from
+   * DOC_SIGNED_URLS with documentLinkSignerFromEnv). fileData adds it to each row as `cUrl`, and only while
+   * fileAccessGuard is on: a link is never issued for a document the per-document gate did not allow (owner D9).
+   */
+  readonly linkSigner?: DocumentLinkSigner | null;
+}
+
+/** The port fileData signs through: a link for one storage key, or null for none. Must not throw for a bad key. */
+export interface DocumentLinkSigner {
+  sign(key: string): Promise<string | null>;
 }
 
 export const DOCUMENTS_SP = Object.freeze({
@@ -44,6 +55,7 @@ export const DOCUMENTS_SP = Object.freeze({
 });
 
 export const DOCUMENTS_FAILED = 'Failed to fetch';
+export const DOCUMENTS_BAD_REQUEST = 'This request is not valid.';
 export const FILE_NOT_ACCESSIBLE = 'You do not have access to this document.';
 
 /** The Evidence page's section order (BundleCreationService.SECTION_TYPE_ORDER): unknown types last. */
@@ -94,12 +106,15 @@ export function withSearchBundleScope(fields: BundleDetailFields): BundleDetailF
 @Injectable()
 export class DocumentsService implements DocumentsOperations {
   private readonly fileAccessGuard: boolean;
+  /** Set only when the gate is on too, so the "no link without the gate" rule (D9) lives in one place. */
+  private readonly linkSigner: DocumentLinkSigner | null;
 
   constructor(
     @Inject(SP_EXECUTOR) private readonly sp: SpExecutor,
     @Optional() @Inject(DOCUMENTS_OPTIONS) options?: DocumentsOptions,
   ) {
     this.fileAccessGuard = options?.fileAccessGuard === true;
+    this.linkSigner = this.fileAccessGuard && options?.linkSigner ? options.linkSigner : null;
   }
 
   async sections(caller: Caller, query: SectionsFields): Promise<unknown> {
@@ -117,12 +132,23 @@ export class DocumentsService implements DocumentsOperations {
     return this.firstCursor(DOCUMENTS_SP.bundles, withActor(caller, body), body.jElasticBundles ? 'elastic' : undefined);
   }
 
-  bundleDetail(caller: Caller, query: BundleDetailFields): Promise<unknown> {
+  async bundleDetail(caller: Caller, query: BundleDetailFields): Promise<unknown> {
+    this.assertSafeListQuery(query);
     return this.firstCursor(DOCUMENTS_SP.bundleDetail, withActor(caller, query));
   }
 
-  bundleDetailSearch(caller: Caller, query: BundleDetailFields): Promise<unknown> {
+  async bundleDetailSearch(caller: Caller, query: BundleDetailFields): Promise<unknown> {
+    this.assertSafeListQuery(query);
     return this.firstCursor(DOCUMENTS_SP.bundleDetailSearch, withActor(caller, withSearchBundleScope(query)));
+  }
+
+  /**
+   * et_bundledetail and et_bundledetail_search glue the sort, type and filter fields into their SQL (security finding
+   * V3): a value that could leave its place is refused here, before either procedure is called, on both hosts.
+   */
+  private assertSafeListQuery(query: BundleDetailFields): void {
+    const reason = unsafeDocumentListQuery((query ?? {}) as unknown as Record<string, unknown>);
+    if (reason) throw new DomainError('invalid', DOCUMENTS_BAD_REQUEST, { reason });
   }
 
   folderSearch(caller: Caller, query: FolderSearchFields): Promise<unknown> {
@@ -135,14 +161,38 @@ export class DocumentsService implements DocumentsOperations {
 
   async fileData(caller: Caller, query: FileDataFields): Promise<unknown> {
     if (this.fileAccessGuard) {
-      const gate = await this.sp.call<{ allowed?: unknown }>(DOCUMENTS_SP.fileAccess, { nMasterid: caller.userId, nBundledetailid: query.nBundledetailid });
+      // Ask about the document(s) et_get_filedata will return: it reads by tab within nCaseid whenever
+      // coalesce(cTab,'') != '' (a blank-but-set tab too), else by id (S2 Phase 2, 2026-12-16).
+      const byTab = typeof query.cTab === 'string' && query.cTab !== '';
+      const params = byTab
+        ? { nMasterid: caller.userId, cTab: query.cTab, nCaseid: query.nCaseid }
+        : { nMasterid: caller.userId, nBundledetailid: query.nBundledetailid };
+      const gate = await this.sp.call<{ allowed?: unknown }>(DOCUMENTS_SP.fileAccess, params);
       // coreapi read the first cursor's first row, or the cursor itself as a row: `allowed` true either way.
       const first: unknown = gate.ok === false ? null : gate.cursors[0];
       const row = Array.isArray(first) ? first[0] : first;
       const allowed = gate.ok !== false && ((row as { allowed?: unknown } | null)?.allowed === true || ((first as { allowed?: unknown } | null)?.allowed === true));
       if (!allowed) return { msg: -1, value: FILE_NOT_ACCESSIBLE };
     }
-    return this.firstCursor(DOCUMENTS_SP.fileData, withActor(caller, query));
+    const rows = await this.firstCursor(DOCUMENTS_SP.fileData, withActor(caller, query));
+    return this.linkSigner && Array.isArray(rows) ? Promise.all(rows.map((row) => this.withSignedLink(row))) : rows;
+  }
+
+  /**
+   * The row with `cUrl` when it has a string `cPath` the signer signs; otherwise the row itself, untouched. A signer
+   * that gives no link or fails leaves the row as it was: the front end then uses `cPath` as before.
+   */
+  private async withSignedLink(row: unknown): Promise<unknown> {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) return row;
+    const record = row as Record<string, unknown>;
+    if (typeof record.cPath !== 'string' || !record.cPath || 'cUrl' in record) return row;
+    let url: string | null = null;
+    try {
+      url = await this.linkSigner.sign(record.cPath);
+    } catch {
+      url = null;
+    }
+    return url ? { ...record, cUrl: url } : row;
   }
 
   /** The SP's first cursor (coreapi answered `res.data[0]`), or `upstream` with what the SP said. */

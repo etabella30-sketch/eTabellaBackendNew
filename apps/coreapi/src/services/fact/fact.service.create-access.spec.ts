@@ -1,5 +1,5 @@
 import { ForbiddenException, InternalServerErrorException, Logger } from '@nestjs/common';
-import { OUTSIDE_CALLER_TEAMS_SQL } from '@app/permissions';
+import { OUTSIDE_CALLER_TEAMS_SQL, QFACT_CONVERT_SHARE } from '@app/permissions';
 import { FactService } from './fact.service';
 import { FactController } from '../../controllers/fact/fact.controller';
 import { FACT_CREATE_ACCESS_SQL } from './fact-access';
@@ -156,6 +156,31 @@ describe('coreapi fact/insertfact* need active case membership (TeamRelation cSt
             }
         });
 
+        // R4-009 (RT QA 2026-10-28): the words of a rule that refused inside the write transaction (db.service's
+        // assertQfactShareWrite: a convert with nQFSid and recipients) reach the client, where assertSaveStage used to
+        // turn them into the generic "Fact not inserted successfully".
+        it('insertfact and v2: a refusal from inside the write transaction answers its own words as the msg -1 row', async () => {
+            for (const route of ['insertfact', 'insertfactV2'] as const) {
+                const { ctrl, db, calls } = build();
+                db.executeRef.mockImplementation((async (name: string) => {
+                    calls.push(name);
+                    if (name === 'fact_insert') return { success: false, error: QFACT_CONVERT_SHARE, code: 'forbidden' };
+                    throw new Error(`unexpected SP ${name}`);
+                }) as any);
+                const base = route === 'insertfact' ? routes[0][1] : routes[2][1];
+                const res = await (ctrl as any)[route](body(base, { nQFSid: OLD_QF, jUsers: JSON.stringify([MATE]) }));
+                expect(res).toEqual({ msg: -1, value: QFACT_CONVERT_SHARE, error: 'write_refused', cCode: 'forbidden' });
+                expect(calls.filter((c) => c !== 'access' && c !== 'team')).toEqual(['fact_insert']);
+            }
+        });
+
+        it('insertfact: a plain SP failure keeps the generic message', async () => {
+            const { ctrl, db } = build();
+            db.executeRef.mockImplementation((async () => ({ success: false, error: 'relation missing' })) as any);
+            const res = await ctrl.insertfact(body(routes[0][1]));
+            expect(res).toMatchObject({ msg: -1, value: 'Fact not inserted successfully' });
+        });
+
         it('a team lookup fault is the failure row, never a silent share', async () => {
             const { svc } = build();
             (svc as any).db.rowQuery = jest.fn(async (sql: string) => (sql === OUTSIDE_CALLER_TEAMS_SQL ? { success: false, error: 'down' } : { success: true, data: [allowed] }));
@@ -166,7 +191,8 @@ describe('coreapi fact/insertfact* need active case membership (TeamRelation cSt
 
     it('the SQL is the shared create rule: the case resolved from $1 or the document, active membership, the document and a live session in it', () => {
         const sql = FACT_CREATE_ACCESS_SQL.replace(/\s+/g, ' ');
-        expect(sql).toContain('COALESCE($1::uuid, ( SELECT s."nCaseid" FROM "BundleDetail" bd JOIN "SectionMaster" s ON s."nSectionid" = bd."nSectionid" WHERE bd."nBundledetailid" = $3::uuid');
+        // Task 31 fix round 4 (M7): through the document's section, or its bundle's section when it has none.
+        expect(sql).toContain('COALESCE($1::uuid, ( SELECT s."nCaseid" FROM "BundleDetail" bd LEFT JOIN "BundleMaster" bm ON bm."nBundleid" = bd."nBundleid" JOIN "SectionMaster" s ON s."nSectionid" = COALESCE(bd."nSectionid", bm."nSectionid") WHERE bd."nBundledetailid" = $3::uuid');
         expect(sql).toContain('EXISTS (SELECT 1 FROM "CaseMaster" c WHERE c."nCaseid" = t."nCaseid")');
         expect(sql).toContain('$3::uuid IS NULL OR EXISTS');
         expect(sql).toContain('AND s."nCaseid" = t."nCaseid"');

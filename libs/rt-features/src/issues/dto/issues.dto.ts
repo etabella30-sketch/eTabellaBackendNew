@@ -9,8 +9,8 @@
  * @nestjs/swagger (D9).
  */
 import { Type } from 'class-transformer';
-import { IsArray, IsBoolean, IsIn, IsNumber, IsOptional, IsString, MaxLength, ValidateNested } from 'class-validator';
-import { ActorFields, IsItUUID } from '@app/api-kernel';
+import { IsArray, IsBoolean, IsIn, IsInt, IsNumber, IsOptional, IsString, IsUUID, MaxLength, Min, ValidateNested } from 'class-validator';
+import { ActorFields, IsItUUID, NotUnassignedYellow } from '@app/api-kernel';
 
 export interface IssueListFields {
   readonly nCaseid?: string | null;
@@ -57,7 +57,7 @@ export interface IssueCategoryFields {
 
 export interface QFactSequenceFields {
   readonly nCaseid: string;
-  readonly jIssues: readonly { nIid: string; nQFactSequence: number; bVisible: boolean }[];
+  readonly jIssues: readonly { nIid: string; nQFactSequence: number; bVisible: boolean; nPinSequence?: number | null }[];
   readonly nUserid?: string;
   readonly nMasterid?: string;
 }
@@ -104,6 +104,7 @@ export class IssueBody extends ActorFields implements IssueFields {
   cIName: string;
 
   @IsString()
+  @NotUnassignedYellow('cIName', 'nIid')
   cColor: string;
 
   @IsItUUID()
@@ -165,6 +166,7 @@ export class IssueCategoryBody extends ActorFields implements IssueCategoryField
   @IsOptional()
   @IsString()
   @MaxLength(7)
+  @NotUnassignedYellow('cCategory', 'nICid')
   cColor?: string | null;
 
   @IsOptional()
@@ -179,7 +181,8 @@ export class IssueCategoryBody extends ActorFields implements IssueCategoryField
 }
 
 export class QFactSequenceItem {
-  @IsString()
+  /** Finding S3: a required UUID (IsItUUID would let null / '0' through as absent). */
+  @IsUUID()
   nIid: string;
 
   @IsNumber()
@@ -187,6 +190,13 @@ export class QFactSequenceItem {
 
   @IsBoolean()
   bVisible: boolean;
+
+  /** The minimised Pre-selected Issues card's own order (user 2026-11-06), RUserQFactPref."nQFactPinSequence".
+   *  Omitted = the stored value is kept (Manage's Save sends none); null = cleared. */
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  nPinSequence?: number | null;
 }
 
 /** `POST issue/qfact/sequence` (issue.qfact.sequence). */
@@ -201,7 +211,8 @@ export class QFactSequenceBody extends ActorFields implements QFactSequenceField
 }
 
 export class QFactClaimSequenceItem {
-  @IsString()
+  /** Finding S3: a required UUID. */
+  @IsUUID()
   nICid: string;
 
   @IsNumber()
@@ -231,6 +242,7 @@ export class ClaimUpdateBody extends ActorFields implements ClaimUpdateFields {
   @IsOptional()
   @IsString()
   @MaxLength(7)
+  @NotUnassignedYellow('cCategory', 'nICid')
   cColor?: string | null;
 
   @IsOptional()

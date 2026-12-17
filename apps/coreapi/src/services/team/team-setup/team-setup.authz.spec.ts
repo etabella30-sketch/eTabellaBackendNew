@@ -1,8 +1,9 @@
-import { ForbiddenException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, ValidationPipe } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { TeamSetupService } from './team-setup.service';
-import { UserBuilderReq, UserDeleteReq } from 'apps/coreapi/src/interfaces/team-setup.interface';
+import { CASE_ADMIN_ROLE_SQL, KEYS_GAINED_SQL, ROLE_KEYS_SQL } from '../../../modules/permission/role-grant-guard';
+import { UserBuilderReq, UserDeleteReq, teamSetup } from 'apps/coreapi/src/interfaces/team-setup.interface';
 
 const CASE = '11111111-1111-4111-8111-111111111111';
 const OTHER_CASE = '22222222-2222-4222-8222-222222222222';
@@ -15,6 +16,7 @@ const FOREIGN_TEAM = '88888888-8888-4888-8888-888888888888';
 const ROLE = '99999999-9999-4999-8999-999999999999';
 const OTHER_ROLE = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const NOBODY = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const TEAM_KEYS = ['case.view_case', 'people.add_existing_user_to_case', 'people.move_user_between_teams', 'access.change_a_users_role'];
 
 /** et_case_user_info rows: MEMBER and GLOBAL_ADMIN are in CASE, OUTSIDER is not, NOBODY does not exist. */
 const USERS: Record<string, any> = {
@@ -52,12 +54,23 @@ describe('TeamSetupService userbuilder / userdelete authorization', () => {
                 default: return { success: false, error: `unexpected ${sp}` };
             }
         });
+        // People card (2026-12-11): CALLER has View case and the team keys on (add to the case, move, role), and Edit
+        // user, Set a user's password and Create new user off, so the refusals below are "without the key";
+        // team-setup.people-card.spec.ts covers those keys on and the account rules (owner P2).
         // isCaseAdmin(): TeamRelation row with the Case Admin role
-        rowQuery = jest.fn(async (_sql: string, [nCaseid, nUserid]: string[]) =>
-            ({ success: true, data: nUserid === CALLER && caseAdminOf.includes(nCaseid) ? [{ '?column?': 1 }] : [] }));
+        rowQuery = jest.fn(async (sql: string, [nCaseid, nUserid, key]: string[]) => {
+            // Roles and access card (2026-12-11): ROLE and OTHER_ROLE are not the Case Admin role and add no key the
+            // caller lacks; team-setup.people-card.spec.ts covers the refusals.
+            if (sql === CASE_ADMIN_ROLE_SQL) return { success: true, data: [{ bCaseAdmin: String(nCaseid).toLowerCase() === '8632ee5c-e854-411c-b83d-c21656ad39ac' }] };
+            if (sql === ROLE_KEYS_SQL || sql === KEYS_GAINED_SQL) return { success: true, data: [{ aKeys: [] }] };
+            if (/et_my_case_allows/.test(sql)) {
+                return { success: true, data: [{ ok: nUserid === CALLER && caseAdminOf.includes(nCaseid) && TEAM_KEYS.includes(key) }] };
+            }
+            return { success: true, data: nUserid === CALLER && caseAdminOf.includes(nCaseid) ? [{ '?column?': 1 }] : [] };
+        });
         hashPassword = jest.fn(async (p: string) => `hashed:${p}`);
         deleteValue = jest.fn();
-        service = new TeamSetupService({ executeRef, rowQuery } as any, { hashPassword } as any, { deleteValue } as any);
+        service = new TeamSetupService({ executeRef, rowQuery } as any, { hashPassword } as any, { deleteValue } as any, { forget: jest.fn() } as any);
     });
 
     /** A legacy-style edit of MEMBER by CALLER: current name/email re-sent, team change. */
@@ -168,6 +181,56 @@ describe('TeamSetupService userbuilder / userdelete authorization', () => {
         });
     });
 
+    /*
+     * Migration E review E1: et_user_team_management (UserPermission, then TeamRelation) and the global page's
+     * et_global_userrole_set (TeamRelation, then UserPermission) can deadlock on the same person in the same case.
+     * PostgreSQL aborts one side (SQLSTATE 40P01) and rolls it back. The aborted request answers "try again"; nothing
+     * is retried automatically.
+     */
+    describe('a deadlock with the global role change (40P01)', () => {
+        const BUSY = { msg: -1, value: 'Roles are being updated, try again' };
+        const DEADLOCK_OBJECT = { code: '40P01', message: 'deadlock detected', detail: 'Process 1 waits for ShareLock on transaction 2; relation "UserPermission"' };
+        const teamStepFails = (error: unknown) => {
+            const base = executeRef.getMockImplementation()!;
+            executeRef.mockImplementation(async (sp: string, params: any) =>
+                (sp === 'user_team_management' ? { success: false, error } : base(sp, params)));
+        };
+
+        it.each([
+            ['its message', 'deadlock detected'],
+            ['the 40P01 error object', DEADLOCK_OBJECT],
+        ])('case admin: answers %s as "try again", one call, no database text', async (_label, error) => {
+            teamStepFails(error);
+            const res = await service.userBuilder(memberEdit(), asUser);
+            expect(res).toEqual(BUSY);
+            expect(JSON.stringify(res)).not.toContain('UserPermission');
+            expect(spCalls('user_team_management')).toHaveLength(1);
+        });
+
+        it('case admin: other failures answer "Update failed", without the database\'s words (Workspace card W4)', async () => {
+            teamStepFails('write failed');
+            expect(await service.userBuilder(memberEdit(), asUser)).toEqual({ msg: -1, value: 'Update failed' });
+        });
+
+        it.each([
+            ['its message', 'deadlock detected'],
+            ['the 40P01 error object', DEADLOCK_OBJECT],
+        ])('global admin edit: answers %s in the team step as "try again" (the profile save is not repeated)', async (_label, error) => {
+            teamStepFails(error);
+            const res = await service.userBuilder({ ...memberEdit(), nMasterid: GLOBAL_ADMIN } as UserBuilderReq, asAdmin);
+            expect(res).toEqual(BUSY);
+            expect(JSON.stringify(res)).not.toContain('UserPermission');
+            expect(spCalls('userbuilder')).toHaveLength(1);
+            expect(spCalls('user_team_management')).toHaveLength(1);
+        });
+
+        it("global admin edit: another failure of the team step is still not reported (unchanged; see the report)", async () => {
+            teamStepFails('write failed');
+            expect(await service.userBuilder({ ...memberEdit(), nMasterid: GLOBAL_ADMIN } as UserBuilderReq, asAdmin))
+                .toEqual({ msg: 1, value: 'Saved', nUserid: MEMBER });
+        });
+    });
+
     describe('everyone else', () => {
         it('cannot edit another user', async () => {
             caseAdminOf = [];
@@ -224,6 +287,40 @@ describe('TeamSetupService userbuilder / userdelete authorization', () => {
         it("userdelete accepts only 'D'", async () => {
             expect(await errorsFor(UserDeleteReq, { nUserid: MEMBER, permission: 'D' })).toEqual([]);
             expect(await errorsFor(UserDeleteReq, { nUserid: MEMBER, permission: 'E' })).toContain('permission');
+        });
+
+        describe('assignteam jUsers item role (r)', () => {
+            // The options of the global pipe in main.ts: an unknown key, or a bad value, is a 400 before the database.
+            const pipe = new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true });
+            const check = (jUsers: unknown[]) => pipe.transform({ nCaseid: CASE, jUsers }, { type: 'body', metatype: teamSetup });
+
+            it('accepts an item with a role and an item without one, and keeps r as sent', async () => {
+                const res: any = await check([{ u: MEMBER, t: TEAM, r: OTHER_ROLE }, { u: OUTSIDER, t: TEAM }]);
+                expect(res.jUsers).toEqual([{ u: MEMBER, t: TEAM, r: OTHER_ROLE }, { u: OUTSIDER, t: TEAM }]);
+                expect(res.jUsers[1]).not.toHaveProperty('r');
+            });
+
+            it('accepts r null as "no role" (the function reads a null r as absent)', async () => {
+                const res: any = await check([{ u: MEMBER, t: TEAM, r: null }]);
+                expect(res.jUsers[0].r).toBeNull();
+            });
+
+            it.each([
+                ['text', 'not-a-uuid'],
+                ['an empty string', ''],
+                ["'0'", '0'],
+                ["'null'", 'null'],
+                ['a number', 7],
+                ['an object', { id: OTHER_ROLE }],
+            ])('rejects r that is %s with a 400 instead of dropping it', async (_label, r) => {
+                const err = await check([{ u: MEMBER, t: TEAM, r }]).then(() => null, (e) => e);
+                expect(err).toBeInstanceOf(BadRequestException);
+                expect(err.getStatus()).toBe(400);
+            });
+
+            it('still rejects an unknown key in an item', async () => {
+                await expect(check([{ u: MEMBER, t: TEAM, role: OTHER_ROLE }])).rejects.toBeInstanceOf(BadRequestException);
+            });
         });
     });
 });

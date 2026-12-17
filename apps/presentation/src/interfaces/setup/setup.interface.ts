@@ -64,6 +64,23 @@ export class getValueReq {
 export class TypesReq {
     @IsItUUID()
     nMasterid?: string;
+
+    // Task 31 fix round 2 (fix1-M6): optional; when sent, the interceptor checks the caller's access to that case.
+    @ApiProperty({ example: "550e8400-e29b-41d4-a716-446655440000", description: 'Caseid (optional)', required: false })
+    @IsOptional()
+    @IsItUUID()
+    nCaseid?: string;
+}
+
+/** GET present/remark/list (Task 31 fix round 2, fix1-M6: typed so the gate sees nCaseid when sent). */
+export class RemarkListReq {
+    @IsItUUID()
+    nMasterid?: string;
+
+    @ApiProperty({ example: "550e8400-e29b-41d4-a716-446655440000", description: 'Caseid (optional)', required: false })
+    @IsOptional()
+    @IsItUUID()
+    nCaseid?: string;
 }
 
 export class subTypesReq {

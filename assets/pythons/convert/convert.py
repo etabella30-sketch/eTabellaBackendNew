@@ -22,17 +22,9 @@ import platform
 
 import subprocess
 
-import extract_msg
-
-from PIL import Image
-
-from reportlab.lib.pagesizes import letter
-
-from reportlab.pdfgen import canvas
-
-from reportlab.lib.units import inch
-
-import html2text
+# Pillow, reportlab, extract_msg and html2text are imported by the converters that use them, not here: a library
+# that only e-mail files need must not stop Office files and images from converting (html2text was missing on
+# production on 2026-12-16 and every conversion failed on this import).
 
 import time
 
@@ -43,8 +35,6 @@ from datetime import datetime, timedelta
 import logging
 
 import socket
-from reportlab.pdfgen import canvas
-from reportlab.lib.pagesizes import letter
 
 
 
@@ -423,7 +413,11 @@ def convert_ppt_to_pdf_windows(input_file, output_file):
 
 def convert_img_to_pdf(input_file, output_file):
 
-    try:        
+    try:
+
+        from PIL import Image
+        from reportlab.lib.pagesizes import letter
+        from reportlab.pdfgen import canvas
 
         responce(f"Progress: 10")
 
@@ -479,7 +473,13 @@ def convert_msg_to_pdf(input_file, output_file):
 
     try:
 
-        responce(f"Progress: 0")        
+        import extract_msg
+        import html2text
+        from reportlab.lib.pagesizes import letter
+        from reportlab.lib.units import inch
+        from reportlab.pdfgen import canvas
+
+        responce(f"Progress: 0")
 
         # Load the .msg file
 
@@ -662,6 +662,36 @@ def convert_doc_to_pdf_linux(input_file, output_file, port=2002):
  
 
  
+# F5 (2026-12-17): LibreOffice can take well over 3 seconds to start (cold start, fresh profile). unoconv run before
+# it answers starts a LibreOffice of its own, converts, then waits forever for that LibreOffice to exit (unoconv 0.7
+# with LibreOffice 24.2). So: wait until our LibreOffice answers, run unoconv with --no-launch, kill it on timeout.
+LISTENER_READY_SECONDS = 45
+LISTENER_POLL_SECONDS = 0.5
+UNOCONV_TIMEOUT_SECONDS = 120
+
+
+class ListenerNotReady(Exception):
+    """LibreOffice did not answer on its port, so unoconv was not run."""
+
+
+def wait_for_listener(process, port, seconds=LISTENER_READY_SECONDS, step=LISTENER_POLL_SECONDS):
+    """
+    Return once LibreOffice answers on 127.0.0.1:port, else raise ListenerNotReady.
+    Counted in steps rather than by the clock. A launcher that exits with 0 may have handed over to a running
+    LibreOffice, so only a non-zero exit ends the wait early.
+    """
+    for _ in range(int(seconds / step)):
+        if is_port_open(port):
+            return
+        code = process.poll()
+        if code not in (None, 0):
+            raise ListenerNotReady(f'LibreOffice exited with code {code} before it answered on port {port}')
+        time.sleep(step)
+    if is_port_open(port):
+        return
+    raise ListenerNotReady(f'LibreOffice did not answer on port {port} within {seconds} s')
+
+
 def convert_xls_to_pdf_linux(input_file, output_file, port=2002):
     """
     Convert document to PDF with improved error handling and connection management.
@@ -703,16 +733,17 @@ def convert_xls_to_pdf_linux(input_file, output_file, port=2002):
                 '--nodefault'
             ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             
-            # Wait for service to start
-            time.sleep(3)
+            # Wait until it answers (not a fixed sleep: a cold start takes longer than 3 seconds)
+            wait_for_listener(libreoffice_process, port)
 
             responce(f"Progress: 10")
-            
-            # Start conversion with shorter timeout
+
+            # --no-launch: use the LibreOffice above, never start one of unoconv's own (that one never exits)
             process = subprocess.Popen(
-                ['unoconv', 
+                ['unoconv',
                  f'--port={port}',
-                 '--timeout=90',  # Set unoconv timeout
+                 '--no-launch',
+                 '--timeout=30',  # seconds to connect; the listener is already answering
                  '-f', 'pdf',
                  '-o', output_file,
                  input_file
@@ -722,9 +753,14 @@ def convert_xls_to_pdf_linux(input_file, output_file, port=2002):
                 universal_newlines=True
             )
 
-            # Monitor conversion with timeout
-            stdout, stderr = process.communicate(timeout=120)  # 2 minute timeout
-            
+            # Monitor conversion with timeout; a unoconv still running after it is killed, not left behind
+            try:
+                stdout, stderr = process.communicate(timeout=UNOCONV_TIMEOUT_SECONDS)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.communicate()
+                raise
+
             if stderr and "DeprecationWarning" not in stderr:  # Ignore deprecation warnings
                 logging.warning(f"unoconv warning: {stderr}")
             
@@ -735,7 +771,7 @@ def convert_xls_to_pdf_linux(input_file, output_file, port=2002):
             logging.info(f'Successfully converted to PDF: {output_file}')
             return True
 
-        except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as e:
+        except (subprocess.TimeoutExpired, subprocess.CalledProcessError, ListenerNotReady) as e:
             retry_count += 1
             logging.warning(f"Attempt {retry_count} failed: {str(e)}")
             
@@ -887,6 +923,11 @@ conversion_count = 0
 MAX_CONVERSIONS_BEFORE_CLEANUP = 10
 
 def convert_to_pdf(input_file, output_file,port = 2002):
+    """
+    True only when a PDF was written to output_file. The caller (Node, apps/upload ConvertService.convertToPdf)
+    reads the exit code: 0 = converted, anything else = keep the original. Every way this can fail must therefore
+    return False, not just print it.
+    """
 
     input_file = os.path.abspath(input_file)
 
@@ -905,7 +946,7 @@ def convert_to_pdf(input_file, output_file,port = 2002):
 
         responce(f"File not found: {input_file}")
 
-        return
+        return False
 
 
 
@@ -927,9 +968,9 @@ def convert_to_pdf(input_file, output_file,port = 2002):
 
                 convert_doc_to_pdf_windows(input_file, output_file)
 
-            else:
+            elif not convert_xls_to_pdf_linux(input_file, output_file,port):
 
-                convert_xls_to_pdf_linux(input_file, output_file,port)
+                return False
 
         elif file_extension in ['.xls', '.xlsx','.csv']:
 
@@ -939,9 +980,9 @@ def convert_to_pdf(input_file, output_file,port = 2002):
 
                 convert_xls_to_pdf_windows(input_file, output_file)
 
-            else:
+            elif not convert_xls_to_pdf_linux(input_file, output_file,port):
 
-                convert_xls_to_pdf_linux(input_file, output_file,port)
+                return False
 
         elif file_extension in ['.ppt', '.pptx']:
 
@@ -951,9 +992,9 @@ def convert_to_pdf(input_file, output_file,port = 2002):
 
                 convert_ppt_to_pdf_windows(input_file, output_file)
 
-            else:
+            elif not convert_xls_to_pdf_linux(input_file, output_file,port):
 
-                convert_xls_to_pdf_linux(input_file, output_file,port)
+                return False
 
         elif file_extension in ['.jpg', '.jpeg', '.png', '.bmp', '.gif', '.tiff']:
 
@@ -971,11 +1012,24 @@ def convert_to_pdf(input_file, output_file,port = 2002):
 
             responce(f"Unsupported file format: {file_extension}")
 
+            return False
+
     except Exception as e:
 
         responce(f"Error converting {input_file} to PDF: {e}")
 
         sys.exit(1)
+
+    # The converters print their own errors, and some only say so: the PDF on disk is the proof.
+    if not (os.path.isfile(output_file) and os.path.getsize(output_file) > 0):
+
+        responce(f"No PDF was written: {output_file}")
+
+        logging.error(f'No PDF was written: {output_file}')
+
+        return False
+
+    return True
 
 
 
@@ -1042,7 +1096,7 @@ if __name__ == "__main__":
 
         
 
-        convert_to_pdf(sys.argv[1], sys.argv[2], sys.argv[3])
+        sys.exit(0 if convert_to_pdf(sys.argv[1], sys.argv[2], sys.argv[3]) else 1)
 
 
 

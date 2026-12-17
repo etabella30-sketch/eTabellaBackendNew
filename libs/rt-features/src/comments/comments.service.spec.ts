@@ -1,6 +1,6 @@
 import { Logger } from '@nestjs/common';
-import { Caller, DomainEvent, EventDelivery, RowQuery, SpExecutor, SpOutcome } from '@app/api-kernel';
-import { FACT_NOT_VIEWABLE, FACT_PERMISSIONS_SP, FACT_VIEWERS_SQL, FACT_CASE_SQL } from '@app/permissions';
+import { Caller, CaseAccessSwitch, DomainEvent, EventDelivery, RowQuery, SpExecutor, SpOutcome } from '@app/api-kernel';
+import { CASE_OBJECTS_ACCESS_SQL, FACT_NOT_VIEWABLE, FACT_OWNER_SESSION_ASSIGNED_SQL, FACT_PERMISSIONS_SP, FACT_VIEWERS_SQL, FACT_CASE_SQL } from '@app/permissions';
 
 import { COMMENT_NOT_YOURS, COMMENT_NOT_ALLOWED, COMMENTS_FAILED, COMMENTS_SP, COMMENTS_TOPIC, CommentsService } from './comments.service';
 import {
@@ -39,6 +39,10 @@ interface WorldOptions {
   /** Override one SP's outcome (or throw). */
   sp?: Partial<Record<string, SpOutcome<unknown> | (() => never)>>;
   viewers?: readonly string[] | 'failed';
+  /** Task 24 fix round 1 (C1): each recipient's standing for the FACT read rule; default an active member. */
+  team?: Record<string, { bMember?: boolean; bEnded?: boolean; bOwnerAssigned?: boolean; fail?: boolean }>;
+  /** The CASE_ACCESS_SWITCH port: on / off, or not bound at all. Default off (production today). */
+  enforced?: boolean | 'unbound';
 }
 
 function world(opts: WorldOptions = {}) {
@@ -68,6 +72,13 @@ function world(opts: WorldOptions = {}) {
   const rows: RowQuery = {
     rows: async (sql, params) => {
       queries.push([sql, params]);
+      if (sql === CASE_OBJECTS_ACCESS_SQL.fact || sql === FACT_OWNER_SESSION_ASSIGNED_SQL) {
+        const user = (params as unknown[])[0] as string;
+        const t = opts.team?.[user] ?? { bMember: true };
+        if (t.fail) throw new Error('standing down');
+        if (sql === FACT_OWNER_SESSION_ASSIGNED_SQL) return [{ nCaseid: CASE, bOwnerAssigned: t.bOwnerAssigned === true }] as never;
+        return [{ nRefid: CONFORMANCE_FACT, nCaseid: CASE, bAdmin: false, bMember: t.bMember === true, bEnded: t.bEnded === true }] as never;
+      }
       if (opts.viewers === 'failed') throw new Error('viewers down');
       if (sql === FACT_CASE_SQL) return [{ nCaseid: CASE }] as never;
       return (opts.viewers ?? [CONFORMANCE_OWNER, CONFORMANCE_CALLER, CONFORMANCE_OTHER]).map((nUserid) => ({ nUserid })) as never;
@@ -75,7 +86,9 @@ function world(opts: WorldOptions = {}) {
   };
   const published: DomainEvent[] = [];
   const events: EventDelivery = { publish: (e) => void published.push(e) };
-  return { service: new CommentsService(sp, rows, events), calls, queries, published, spNames: () => calls.map((c) => c[0]) };
+  const flag = opts.enforced ?? false;
+  const accessSwitch: CaseAccessSwitch | undefined = flag === 'unbound' ? undefined : { enforced: () => flag };
+  return { service: new CommentsService(sp, rows, events, accessSwitch), calls, queries, published, spNames: () => calls.map((c) => c[0]) };
 }
 
 const manageBody = (over: Record<string, unknown> = {}) => ({ cMsg: 'hello', nFSid: CONFORMANCE_FACT, nMasterid: 'forged', nUserid: 'forged', ...over });
@@ -163,7 +176,12 @@ describe('CommentsService.manage N (add) needs view access to the fact', () => {
     const write = w.calls.find((c) => c[0] === COMMENTS_SP.manage)!;
     expect(write[1]).toEqual({ cMsg: 'hello', nFSid: CONFORMANCE_FACT, nSesid: null, cPermission: 'N', nUserid: CONFORMANCE_CALLER, nMasterid: CONFORMANCE_CALLER });
     expect(write[2]).toBe('realtime');
-    expect(w.queries).toEqual([[FACT_VIEWERS_SQL, [CONFORMANCE_FACT]], [FACT_CASE_SQL, [CONFORMANCE_FACT]]]);
+    // Task 24 fix round 1 (C1): after the viewers, each one's standing (the FACT read rule), then the fact's case.
+    expect(w.queries).toEqual([
+      [FACT_VIEWERS_SQL, [CONFORMANCE_FACT]],
+      ...[CONFORMANCE_OWNER, CONFORMANCE_CALLER, CONFORMANCE_OTHER].map((u) => [CASE_OBJECTS_ACCESS_SQL.fact, [u, [CONFORMANCE_FACT]]]),
+      [FACT_CASE_SQL, [CONFORMANCE_FACT]],
+    ]);
     expect(w.published).toEqual([
       {
         kind: 'message',
@@ -171,7 +189,7 @@ describe('CommentsService.manage N (add) needs view access to the fact', () => {
         data: { type: 'FACT-MESSAGE', nFSid: CONFORMANCE_FACT, nCid: NEW_COMMENT, nUserid: CONFORMANCE_CALLER, cMsg: 'new', cFname: 'Me', recipients: [CONFORMANCE_OWNER, CONFORMANCE_CALLER, CONFORMANCE_OTHER], permission: 'N' },
       },
       { kind: 'notification', template: 'COMMENT-ADDED', toUserIds: [CONFORMANCE_OWNER, CONFORMANCE_OTHER],
-        data: { cTitle: 'New annotation comment', cMsg: 'A comment was added to a shared annotation.', nCaseid: CASE,
+        data: { cTitle: 'New comment on your Mark', cMsg: 'A comment was added to a Mark shared with you.', nCaseid: CASE,
           nFSid: CONFORMANCE_FACT, nRefuserid: CONFORMANCE_CALLER, cEventKey: `comment:${NEW_COMMENT}`,
           jTarget: { type: 'annotation', annotationId: CONFORMANCE_FACT, sourceType: 'F', caseId: CASE } } },
     ]);
@@ -192,6 +210,46 @@ describe('CommentsService.manage N (add) needs view access to the fact', () => {
     expect(refused.published).toEqual([]);
     const failed = world({ sp: { [COMMENTS_SP.manage]: { ok: false, error: 'db said no' } } });
     await expect(failed.service.manage(caller, manageBody(), 'N')).rejects.toMatchObject({ code: 'upstream', message: COMMENTS_FAILED.manage, detail: { error: 'db said no' } });
+  });
+});
+
+describe('CommentsService broadcast audience follows the FACT read rule (Task 24 fix round 1, C1)', () => {
+  const INACTIVE = CONFORMANCE_OTHER;
+  const NEVER = '88888888-8888-4888-8888-888888888888';
+  const ENDED = '99999999-9999-4999-8999-999999999999';
+  const OWN_WORK = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+
+  async function audience(opts: WorldOptions) {
+    const w = world(opts);
+    await w.service.manage(caller, manageBody(), 'N');
+    const message = w.published.find((e) => e.kind === 'message') as any;
+    const note = w.published.find((e) => e.kind === 'notification') as any;
+    return { recipients: message?.data?.recipients, notified: note?.toUserIds ?? [] };
+  }
+
+  it('an inactive member, a never-member share recipient and an ended person (switch on) are not recipients and get no notification; the active member and the own-work owner are', async () => {
+    const got = await audience({
+      enforced: true,
+      viewers: [CONFORMANCE_OWNER, CONFORMANCE_CALLER, INACTIVE, NEVER, ENDED, OWN_WORK],
+      team: { [INACTIVE]: { bMember: false }, [NEVER]: {}, [ENDED]: { bMember: true, bEnded: true }, [OWN_WORK]: { bOwnerAssigned: true } },
+    });
+    expect(got.recipients).toEqual([CONFORMANCE_OWNER, CONFORMANCE_CALLER, OWN_WORK]);
+    expect(got.notified).toEqual([CONFORMANCE_OWNER, OWN_WORK]);
+  });
+
+  it('the access limit follows the switch: with it off an ended member still receives', async () => {
+    const got = await audience({ enforced: false, viewers: [CONFORMANCE_OWNER, ENDED], team: { [ENDED]: { bMember: true, bEnded: true } } });
+    expect(got.recipients).toEqual([CONFORMANCE_OWNER, ENDED]);
+  });
+
+  it('no switch bound: treated as on (comment text fails closed)', async () => {
+    const got = await audience({ enforced: 'unbound', viewers: [CONFORMANCE_OWNER, ENDED], team: { [ENDED]: { bMember: true, bEnded: true } } });
+    expect(got.recipients).toEqual([CONFORMANCE_OWNER]);
+  });
+
+  it('a lookup failure sends to nobody beyond the already-confirmed set', async () => {
+    const got = await audience({ viewers: [CONFORMANCE_OWNER, NEVER, CONFORMANCE_CALLER], team: { [NEVER]: { fail: true } } });
+    expect(got.recipients).toEqual([CONFORMANCE_OWNER, CONFORMANCE_CALLER]);
   });
 });
 

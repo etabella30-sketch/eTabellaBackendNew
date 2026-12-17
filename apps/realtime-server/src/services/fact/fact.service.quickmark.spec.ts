@@ -1,4 +1,5 @@
 import { ForbiddenException } from '@nestjs/common';
+import { CASE_OBJECTS_ACCESS_SQL } from '@app/permissions';
 import { FactService } from './fact.service';
 
 const ME = '11111111-1111-4111-8111-111111111111';
@@ -7,10 +8,20 @@ const HID = '66666666-6666-4666-8666-666666666666';
 const CASE = '33333333-3333-4333-8333-333333333333';
 const SES = '44444444-4444-4444-8444-444444444444';
 
-function build(owner: any = { success: true, data: [{ nUserid: ME }] }) {
+/**
+ * Task 26 (quick-mark deletes; refusals: quick-mark.delete.case-team.spec.ts): the case team rule runs first, here the
+ * caller is an active member of every mark's case (bAdmin: a platform admin, as the SQL reports it).
+ */
+const team = (params: any[], bAdmin: boolean) => ({
+  success: true,
+  data: params[1].map((id: string) => ({ nRefid: id, nCaseid: CASE, bAdmin, bMember: true, bEnded: false })),
+});
+
+function build(owner: any = { success: true, data: [{ nUserid: ME }] }, bAdmin = false) {
   const db = {
     executeRef: jest.fn().mockResolvedValue({ success: true, data: [{ msg: 1 }] }),
-    rowQuery: jest.fn(async(sql:string)=>sql.includes('"QfactLegacyConversion"') ? {success:true,data:[]} : owner),
+    rowQuery: jest.fn(async(sql:string, params:any[] = [])=>sql === CASE_OBJECTS_ACCESS_SQL.quickMark ? team(params, bAdmin)
+      : sql.includes('"QfactLegacyConversion"') ? {success:true,data:[]} : owner),
   };
   return { svc: new FactService(db as any, {} as any), db };
 }
@@ -18,7 +29,7 @@ function build(owner: any = { success: true, data: [{ nUserid: ME }] }) {
 describe('FactService quick marks', () => {
   it('refuses legacy deletion of a converted QFACT without touching its enriched data',async()=>{
     const {svc,db}=build();const lookup=db.rowQuery.getMockImplementation()!;
-    db.rowQuery.mockImplementation(async sql=>sql.includes('"QfactLegacyConversion"')?{success:true,data:[{nFSid:HID}]}:lookup(sql));
+    db.rowQuery.mockImplementation(async (sql, params)=>sql.includes('"QfactLegacyConversion"')?{success:true,data:[{nFSid:HID}]}:lookup(sql, params));
     expect(await svc.deleteHighlights({nHid:HID,nMasterid:ME},'D')).toMatchObject({msg:-1,value:expect.stringContaining('QFACT')});
     expect(db.executeRef).not.toHaveBeenCalled();
   });
@@ -56,7 +67,7 @@ describe('FactService quick marks', () => {
   });
 
   it('a global admin may delete any mark', async () => {
-    const { svc, db } = build({ success: true, data: [{ nUserid: OTHER }] });
+    const { svc, db } = build({ success: true, data: [{ nUserid: OTHER }] }, true);
     await svc.deleteHighlights({ nHid: HID, nMasterid: ME }, 'D', true);
     expect(db.executeRef).toHaveBeenCalled();
   });

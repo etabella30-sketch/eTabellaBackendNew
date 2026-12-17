@@ -5,7 +5,7 @@ const portKeys = {
   authapi: 'PORT_AUTHAPI', coreapi: 'PORT_COREAPI', 'socket-app': 'PORT_SOCKETAPI',
   realtime: 'PORT_REALTIMEAPI', 'realtime-server': 'PORT_REALTIME_SERVERAPI',
   upload: 'PORT_UPLOADAPI', indexapi: 'PORT_INDEXINGAPI', pagination: 'PORT_PAGINATIONAPI',
-  batchfile: 'PORT_BATCHAPI', export: 'PORT_EXPORTAPI', downloadapi: 'PORT_DOWNLOADAPI',
+  export: 'PORT_EXPORTAPI', downloadapi: 'PORT_DOWNLOADAPI',
   download: 'PORT_DOWNLOAD', hyperlink: 'PORT_HYPERLINK', presentation: 'PORT_PRESENTATION',
   sfu: 'PORT_SFU', 'etabella-nest': 'PORT_DEFAULT',
 };

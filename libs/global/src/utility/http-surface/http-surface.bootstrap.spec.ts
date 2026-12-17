@@ -13,7 +13,7 @@ const APPS_DIR = path.resolve(__dirname, '../../../../../apps');
 
 /** Apps whose main.ts installs the shared guard from libs/global. */
 const SHARED_GUARD_APPS = [
-  'authapi', 'batchfile', 'download', 'downloadapi', 'export', 'hyperlink', 'indexapi',
+  'authapi', 'download', 'downloadapi', 'export', 'hyperlink', 'indexapi',
   'pagination', 'presentation', 'sfu', 'upload', 'socket-app', 'realtime',
 ];
 /** Apps that install an app-specific guard of the same kind. */
@@ -52,6 +52,12 @@ function mockNewApp(rootModuleName: string) {
 }
 
 jest.mock('dotenv', () => ({ config: jest.fn() }));
+// Task 24 fix round 1 (I1): main.ts ensures CASE-ACCESS-CHANGED with the Kafka admin before the consumer starts; no
+// broker in a unit test, so the admin is a stub that succeeds (start-up then runs exactly as before).
+jest.mock('kafkajs', () => ({
+  ...jest.requireActual('kafkajs'),
+  Kafka: jest.fn(() => ({ admin: () => ({ connect: async () => undefined, createTopics: async () => true, disconnect: async () => undefined }) })),
+}));
 jest.mock('@nestjs/swagger', () => ({
   ...jest.requireActual('@nestjs/swagger'),
   SwaggerModule: { createDocument: jest.fn(() => ({})), setup: jest.fn() },

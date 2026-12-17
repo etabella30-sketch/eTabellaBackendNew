@@ -1,7 +1,7 @@
 import { IsItUUID } from "@app/global/decorator/is-uuid-nullable.decorator";
 import { ApiProperty } from "@nestjs/swagger";
 import { Transform } from "class-transformer";
-import { IsArray, IsNotEmpty, IsNumber, IsOptional, IsString, isNumber, isString } from "class-validator";
+import { IsArray, IsNotEmpty, IsNumber, IsOptional, IsString, MaxLength, isNumber, isString } from "class-validator";
 
 export class CaseLSReq {
   @IsItUUID()
@@ -87,9 +87,11 @@ export class ScanPaginationReq {
 
 export class dwdpathReq {
 
-  @ApiProperty({ example: '', description: 'is apply to all', required: true })
+  @ApiProperty({ example: 'doc/case<nCaseid>/Pagination_<epoch ms>.xlsx', description: 'The cPath GET caseactivity/downlaodscan_paginate returned', required: true })
   @IsString()
-  cPath?: string;
+  @IsNotEmpty()
+  @MaxLength(200)
+  cPath: string;
 
   @IsItUUID()
   nMasterid?: string;

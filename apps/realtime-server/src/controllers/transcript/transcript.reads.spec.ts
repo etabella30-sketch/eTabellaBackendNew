@@ -3,7 +3,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { ForbiddenException } from '@nestjs/common';
 import { SESSION_ACCESS_SQL } from '../../events/realtime-socket-access';
-import { CASE_SESSIONS_AUDIENCE_SQL, SESSIONS_ACCESS_BATCH_SQL } from '../../services/session/session-access-gate';
+import { CASE_SESSIONS_AUDIENCE_SQL, CASE_SESSIONS_SCOPE_SQL, SESSIONS_ACCESS_BATCH_SQL } from '../../services/session/session-access-gate';
 import {
   TRANSCRIPT_SESSION_BY_ID_SQL,
   TRANSCRIPT_SESSIONS_BY_PATH_SQL,
@@ -212,6 +212,8 @@ describe('transcript/* RT Production pickers', () => {
     const db = {
       rowQuery: jest.fn(async (text: string, params: any[]) => {
         if (text === CASE_SESSIONS_AUDIENCE_SQL) return { success: true, data: params[0] === MY_CASE && params[1] === ME ? [{ '?column?': 1 }] : [] };
+        // Task 31 (N1 on session_combo): ME is an active member of MY_CASE.
+        if (text === CASE_SESSIONS_SCOPE_SQL) return { success: true, data: [{ bMember: params[0] === MY_CASE && params[1] === ME, aAssigned: [] }] };
         throw new Error(`unexpected query: ${text}`);
       }),
       executeRef: jest.fn(async () => ({ success: true, data: SECRET })),

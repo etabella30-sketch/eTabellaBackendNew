@@ -1,0 +1,6 @@
+# Isolated-stack TEST image of coreapi (case users import / export, Task 3, 2026-12-10): etabella-coreapi-pagfiles:20261207
+# (s3cmd included) with main.js of `nest build coreapi` from the worktree D:/sec0/be-bulkadd, branch
+# feat/case-members-bulk-add-2026-12-10. Not a release build.
+# Build: see build-bulkadd-image.sh next to this file. The build context holds only this file and main.js.
+FROM etabella-coreapi-pagfiles:20261207
+COPY main.js /usr/src/app/main.js

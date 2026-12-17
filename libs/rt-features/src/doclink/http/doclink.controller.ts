@@ -10,6 +10,7 @@ import { Caller, CallerGuard, CaseScopeGuard, DomainErrorFilter, MarkWrite, Rout
 
 import { DocLinkDetailQuery, DocLinkIdBody, DocLinkInsertBody } from '../dto/doclink.dto';
 import { DOCLINK_OPS, DocLinkInsertAnswer, DocLinkOperations } from '../doclink.operations';
+import { CaseAccessAssignmentRoute } from '@app/permissions';
 
 /** The manifest ids of the rows this controller serves (box and cloud). */
 export const DOCLINK_BOX_ROUTE_IDS = Object.freeze(['doclink.insert', 'doclink.delete', 'doclink.detail']);
@@ -46,12 +47,14 @@ export class DocLinkController {
   @Post('docdelete')
   @RouteId('doclink.delete')
   @MarkWrite({ kind: 'D', op: 'delete', idFrom: 'body.nDocid' })
+  @CaseAccessAssignmentRoute('own DocLinks: the B1 own-work rule decides (teamReadableDocLinkIds / assertCanChangeCaseObjectsAsTeam)')
   remove(@Caller() caller: Caller, @Body() body: DocLinkIdBody): Promise<unknown> {
     return this.operations.remove(caller, body);
   }
 
   @Get('docdetail')
   @RouteId('doclink.detail')
+  @CaseAccessAssignmentRoute('own DocLinks: the B1 own-work rule decides (teamReadableDocLinkIds / assertCanChangeCaseObjectsAsTeam)')
   detail(@Caller() caller: Caller, @Query() query: DocLinkDetailQuery): Promise<unknown> {
     return this.operations.detail(caller, query);
   }

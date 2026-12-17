@@ -1,3 +1,6 @@
+import { ACT } from '@app/global/utility/module-permission/activity-keys';
+import { VIEW_CASE_KEY } from '@app/global/utility/module-permission/case-keys';
+
 /**
  * Dashboard "Activity feed": what happened recently across the caller's cases
  * (eTabella angular 21 docs/dashboard-activity-feed-plan.md).
@@ -28,10 +31,15 @@
  */
 export const ACTIVITY_FEED = `
 WITH RECURSIVE my_cases AS (
-  SELECT DISTINCT c."nCaseid", c."cCasename"
-  FROM "TeamRelation" t
-  JOIN "CaseMaster" c ON c."nCaseid" = t."nCaseid"
-  WHERE t."nUserid" = $1::uuid AND t."cStatus" = 'A' AND NOT coalesce(c."isArchived", false)
+  SELECT e."nCaseid", e."cCasename" FROM (
+    SELECT DISTINCT c."nCaseid", c."cCasename"
+    FROM "TeamRelation" t
+    JOIN "CaseMaster" c ON c."nCaseid" = t."nCaseid"
+    WHERE t."nUserid" = $1::uuid AND t."cStatus" = 'A' AND NOT coalesce(c."isArchived", false) AND NOT public.et_case_access_ended(t."nUserid", t."nCaseid")
+  ) e
+  -- Activity and notifications card D6 (a): only cases where View case activity and View case are on.
+  WHERE public.et_my_case_allows(e."nCaseid", $1::uuid, '${ACT.VIEW}')
+    AND public.et_my_case_allows(e."nCaseid", $1::uuid, '${VIEW_CASE_KEY}')
 ), since AS (
   SELECT (now() - make_interval(days => $5::int)) AT TIME ZONE current_setting('TimeZone') AS ts
 ), denied_folders AS (

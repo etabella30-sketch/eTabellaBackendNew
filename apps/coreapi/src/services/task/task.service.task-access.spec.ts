@@ -3,6 +3,7 @@ import { TaskService } from './task.service';
 import { TaskController } from '../../controllers/task/task.controller';
 import {
     TASK_ACCESS_SQL,
+    TASK_ASSIGNABLE_SQL,
     TASK_CREATE_ACCESS_SQL,
     requestedAssigneeIds,
     sameAssignees,
@@ -19,7 +20,7 @@ const NEW_TASK = '88888888-8888-4888-8888-888888888888';
 /** TASK_ACCESS_SQL answers for (TASK, ME). jAssignees: the task's current assignees. */
 const row = (over: Record<string, any>) => ({
     success: true,
-    data: [{ bAdmin: false, bMember: true, bCreator: false, bAssignee: false, jAssignees: [PEER], ...over }],
+    data: [{ bAdmin: false, bMember: true, bCreator: false, bAssignee: false, jAssignees: [PEER], nCaseid: CASE, ...over }],
 });
 const ACCESS = {
     creator: row({ bCreator: true }),
@@ -61,9 +62,12 @@ function build(access: any = ACCESS.creator, create: any = CREATE.allowed) {
             if (SP_RESULT[name]) return SP_RESULT[name];
             throw new Error(`unexpected SP ${name}`);
         }),
-        rowQuery: jest.fn(async (text: string) => {
+        rowQuery: jest.fn(async (text: string, params: any[] = []) => {
             if (text === TASK_ACCESS_SQL) return access;
             if (text === TASK_CREATE_ACCESS_SQL) return create;
+            // Workspace card W1: everyone this file assigns shares the caller's team (the team rule has its own spec,
+            // task.service.assignee-team.spec.ts).
+            if (text === TASK_ASSIGNABLE_SQL) return { success: true, data: (params[2] as string[]).map((nUserid) => ({ nUserid })) };
             throw new Error('unexpected query');
         }),
     };
@@ -320,9 +324,11 @@ describe('coreapi task routes: who may see and change a task (task-access.ts)', 
 
         it('taskAccess: rights by role', async () => {
             const read = async (r: any) => taskAccess({ rowQuery: jest.fn(async () => r) } as any, ME, TASK);
-            expect(await read(ACCESS.creator)).toEqual({ view: true, status: true, edit: true, assign: true, delete: true, assignees: [PEER] });
-            expect(await read(ACCESS.assignee)).toEqual({ view: true, status: true, edit: true, assign: false, delete: false, assignees: [PEER, ME] });
-            expect(await read(ACCESS.admin)).toEqual({ view: true, status: true, edit: true, assign: true, delete: true, assignees: [PEER] });
+            expect(await read(ACCESS.creator)).toEqual({ view: true, status: true, edit: true, assign: true, delete: true, assignees: [PEER], nCaseid: CASE });
+            expect(await read(ACCESS.assignee)).toEqual({ view: true, status: true, edit: true, assign: false, delete: false, assignees: [PEER, ME], nCaseid: CASE });
+            expect(await read(ACCESS.admin)).toEqual({ view: true, status: true, edit: true, assign: true, delete: true, assignees: [PEER], nCaseid: CASE });
+            expect(await read(row({ bCreator: true, nCaseid: CASE.toUpperCase() }))).toEqual(expect.objectContaining({ nCaseid: CASE }));
+            expect(await read(row({ bCreator: true, nCaseid: null }))).toEqual(expect.objectContaining({ nCaseid: null }));
             for (const r of [ACCESS.member, ACCESS.outsider, ACCESS.exCreator, ACCESS.exAssignee, ACCESS.missing]) {
                 expect(await read(r)).toEqual(expect.objectContaining({ view: false, status: false, edit: false, assign: false, delete: false }));
             }

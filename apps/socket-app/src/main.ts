@@ -1,7 +1,8 @@
 import { NestFactory } from '@nestjs/core';
 import { SocketAppModule } from './socket-app.module';
 import { ValidationPipe } from '@nestjs/common';
-import { createKafkaOptions } from '@app/global/utility/kafka/kafka.config';
+import { startKafkaConsumer } from '@app/global/utility/kafka/kafka-topics';
+import { CASE_ACCESS_CHANGED_TOPIC } from '@app/global/case-access';
 import * as cookieParser from 'cookie-parser';
 import * as dotenv from 'dotenv';
 dotenv.config({ path: `.env.${process.env.NODE_ENV ? process.env.NODE_ENV : 'development'}` });
@@ -37,9 +38,8 @@ async function bootstrap() {
   ));
 
 
-  app.connectMicroservice(createKafkaOptions('socket-group'));
-  
-  await app.startAllMicroservices();
+  // Task 24 fix round 1 (I1): a missing CASE-ACCESS-CHANGED topic must not stop start-up.
+  await startKafkaConsumer(app, 'socket-group', [CASE_ACCESS_CHANGED_TOPIC]);
   app.use(cookieParser());
 
   // Enable CORS

@@ -10,7 +10,7 @@
 import { DynamicModule, Module, Type } from '@nestjs/common';
 
 import { DOCUMENTS_OPS, DocumentsOperations } from '../documents.operations';
-import { DOCUMENTS_OPTIONS, DocumentsOptions } from '../documents.service';
+import { DOCUMENTS_OPTIONS, DocumentLinkSigner, DocumentsOptions } from '../documents.service';
 import { DocumentsController } from './documents.controller';
 
 export interface DocumentsHttpOptions {
@@ -18,12 +18,14 @@ export interface DocumentsHttpOptions {
   readonly operations: Type<DocumentsOperations>;
   /** DocumentsOptions.fileAccessGuard for the live executor (ignored by a relay). Default off, as coreapi's env flag. */
   readonly fileAccessGuard?: boolean;
+  /** DocumentsOptions.linkSigner (DOC_SIGNED_URLS, signed-doc-links plan Phase 2). Default none; a relay has none. */
+  readonly linkSigner?: DocumentLinkSigner | null;
 }
 
 @Module({})
 export class DocumentsHttpModule {
   static register(options: DocumentsHttpOptions): DynamicModule {
-    const documentsOptions: DocumentsOptions = { fileAccessGuard: options.fileAccessGuard === true };
+    const documentsOptions: DocumentsOptions = { fileAccessGuard: options.fileAccessGuard === true, linkSigner: options.linkSigner ?? null };
     return {
       module: DocumentsHttpModule,
       controllers: [DocumentsController],

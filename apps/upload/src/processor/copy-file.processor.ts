@@ -1,21 +1,30 @@
-import { Processor, Process } from '@nestjs/bull';
-import { Job } from 'bull';
+import { Processor, Process, InjectQueue } from '@nestjs/bull';
+import { Job, Queue } from 'bull';
 import { filecopyService } from '../services/filecopy/filecopy.service';
+import { OCR_HANDOFF_OPTIONS, UploadOcrJob } from '../services/ocr/ocr-handoff';
 
 
 @Processor('filecopy-process')
 export class FileCopyProcessor {
 
-  constructor(private readonly fileService: filecopyService) { }
+  constructor(private readonly fileService: filecopyService,
+    @InjectQueue('fileocr-process') private readonly fileocrQueue: Queue) { }
 
+  /**
+   * Copies an uploaded file to storage. When OCR was asked for on upload (job.data.ocr, OCR plan item 2f), its start
+   * is queued after the copy, because the OCR worker reads the stored copy. The finished copy is saved on the job
+   * first, so a retry after a failed queueing does not store the file a second time.
+   */
   @Process({ concurrency: 2 })
   async handleCopyFile(job: Job) {
-
-
     const { cPath, converttype, nBundledetailid, nUPid } = job.data;
-    const copied = await this.fileService.copyFile(cPath, converttype, null, nBundledetailid, null, null, null, nUPid);
-    if (copied !== true) throw new Error('File storage copy failed');
-
+    const ocr: UploadOcrJob | undefined = job.data.ocr;
+    if (!job.data.copied) {
+      const copied = await this.fileService.copyFile(cPath, converttype, null, nBundledetailid, null, null, null, nUPid);
+      if (copied !== true) throw new Error('File storage copy failed');
+      if (ocr) await job.update({ ...job.data, copied: true });
+    }
+    if (ocr) await this.fileocrQueue.add(ocr, OCR_HANDOFF_OPTIONS);
   }
 
   @Process({ name: 'document-notification', concurrency: 2 })

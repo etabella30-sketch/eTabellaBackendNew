@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { APP_INTERCEPTOR } from '@nestjs/core';
+import { CaseAccessCacheEventsController, CaseAccessInterceptor, CaseAccessModule } from '@app/global/case-access';
 import { CaseSaveTransactionInterceptor } from '@app/global/interceptor/case-save-transaction.interceptor';
 import { ScheduleModule } from '@nestjs/schedule';
 import { CloudPlatformModule, LegacyEnvelope } from '@app/platform-cloud';
@@ -15,6 +16,7 @@ import { TeamSetupModule } from './modules/team/team-setup.module';
 import { BundleCreationModule } from './modules/bundle/bundle-creation.module';
 import { PermissionModule } from './modules/permission/permission.module';
 import { AdminDashboardModule } from './modules/admin-dashboard/admin-dashboard.module';
+import { ProcessesModule } from './modules/processes/processes.module';
 import { UserDashboardModule } from './modules/user-dashboard/user-dashboard.module';
 import { TicketModule } from './modules/ticket/ticket.module';
 import { UploadModule } from './modules/upload/upload.module';
@@ -35,9 +37,14 @@ import { CommentsModule } from './modules/comments/comments.module';
 import { MaintenanceModule } from './modules/maintenance/maintenance.module';
 import { RtDemoModule } from './modules/rt-demo/rt-demo.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
+import { DraftRecoveryModule } from './modules/draft-recovery/draft-recovery.module';
+import { CaseOverviewModule } from './modules/case-overview/case-overview.module';
+import { OcrModule } from './modules/ocr/ocr.module';
+import { DocDeleteModule } from './modules/docdelete/docdelete.module';
 @Module({
   imports: [
     // KafkaSharedModule,
+    CaseAccessModule,
     // KafkaModule.register('etabella-batch', 'batch-group'),
     ScheduleModule.forRoot(),
     // The kernel ports of the shared features (@app/rt-features) over this app's DbService; failures of a moved
@@ -45,8 +52,9 @@ import { NotificationsModule } from './modules/notifications/notifications.modul
     CloudPlatformModule.forRoot({ envelope: new LegacyEnvelope({ legacyShape: { ...TEAM_USERS_LEGACY_SHAPES, ...DOCLINK_LEGACY_SHAPES, ...CODE_TABLE_LEGACY_SHAPES, ...COMMENTS_LEGACY_SHAPES } }) }),
     UserDashboardModule, AdminDashboardModule, GlobalModule, CaseModule, TeamSetupModule, BundleCreationModule, PermissionModule, TicketModule, UploadModule,
     IndividualModule, CommonModule, ContactModule, NavigationModule, WorkspaceModule, CaseactivityModule, HelpcenterModule, MarknevModule, CommentsModule,
-    MaintenanceModule, RtDemoModule, NotificationsModule],
-  controllers: [CoreapiController],
-  providers: [CoreapiService, { provide: APP_INTERCEPTOR, useClass: CaseSaveTransactionInterceptor }],
+    MaintenanceModule, RtDemoModule, NotificationsModule, DraftRecoveryModule, ProcessesModule, CaseOverviewModule, OcrModule, DocDeleteModule],
+  // Task 30 fix round 1 (I2): CASE-ACCESS-CHANGED drops this process's cached case-access answers at once.
+  controllers: [CoreapiController, CaseAccessCacheEventsController],
+  providers: [CoreapiService, { provide: APP_INTERCEPTOR, useClass: CaseAccessInterceptor }, { provide: APP_INTERCEPTOR, useClass: CaseSaveTransactionInterceptor }],
 })
 export class CoreapiModule { }
