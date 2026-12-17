@@ -22,17 +22,9 @@ import platform
 
 import subprocess
 
-import extract_msg
-
-from PIL import Image
-
-from reportlab.lib.pagesizes import letter
-
-from reportlab.pdfgen import canvas
-
-from reportlab.lib.units import inch
-
-import html2text
+# Pillow, reportlab, extract_msg and html2text are imported by the converters that use them, not here: a library
+# that only e-mail files need must not stop Office files and images from converting (html2text was missing on
+# production on 2026-12-16 and every conversion failed on this import).
 
 import time
 
@@ -43,8 +35,6 @@ from datetime import datetime, timedelta
 import logging
 
 import socket
-from reportlab.pdfgen import canvas
-from reportlab.lib.pagesizes import letter
 
 
 
@@ -423,7 +413,11 @@ def convert_ppt_to_pdf_windows(input_file, output_file):
 
 def convert_img_to_pdf(input_file, output_file):
 
-    try:        
+    try:
+
+        from PIL import Image
+        from reportlab.lib.pagesizes import letter
+        from reportlab.pdfgen import canvas
 
         responce(f"Progress: 10")
 
@@ -479,7 +473,13 @@ def convert_msg_to_pdf(input_file, output_file):
 
     try:
 
-        responce(f"Progress: 0")        
+        import extract_msg
+        import html2text
+        from reportlab.lib.pagesizes import letter
+        from reportlab.lib.units import inch
+        from reportlab.pdfgen import canvas
+
+        responce(f"Progress: 0")
 
         # Load the .msg file
 
@@ -887,6 +887,11 @@ conversion_count = 0
 MAX_CONVERSIONS_BEFORE_CLEANUP = 10
 
 def convert_to_pdf(input_file, output_file,port = 2002):
+    """
+    True only when a PDF was written to output_file. The caller (Node, apps/upload ConvertService.convertToPdf)
+    reads the exit code: 0 = converted, anything else = keep the original. Every way this can fail must therefore
+    return False, not just print it.
+    """
 
     input_file = os.path.abspath(input_file)
 
@@ -905,7 +910,7 @@ def convert_to_pdf(input_file, output_file,port = 2002):
 
         responce(f"File not found: {input_file}")
 
-        return
+        return False
 
 
 
@@ -927,9 +932,9 @@ def convert_to_pdf(input_file, output_file,port = 2002):
 
                 convert_doc_to_pdf_windows(input_file, output_file)
 
-            else:
+            elif not convert_xls_to_pdf_linux(input_file, output_file,port):
 
-                convert_xls_to_pdf_linux(input_file, output_file,port)
+                return False
 
         elif file_extension in ['.xls', '.xlsx','.csv']:
 
@@ -939,9 +944,9 @@ def convert_to_pdf(input_file, output_file,port = 2002):
 
                 convert_xls_to_pdf_windows(input_file, output_file)
 
-            else:
+            elif not convert_xls_to_pdf_linux(input_file, output_file,port):
 
-                convert_xls_to_pdf_linux(input_file, output_file,port)
+                return False
 
         elif file_extension in ['.ppt', '.pptx']:
 
@@ -951,9 +956,9 @@ def convert_to_pdf(input_file, output_file,port = 2002):
 
                 convert_ppt_to_pdf_windows(input_file, output_file)
 
-            else:
+            elif not convert_xls_to_pdf_linux(input_file, output_file,port):
 
-                convert_xls_to_pdf_linux(input_file, output_file,port)
+                return False
 
         elif file_extension in ['.jpg', '.jpeg', '.png', '.bmp', '.gif', '.tiff']:
 
@@ -971,11 +976,24 @@ def convert_to_pdf(input_file, output_file,port = 2002):
 
             responce(f"Unsupported file format: {file_extension}")
 
+            return False
+
     except Exception as e:
 
         responce(f"Error converting {input_file} to PDF: {e}")
 
         sys.exit(1)
+
+    # The converters print their own errors, and some only say so: the PDF on disk is the proof.
+    if not (os.path.isfile(output_file) and os.path.getsize(output_file) > 0):
+
+        responce(f"No PDF was written: {output_file}")
+
+        logging.error(f'No PDF was written: {output_file}')
+
+        return False
+
+    return True
 
 
 
@@ -1042,7 +1060,7 @@ if __name__ == "__main__":
 
         
 
-        convert_to_pdf(sys.argv[1], sys.argv[2], sys.argv[3])
+        sys.exit(0 if convert_to_pdf(sys.argv[1], sys.argv[2], sys.argv[3]) else 1)
 
 
 
