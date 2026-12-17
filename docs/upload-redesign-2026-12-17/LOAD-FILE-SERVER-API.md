@@ -99,7 +99,7 @@ or row count) before the first one was confirmed replaces it (a new version); af
 | Status | When | `message` |
 |---|---|---|
 | 404 | switch off | - |
-| 401 | not signed in | - |
+| 403 | not signed in: no token or a token that is not valid ("A token is required for authentication"; the shared sign-in check answers 403, not 401; checked live 12-17) | the page cannot send anything without a sign-in |
 | 400 | an unknown field (body or row), a bad id, a value too long, a duplicate row number, a file not of this upload, a path inside a file that is not a ZIP | the words name the row, e.g. *Row 12: Tab can have at most 50 characters.* / *Row 12: the file is not in this upload.* |
 | 403 | no access to the case / batch / section, upload not allowed, access limit | *You are not permitted to use this case* (and the existing upload-permission words) |
 | 403 | **not a Case Admin of this case and not a Super Admin** | *Only a Case Admin of this case or a Super Admin can have the details of a load file written by the server.* |
