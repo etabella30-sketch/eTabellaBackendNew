@@ -46,6 +46,22 @@ const records = {
 };
 const db = { rowQuery: jest.fn(async (..._args: any[]) => ({ success: true, data: [] })) };
 
+/**
+ * What the real JwtMiddleware does to every request before the upload app's pipes see it (libs/global jwt.middleware.ts):
+ * it writes the token user into body.nMasterid and query.nMasterid. The upload module applies it before
+ * UploadCallerMiddleware; leaving it out of the harness hid a 400 on every real cancel-remaining (2026-12-17).
+ */
+const jwtLikeMiddleware = (req: any, _res: any, next: () => void) => {
+  const token = String(req.headers?.authorization ?? '').replace(/^Bearer\s+/i, '');
+  try {
+    const decoded: any = jwt.verify(token, SECRET);
+    if (req.body == null) req.body = {};
+    req.body.nMasterid = decoded.userId;
+    if (req.query) req.query.nMasterid = decoded.userId;
+  } catch { /* UploadCallerMiddleware answers 401 */ }
+  next();
+};
+
 @Module({
   controllers: [UploadRecordsController],
   providers: [
@@ -59,7 +75,7 @@ const db = { rowQuery: jest.fn(async (..._args: any[]) => ({ success: true, data
 })
 class HarnessModule implements NestModule {
   configure(consumer: MiddlewareConsumer) {
-    consumer.apply(UploadCallerMiddleware).forRoutes(UploadRecordsController);
+    consumer.apply(jwtLikeMiddleware, UploadCallerMiddleware).forRoutes(UploadRecordsController);
   }
 }
 
@@ -100,9 +116,16 @@ describe('upload records routes over HTTP', () => {
     expect(records.markEnded).toHaveBeenCalledWith(expect.objectContaining({ nMasterid: USER, jUDids: [UD], cReason: 'Wrong folder', cSource: 'upload-page' }));
   });
 
+  it('the nMasterid the sign-in check writes into every body is accepted; a caller cannot name someone else', async () => {
+    records.enabled = true;
+    records.markEnded.mockClear();
+    const res = await cancel({ nCaseid: CASE, nUPid: UP, jUDids: [UD], nMasterid: '99999999-9999-4999-8999-999999999999' });
+    expect(res.status).not.toBe(400);
+    for (const [arg] of records.markEnded.mock.calls) expect(arg.nMasterid).toBe(USER);
+  });
+
   it('an unknown field, a bad source or a bad id: 400', async () => {
     records.enabled = true;
-    expect((await cancel({ nCaseid: CASE, nUPid: UP, nMasterid: USER })).status).toBe(400);
     expect((await cancel({ nCaseid: CASE, nUPid: UP, cSource: 'cleaner' })).status).toBe(400);
     expect((await cancel({ nCaseid: 'x', nUPid: UP })).status).toBe(400);
     expect(records.markEnded).not.toHaveBeenCalled();
