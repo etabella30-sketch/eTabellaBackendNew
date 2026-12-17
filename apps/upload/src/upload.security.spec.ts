@@ -29,6 +29,7 @@ import { ProfileService } from './services/profile/profile.service';
 import { HelpcenterService } from './services/helpcenter/helpcenter.service';
 import { filecopyService } from './services/filecopy/filecopy.service';
 import { withActiveAccountCache } from '@app/global/middleware/account-status.testing';
+import { UploadCancelService } from './services/upload-records/upload-cancel.service';
 
 // A real Nest HTTP app built from the upload app's own controller list, its own multer registration
 // (UploadModule's MulterModule.register) and its own UploadModule.configure() (the JwtMiddleware
@@ -61,6 +62,12 @@ const rds = {
     getChunkArray: jest.fn(async () => []),
     setChunkArray: jest.fn(async () => undefined),
     pushAndTrimList: jest.fn(async () => undefined),
+    // SET NX EX, as Redis: true only for the first caller (complete-upload claims an upload once, P0-F2)
+    setValueIfAbsent: jest.fn(async (key: string, value: string) => {
+        if (redisValues.has(key)) return false;
+        redisValues.set(key, value);
+        return true;
+    }),
     countInc: jest.fn(async () => 1),
     deleteChunks: jest.fn(async () => undefined),
 };
@@ -89,6 +96,7 @@ const CONFIG: Record<string, string> = {
 const config = { get: (key: string) => CONFIG[key] };
 const logs = { info: jest.fn(), error: jest.fn(), warn: jest.fn(), report: jest.fn(), log: jest.fn() };
 const s3 = { copyFile: jest.fn(async () => true) };
+const cancelService = { cancelRemaining: jest.fn() };
 const exportsService = { generateExport: jest.fn(async () => ({ msg: 1 })), deleteFiles: jest.fn(async () => ({ msg: 1 })) };
 const convertService = { fileConvert: jest.fn(async () => ({})), convertfile_multi: jest.fn(async () => ({})), getQueueLength: jest.fn(async () => 0) };
 const emailService = { emailParse: jest.fn(async () => ({})), getSignedUrl: jest.fn(async () => 'signed') };
@@ -111,6 +119,7 @@ const multerImport = (Reflect.getMetadata('imports', UploadModule) as any[]).fin
         { provide: LogService, useValue: logs },
         { provide: UtilityService, useValue: { emit: jest.fn(), getUploadUser: jest.fn(async () => []) } },
         { provide: QueueManageService, useValue: {} },
+        { provide: UploadCancelService, useValue: cancelService },
         { provide: filecopyService, useValue: s3 },
         { provide: ExportsService, useValue: exportsService },
         { provide: ConvertService, useValue: convertService },
@@ -233,7 +242,7 @@ describe('upload app: sign-in on every route, and every upload path kept in plac
             }
             for (const fn of [
                 ...Object.values(exportsService), ...Object.values(convertService),
-                ...Object.values(emailService), ...Object.values(ocrService),
+                ...Object.values(emailService), ...Object.values(ocrService), cancelService.cancelRemaining,
                 s3.copyFile, rds.pushAndTrimList, rds.setChunkObject, queues['sequence-file-merge'].add,
             ]) {
                 expect(fn).not.toHaveBeenCalled();
@@ -366,9 +375,10 @@ describe('upload app: sign-in on every route, and every upload path kept in plac
         it('a legit status still answers and makes the case folder', async () => {
             const res = await status('/upload/status', legit);
             expect(res.status).toBe(200);
-            expect(res.body).toEqual({ max: 0, msg: 1 });
+            expect(res.body).toEqual({ max: 0, msg: 1, parts: [] });
             expect(tree(work)).toEqual(['assets', 'assets/doc', `assets/doc/case${CASE}`]);
-            expect(rds.setChunkObject).toHaveBeenCalledWith(LEGACY_ID, expect.objectContaining({ path: legit.cPath }));
+            // the path the upload will be joined into is the one in its owner record (item 4: no group-join record any more)
+            expect(JSON.parse(redisValues.get(`upload-owner/${LEGACY_ID}`)!)).toEqual(expect.objectContaining({ p: legit.cPath }));
         });
 
         it.each([
@@ -384,13 +394,18 @@ describe('upload app: sign-in on every route, and every upload path kept in plac
         ])('%s refuses %j with 400 and records / makes nothing', async (url, override) => {
             const res = await status(url, { ...legit, ...override });
             expect(res.status).toBe(400);
-            expect(rds.setChunkObject).not.toHaveBeenCalled();
+            expect([...redisValues.keys()].filter((k) => k.startsWith('upload-owner/'))).toEqual([]);
             expect(logs.info).not.toHaveBeenCalled();
             expect(tree(work)).toEqual([]);
         });
     });
 
     describe('complete-upload (the merged document name)', () => {
+        // Phase 1, item 4: an upload is completed from its parts on disk.
+        const holdPart = (identifier: string, text: string) => {
+            fs.mkdirSync(path.join('assets', 'upload-chunks', identifier), { recursive: true });
+            fs.writeFileSync(path.join('assets', 'upload-chunks', identifier, '0'), text);
+        };
         const body = {
             identifier: LEGACY_ID, nUPid: UPID, nCaseid: CASE, name: 'file_123', filetype: 'PDF',
             cFilename: 'Exhibit 12.pdf', totalChunks: 1, filesize: 11,
@@ -400,6 +415,7 @@ describe('upload app: sign-in on every route, and every upload path kept in plac
             await http().get('/upload/status').set(bearer())
                 .query({ identifier: LEGACY_ID, nUPid: UPID, nCaseid: CASE, cPath: `doc/case${CASE}/file_123.PDF`, cTotal: '1' })
                 .expect(200);
+            holdPart(LEGACY_ID, 'chunk-bytes');
             const res = await http().post('/upload/complete-upload').set(bearer()).send(body);
             expect(res.status).toBe(201);
             expect(res.body).toEqual({ msg: 1, value: 'Merge started...' });
@@ -413,6 +429,7 @@ describe('upload app: sign-in on every route, and every upload path kept in plac
             await http().get('/realtime-upload/status').set(bearer())
                 .query({ identifier: VENUE_ID, nUPid: '0', nCaseid: VENUE_CASE, cPath: `doc/case${VENUE_CASE}/s_9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f.txt`, cTotal: '1' })
                 .expect(200);
+            holdPart(VENUE_ID, 'day 1');
             const res = await http().post('/realtime-upload/complete-upload').set(bearer()).send({
                 nUDid: 0, nUPid: 0, identifier: VENUE_ID, totalChunks: 1, nCaseid: VENUE_CASE, filetype: 'txt', filesize: 5,
                 name: 's_9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f', nSectionid: 0, nBundleid: 0, nBundledetailid: 0, cFilename: 'day1.txt',

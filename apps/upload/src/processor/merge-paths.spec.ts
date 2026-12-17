@@ -102,6 +102,7 @@ describe('merge processors keep every read, append and delete in place', () => {
                 new UploadService(config as any), verify as any, fsService as any, config as any, fileInfo, rds as any, logs as any,
                 queues.unzip as any, utility as any, queues.copy as any, queues.snap as any, queues.ocr as any,
                 queues.convert as any, queues.email as any, queues.delete as any,
+                { storeReplacement: jest.fn(async () => true) } as any,
             );
         };
         const job = (data: Record<string, unknown>) => ({

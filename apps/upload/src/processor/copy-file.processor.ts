@@ -20,7 +20,11 @@ export class FileCopyProcessor {
     const { cPath, converttype, nBundledetailid, nUPid } = job.data;
     const ocr: UploadOcrJob | undefined = job.data.ocr;
     if (!job.data.copied) {
-      const copied = await this.fileService.copyFile(cPath, converttype, null, nBundledetailid, null, null, null, nUPid);
+      // stored: a replacement put in storage and checked before its document was switched (Safe Replace); the
+      // after-copy work still runs, the file is not sent to storage a second time.
+      const copied = job.data.stored
+        ? await this.fileService.copyFile(cPath, converttype, null, nBundledetailid, null, null, null, nUPid, null, null, false, true)
+        : await this.fileService.copyFile(cPath, converttype, null, nBundledetailid, null, null, null, nUPid);
       if (copied !== true) throw new Error('File storage copy failed');
       if (ocr) await job.update({ ...job.data, copied: true });
     }

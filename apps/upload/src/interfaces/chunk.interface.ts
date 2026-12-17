@@ -5,7 +5,10 @@ import { IsItUUID } from "@app/global/decorator/is-uuid-nullable.decorator";
 
 export class ChunkStatus {
     max: number;
+    parts?: number[];
     msg: number;
+    /** D2: until when the server keeps the parts (ISO time); absent when it holds nothing for the upload. */
+    expiresAt?: string;
 }
 
 export class ChunkStatusReq {
@@ -33,6 +36,12 @@ export class ChunkStatusReq {
 
     @IsItUUID()
     nMasterid?: string;
+
+    /** Upload records (2026-12-17): the upload file this identifier uploads; used only when UPLOAD_RECORDS_ENABLED is on. */
+    @ApiProperty({ required: false, description: 'Upload file (UploadDetail) of this upload; optional' })
+    @IsItUUID()
+    @IsOptional()
+    nUDid?: string;
 }
 
 export class UploadResponce {

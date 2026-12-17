@@ -1,6 +1,7 @@
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import * as fs from 'fs';
 import * as path from 'path';
+import { randomBytes } from 'crypto';
 import { UPLOAD_CHUNK_GATE } from '../auth/upload-access';
 
 /**
@@ -11,12 +12,17 @@ import { UPLOAD_CHUNK_GATE } from '../auth/upload-access';
  * before every later mkdir / write / append / unlink / rm that uses the same values.
  */
 
-/** Where multer writes chunks: `<cwd>/assets/upload-chunks/<identifier>/<chunkNumber>`. */
+/**
+ * Where chunks (parts) are kept: `<cwd>/assets/upload-chunks/<identifier>/<chunkNumber>`. multer writes a part as
+ * `<chunkNumber>.<random hex>.part` first; the upload service renames it to its number once the request is accepted.
+ */
 export const UPLOAD_CHUNK_ROOT = './assets/upload-chunks';
 
 /** An id-like path segment: a UUID, a legacy numeric id, 'null', 'undefined'. No dots or separators. */
 const SAFE_SEGMENT_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const CHUNK_NUMBER_RE = /^\d{1,9}$/;
+/** A part still arriving: `<n>.<random hex>.part`, as chunkFilename names it (Phase 1, item 4). */
+const ARRIVING_PART_RE = /^(\d{1,9})\.[0-9a-f]{1,32}\.part$/;
 /** The random stored name clients generate: `file_<digits>` (uploads), `s_<nSesid>` (venue transcripts). */
 const UPLOAD_NAME_RE = /^[A-Za-z0-9_-]{1,128}$/;
 /**
@@ -111,6 +117,38 @@ export function chunkFileFor(identifier: unknown, chunkNumber: unknown): string 
 }
 
 /**
+ * The number of the part `filePath` holds while it arrives, when it is exactly `<n>.<random hex>.part` inside the
+ * chunk folder of `identifier`; null for anything else (another folder, another name).
+ */
+export function arrivingPartNumber(identifier: unknown, filePath: unknown): number | null {
+  const dir = chunkDirFor(identifier);
+  if (!dir || typeof filePath !== 'string' || !filePath) return null;
+  const full = path.resolve(filePath);
+  if (path.dirname(full) !== dir) return null;
+  const match = ARRIVING_PART_RE.exec(path.basename(full));
+  return match ? Number(match[1]) : null;
+}
+
+/** True when `name` is the name of a part still arriving, `<n>.<random hex>.part` (a file name only, no folder). */
+export function isArrivingPartName(name: unknown): boolean {
+  return typeof name === 'string' && ARRIVING_PART_RE.test(name);
+}
+
+/** True when `filePath` is a part still arriving inside the chunk root (the only kind of file a refused request may remove). */
+export function isArrivingPartFile(filePath: unknown): boolean {
+  if (typeof filePath !== 'string' || !filePath) return false;
+  const full = path.resolve(filePath);
+  const root = path.resolve(UPLOAD_CHUNK_ROOT);
+  const folder = path.dirname(full);
+  return path.dirname(folder) === root && isSafeChunkIdentifier(path.basename(folder)) && ARRIVING_PART_RE.test(path.basename(full));
+}
+
+/** True when `cPath` has exactly the shape `doc/case<nCaseid>/<name>.<type>` of a merged upload (no quotes, no `..`). */
+export function isUploadDocPath(cPath: unknown): cPath is string {
+  return typeof cPath === 'string' && DOC_PATH_RE.test(cPath);
+}
+
+/**
  * The document file an upload is merged into, resolved under `<assetsRoot>/doc`. `cPath` must be
  * exactly `doc/case<nCaseid>/<name>.<type>` (what every client sends to /status and what
  * MergeProcessor builds); when `nCaseid` is given, the path must name that case.
@@ -161,14 +199,18 @@ export function chunkDestination(req: any, _file: unknown, cb: PathCallback): vo
     .catch((err) => cb(err, ''));
 }
 
-/** multer file name for the chunk routes: the chunk number, re-checked against the chunk root. */
+/**
+ * multer file name for the chunk routes: `<chunk number>.<random hex>.part`, re-checked against the chunk root. The
+ * upload service renames it to the chunk number once the request is accepted (Phase 1, item 4), so a part is only ever
+ * there whole, a part sent again replaces the earlier copy, and two sends of one part never write into the same file.
+ */
 export function chunkFilename(req: any, _file: unknown, cb: PathCallback): void {
   const body = req?.body ?? {};
   if (!chunkFileFor(body.identifier, body.chunkNumber)) {
     cb(refused('chunk'), '');
     return;
   }
-  cb(null, String(body.chunkNumber));
+  cb(null, `${Number(body.chunkNumber)}.${randomBytes(8).toString('hex')}.part`);
 }
 
 /**

@@ -4,12 +4,17 @@ import { UpdatefileinfoService } from '../services/updatefileinfo/updatefileinfo
 import { jobDetail } from '../interfaces/unzip.interface';
 // import { ZipService } from '../services/zip/zip.service';
 import { UtilityService } from '../services/utility/utility.service';
-import { Inject, OnApplicationShutdown } from '@nestjs/common';
+import { Inject, OnApplicationShutdown, Optional } from '@nestjs/common';
 import { ModuleRef, REQUEST } from '@nestjs/core';
 import { ZipService } from '../services/zip/zip.service';
 import { LogService } from '@app/global/utility/log/log.service';
 import * as fs from 'fs/promises';
+import { UploadRunsService } from '../services/upload-runs/upload-runs.service';
+import { ZipCounts, track, zipFailWords } from '../services/upload-runs/upload-runs';
 import { ConfigService } from '@nestjs/config';
+import { formatCount, isZipStopped, zipStops, ZipStopped } from '../services/zip/zip-limits';
+import { UploadRecordsService } from '../services/upload-records/upload-records.service';
+import { unpackCancelledStop } from '../services/upload-records/zip-records';
 
 
 @Processor('unzip-process')
@@ -22,7 +27,11 @@ export class UnzipProcessor implements OnApplicationShutdown {
     // @Inject(REQUEST) private readonly zipServiceFactory: () => ZipService,
     private readonly utility: UtilityService, private readonly moduleRef: ModuleRef
     , private readonly logService: LogService,
-    private readonly config: ConfigService
+    private readonly config: ConfigService,
+    // Admin > Processes: the ZIP's unpacking is the progress of its upload batch's run (upload plan 2026-12-17, D4).
+    @Optional() private readonly runs?: UploadRunsService,
+    // Upload records (2026-12-17, UPLOAD_RECORDS_ENABLED): absent or off, nothing below changes.
+    @Optional() private readonly records?: UploadRecordsService,
   ) {
   }
 
@@ -46,6 +55,12 @@ export class UnzipProcessor implements OnApplicationShutdown {
     const zipService = await this.moduleRef.create(ZipService);
     // const zipService = this.zipServiceFactory();
     const { nJobid, identifier, nUPid, nUDid } = job.data;
+    // Admin > Processes: the unpacking progress is the progress of the upload batch's run.
+    let lastCounts: ZipCounts | undefined;
+    zipService.onReport = (counts: ZipCounts) => {
+      lastCounts = counts;
+      track(() => this.runs?.zipProgress(nUPid, identifier, counts));
+    };
 
     this.logService.info(`Unzipping job... ${nJobid}`, `upload/${nUPid}/${identifier}`);
     console.log('Unzipping job...', nJobid);
@@ -53,6 +68,8 @@ export class UnzipProcessor implements OnApplicationShutdown {
     jobDetail.nUPid = nUPid;
     jobDetail.nUDid = nUDid;
     try {
+      // Upload records on: a ZIP whose unpacking was cancelled (Cancel remaining upload) does not start.
+      if (this.records?.enabled && await zipService.zipRecords(jobDetail).isCancelled()) throw unpackCancelledStop();
 
       this.utility.emit({ event: 'ZIP-DETAIL', data: { identifier: jobDetail.identifier, nJobid, nMasterid: jobDetail.nUserid } });
       try {
@@ -76,8 +93,9 @@ export class UnzipProcessor implements OnApplicationShutdown {
 
       console.log('Read zip file', new Date());
       try {
-        zipService.files = await zipService.readFiles(); // read file entries  
+        zipService.files = await zipService.readFiles(jobDetail); // read file entries  
       } catch (error) {
+        if (isZipStopped(error)) throw error; // over a limit: handled below, not a read failure
 
         try {
           this.sendNotification(jobDetail, false);
@@ -105,6 +123,9 @@ export class UnzipProcessor implements OnApplicationShutdown {
       this.utility.emit({ event: 'ZIP-FORMATE-SUCCESS', data: { identifier: jobDetail.identifier, nJobid, nMasterid: jobDetail.nUserid } });
       console.log('Zip result length', zipService.result.length);
 
+      if (!zipService.result.length && zipService.rejected.length) {
+        throw zipStops.nothingToUnpack(zipService.rejected.length);
+      }
       if (!zipService.result.length) {
         try {
           this.logService.error(`ZIP-NO-FORMATES : identifier: ${jobDetail.identifier}, ${nJobid}, nMasterid: ${jobDetail.nUserid}`, `upload/${nUPid}/${identifier}`)
@@ -151,7 +172,7 @@ export class UnzipProcessor implements OnApplicationShutdown {
       }
       this.utility.emit({ event: 'ZIP-BUNDLE-SAVE', data: { identifier: jobDetail.identifier, nJobid, nMasterid: jobDetail.nUserid } });
 
-      zipService.totalTasks = responce.length;
+      zipService.totalTasks = responce.length + zipService.rejected.length;
       zipService.sendReport(jobDetail)
 
 
@@ -179,6 +200,7 @@ export class UnzipProcessor implements OnApplicationShutdown {
 
       }
       await zipService.saveFinal(nJobid, jobDetail, true);
+      zipService.recordOutcome(jobDetail);
 
 
 
@@ -191,7 +213,10 @@ export class UnzipProcessor implements OnApplicationShutdown {
 
 
 
+      zipService.sendReport(jobDetail, true);
       this.utility.emit({ event: 'ZIP-COMPLETE', data: { identifier: jobDetail.identifier, nJobid, nMasterid: jobDetail.nUserid } });
+      track(() => this.runs?.zipFinished(nUPid, identifier, true, undefined,
+        { total: zipService.totalTasks, done: zipService.totalTasks, failed: 0 }));
 
       this.sendNotification(jobDetail, true);
       const zippath = `${this.config.get('ASSETS')}${jobDetail.cPath}`
@@ -211,18 +236,27 @@ export class UnzipProcessor implements OnApplicationShutdown {
         }
       }
     } catch (error) {
+      if (isZipStopped(error)) {
+        // Over a limit: final, so not handed back to Bull for another try.
+        const stoppedWith = await this.stopUnpacking(zipService, jobDetail, nJobid, error);
+        // Admin > Processes: the stop is final, so the batch's run hears it now with the same words as the page.
+        track(() => this.runs?.zipFinished(nUPid, identifier, false, stoppedWith, lastCounts));
+        return;
+      }
       this.sendNotification(jobDetail, false);
       try {
         this.logService.error(`ZIP-FAILED : identifier: ${jobDetail.identifier}, ${nJobid}, nMasterid: ${jobDetail.nUserid} ${error.message}`, `upload/${nUPid}/${identifier}`)
       } catch (error) {
       }
       this.utility.emit({ event: 'ZIP-FAILED', data: { identifier: jobDetail.identifier, nJobid, nMasterid: jobDetail.nUserid } });
+      zipService.recordFlush(jobDetail);
       console.log('error at final ', error); // log error
       // Reject to Bull so storage/notification admission failures retry with the saved IDs.
       // Keep the archive until every entry has succeeded.
       try { zipService.zipFile?.close(); } catch (_) {}
       if (job.attemptsMade + 1 >= Number(job.opts?.attempts ?? 1)) {
         try { await zipService.failedTask(nJobid, jobDetail); } catch (_) {}
+        track(() => this.runs?.zipFinished(nUPid, identifier, false, zipFailWords(error?.message), lastCounts));
       }
       throw error;
     }
@@ -231,6 +265,40 @@ export class UnzipProcessor implements OnApplicationShutdown {
 
   }
 
+
+
+  /**
+   * The ZIP passed a limit (PLAN section 8): unpacking has stopped for good. Documents already saved
+   * stay and get their final details; the job is marked failed; the page is told why, with counts.
+   * The archive is kept, as after any failed ZIP. Throws (so Bull tries again) only when this
+   * outcome itself cannot be saved.
+   */
+  private async stopUnpacking(zipService: ZipService, jobDetail: jobDetail, nJobid: string, reason: ZipStopped): Promise<string> {
+    const where = `upload/${jobDetail.nUPid}/${jobDetail.identifier}`;
+    try { zipService.zipFile?.close(); } catch (_) {}
+    zipService.clearLogAction();
+    await zipService.saveFinal(nJobid, jobDetail, false);
+    const failed = await this.fileInfo.jobFailed(nJobid);
+    if (failed?.msg === -1) throw new Error('ZIP stop could not be saved');
+
+    const { total, completed, failed: failedEntries } = zipService.progress();
+    const notUnpacked = Math.max(0, total - completed - failedEntries);
+    const message = completed || notUnpacked
+      ? `${reason.message} ${formatCount(completed)} files were saved and stay in the case; ${formatCount(notUnpacked)} were not unpacked.`
+      : reason.message;
+    try {
+      this.logService.error(`ZIP-STOPPED ${reason.code} : identifier: ${jobDetail.identifier}, ${nJobid}, nMasterid: ${jobDetail.nUserid} ${message}`, where);
+    } catch (error) {
+    }
+    zipService.sendReport(jobDetail, true);
+    zipService.recordOutcome(jobDetail, reason);
+    this.utility.emit({ event: 'ZIP-FAILED', data: {
+      identifier: jobDetail.identifier, nJobid, nMasterid: jobDetail.nUserid,
+      code: reason.code, message, saved: completed, failed: failedEntries, notUnpacked,
+      failures: zipService.failures.slice(0, 100),
+    } });
+    return message;
+  }
 
 
   async sendNotification(jobDetail, status: boolean) {

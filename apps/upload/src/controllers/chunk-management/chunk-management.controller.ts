@@ -23,8 +23,9 @@ export class ChunkManagementController {
 
     @Get('status')
     async checkUploadedChunks(@Query() query: ChunkStatusReq, @AuthCaller() caller: UploadCaller): Promise<ChunkStatus> {
-        const { identifier,nUPid,nCaseid, cPath, cTotal } = query;
-        return await this.chunkService.checkExistingChunks(identifier,nUPid,nCaseid, cPath, cTotal, caller);
+        const { identifier,nUPid,nCaseid, cPath, cTotal, nUDid } = query;
+        // nUDid (optional, upload records): looked at only when UPLOAD_RECORDS_ENABLED is on.
+        return await this.chunkService.checkExistingChunks(identifier,nUPid,nCaseid, cPath, cTotal, caller, nUDid);
     }
 
     @Post('upload-chunk')

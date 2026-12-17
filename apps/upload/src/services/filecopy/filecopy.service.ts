@@ -19,9 +19,22 @@ import { notificationUuid } from '@app/global/utility/notifications/notification
 import { createHash } from 'crypto';
 import { InjectQueue } from '@nestjs/bull';
 import { Queue } from 'bull';
+import { isUploadDocPath } from '../../utility/upload-paths';
 // import { Queue } from 'bull';
 // import { InjectQueue } from '@nestjs/bull';
 const execPromise = promisify(exec);
+
+/** Size of exactly `url` in an `s3cmd ls <url>` listing (date, time, size, url per line), or null when not listed. */
+function storedObjectSize(listing: unknown, url: string): number | null {
+    if (typeof listing !== 'string') return null;
+    for (const line of listing.split(/\r?\n/)) {
+        const text = line.trimEnd();
+        if (!text.endsWith(` ${url}`)) continue;
+        const size = Number(text.slice(0, -url.length).trim().split(/\s+/).pop());
+        return Number.isSafeInteger(size) ? size : null;
+    }
+    return null;
+}
 
 const pipelineAsync = promisify(pipeline);
 
@@ -41,24 +54,32 @@ export class filecopyService {
     ) {
     }
 
-    async copyFile(oldPath: string, convertType?: string, nativePath?: string, nBundledetailid?: string, persistFirstVersion?: boolean, nTCatid?: string, appName?: string, nUPid?: string, cFromPath?: string, makePublic?: boolean, deferSourceCleanup = false): Promise<any> {
+    /**
+     * `alreadyStored`: the file was put in storage and checked before its document was switched to it (Safe Replace,
+     * storeReplacement); it is not sent again, the after-copy work (version, notification, local clean-up) still runs.
+     */
+    async copyFile(oldPath: string, convertType?: string, nativePath?: string, nBundledetailid?: string, persistFirstVersion?: boolean, nTCatid?: string, appName?: string, nUPid?: string, cFromPath?: string, makePublic?: boolean, deferSourceCleanup = false, alreadyStored = false): Promise<any> {
 
         const fromPath = cFromPath || `${this.ASSETS_PATH}${oldPath}`;
         const toPath = `${this.S3_BUCKET_PATH}${oldPath}`
 
         appName = appName ? appName : this.logApp;
         try {
-            // Step 1: Copy the file to the new location using the AWS CLI or s3cmd
-            // makePublic: CDN-served assets (profile photos) need a public-read
-            // ACL — the machine's .s3cfg default is not guaranteed to set one.
-            const copyCommand = `${this.S3_EXC_PATH} put ${fromPath} ${toPath}${makePublic ? ' --acl-public' : ''}`;
-            // console.log(`Executing: ${copyCommand}`);
-            await execPromise(copyCommand);
-            console.log(`File copied from ${fromPath}  to ${toPath}`);
+            if (alreadyStored) {
+                this.logService.info(`File already stored before its document was switched: ${toPath}`, appName);
+            } else {
+                // Step 1: Copy the file to the new location using the AWS CLI or s3cmd
+                // makePublic: CDN-served assets (profile photos) need a public-read
+                // ACL — the machine's .s3cfg default is not guaranteed to set one.
+                const copyCommand = `${this.S3_EXC_PATH} put ${fromPath} ${toPath}${makePublic ? ' --acl-public' : ''}`;
+                // console.log(`Executing: ${copyCommand}`);
+                await execPromise(copyCommand);
+                console.log(`File copied from ${fromPath}  to ${toPath}`);
 
-            // this.logService.info(`File copied from ${this.ASSETS_PATH}${oldPath}  to ${this.S3_BUCKET_PATH}/${oldPath}`, this.logApp)
+                // this.logService.info(`File copied from ${this.ASSETS_PATH}${oldPath}  to ${this.S3_BUCKET_PATH}/${oldPath}`, this.logApp)
 
-            this.logService.info(`File copied from ${fromPath}  to ${toPath}`, appName)
+                this.logService.info(`File copied from ${fromPath}  to ${toPath}`, appName)
+            }
             await this.removeUpdateVersion(nBundledetailid, oldPath, appName, persistFirstVersion);
             // The merge counter finishes before conversion/OCR/storage. Only the final stored resource is ready.
             if (convertType !== 'B') await this.queueDocumentUploaded(nBundledetailid, nUPid, oldPath);
@@ -127,6 +148,36 @@ export class filecopyService {
 
         return true;
 
+    }
+
+    /**
+     * Safe Replace (upload redesign Phase 1, P0-F1 / G7). Puts a replacement in storage and checks that the stored
+     * object has the size of the file on disk, BEFORE the document is switched to it. Nothing else happens here: the
+     * copy job does the after-copy work once the document is switched (copyFile with alreadyStored). Any doubt is a
+     * no: an unsafe path, a failed put, a missing listing or a size that differs.
+     */
+    async storeReplacement(rel: string): Promise<boolean> {
+        const from = `${this.ASSETS_PATH}${rel}`;
+        const to = `${this.S3_BUCKET_PATH}${rel}`;
+        if (!isUploadDocPath(rel) || from.includes("'") || to.includes("'")) {
+            this.logService.error(`Refused to store a replacement with an unsafe path`, this.logApp);
+            return false;
+        }
+        try {
+            const { size } = await fsp.stat(from);
+            await execPromise(`${this.S3_EXC_PATH} put '${from}' '${to}'`);
+            const listing = await execPromise(`${this.S3_EXC_PATH} ls '${to}'`);
+            const stored = storedObjectSize(typeof listing === 'string' ? listing : listing?.stdout, to);
+            if (stored !== size) {
+                this.logService.error(`Replacement not stored correctly: ${to} has ${stored ?? 'no'} bytes in storage, ${size} on disk`, this.logApp);
+                return false;
+            }
+            this.logService.info(`Replacement stored and checked (${size} bytes): ${to}`, this.logApp);
+            return true;
+        } catch (error) {
+            this.logService.error(`Replacement could not be stored: ${to}: ${error?.message ?? error}`, this.logApp);
+            return false;
+        }
     }
 
     private async queueDocumentUploaded(documentId: string | undefined, uploadId: string | undefined, path: string): Promise<void> {

@@ -1,4 +1,4 @@
-import { BadRequestException, ForbiddenException, Inject, Injectable, InternalServerErrorException, OnModuleInit } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, InternalServerErrorException, OnModuleInit, Optional, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
 import { UploadService } from '../../upload.service';
 import { ChunkStatus, MergeChunksReq, UploadJob, UploadResponce, uploadStatusSet } from '../../interfaces/chunk.interface';
 import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
@@ -12,19 +12,32 @@ import { UtilityService } from '../utility/utility.service';
 import { DbService } from '@app/global/db/pg/db.service';
 // import { AlphaQueueService } from '@app/alpha-queue';
 import { QueueManageService } from '../queue-manage/queue-manage.service';
-import { isChunkNumber, isOptionalIdSegment, isSafeChunkIdentifier, isSafeIdSegment, isUploadFileType, isUploadName, resolveUploadDocPath } from '../../utility/upload-paths';
+import { arrivingPartNumber, chunkDirFor, chunkFileFor, isArrivingPartFile, isChunkNumber, isOptionalIdSegment, isSafeChunkIdentifier, isSafeIdSegment, isUploadFileType, isUploadName, resolveUploadDocPath } from '../../utility/upload-paths';
+import {
+    DAY_MS, PartsCheck, checkParts, isPartChecksum, lastPartActivity, listHeldParts, partsRetentionDays, removePartChecksum, sha256OfFile,
+    writePartChecksum,
+} from '../../utility/upload-parts';
 import { CaseAccessGateService } from '@app/global/case-access';
 import {
     UPLOAD_JOBS_MAX, UploadCaller, assertCanUseUploadJobs, assertUploadCaseAccess, assertUploadJobsAccess, assertUploadWithinLimit, uploadJobIds,
 } from '../../auth/upload-access';
 import { assertUploadAllowed, dbModulePermissionReader } from '@app/global/utility/module-permission/module-permission';
 import { DOCS_SERVICE_KEYS, assertCaseKeys, isReplaceTarget } from '@app/global/utility/module-permission/case-keys';
+import { UploadRunsService } from '../upload-runs/upload-runs.service';
+import { track } from '../upload-runs/upload-runs';
+import { UploadRecordsService } from '../upload-records/upload-records.service';
 
 /**
  * Who opened an upload with /status, and the document path it merges into: Redis
  * `upload-owner/<identifier>` (no `file:` / `chunk/` key can spell it), kept as long as the chunk list.
  */
 const UPLOAD_OWNER_TTL = 48 * 3600;
+/**
+ * `upload-complete/<identifier>`: set once by the complete-upload that starts the last join (P0-F2), for a day. The parts
+ * cleaner never removes the parts of an upload that holds it (UploadCleanerService).
+ */
+export const UPLOAD_COMPLETE_PREFIX = 'upload-complete/';
+const UPLOAD_COMPLETE_TTL = 24 * 3600;
 interface UploadOwner { u: string; c: string; p: string; }
 
 @Injectable()
@@ -50,6 +63,10 @@ export class ChunksUploadService {
         , private queueManage: QueueManageService
         , private readonly db: DbService
         , private readonly gate: CaseAccessGateService
+        // Admin > Processes: one run per upload batch (upload plan 2026-12-17, D4); optional so older wiring works.
+        , @Optional() private readonly runs?: UploadRunsService
+        // Upload records (2026-12-17, UPLOAD_RECORDS_ENABLED): absent or off, nothing below changes.
+        , @Optional() private readonly records?: UploadRecordsService
     ) {
         this.fileMergeQueue.on('error', (error) => {
             // throw new Error('Error in file merge queue: ' + error);
@@ -61,7 +78,12 @@ export class ChunksUploadService {
         });
         this.fileMergeQueue.on('failed', (job, err) => {
             // console.log(`MERGE ACTIVE JOB FOR FAILED  failed. Error: `, job, err);
-            if (job.attemptsMade >= Number(job.opts?.attempts ?? 1)) this.onDecreaseJob(job);
+            if (job.attemptsMade >= Number(job.opts?.attempts ?? 1)) {
+                this.onDecreaseJob(job);
+                // Admin > Processes: the file could not be saved, after every attempt.
+                track(() => this.runs?.fileFailed(job?.data?.nUPid, job?.data?.identifier, 'The file could not be saved.',
+                    { name: job?.data?.cFilename || undefined }));
+            }
         });
         this.fileMergeQueue.on('active', (job) => {
             // console.log(`MERGE ACTIVE JOB FOR ACTIVE ${job.id} started processing.`);
@@ -93,7 +115,7 @@ export class ChunksUploadService {
         // console.log('\n\r\n\r iunited', jobs)
     }
 
-    async checkExistingChunks(identifier: string, nUPid: string, nCaseid: string, cPath: string, cTotal: string, caller: UploadCaller): Promise<ChunkStatus> {
+    async checkExistingChunks(identifier: string, nUPid: string, nCaseid: string, cPath: string, cTotal: string, caller: UploadCaller, nUDid?: string): Promise<ChunkStatus> {
         // identifier and nUPid name log folders; nCaseid names the case folder made below; cPath is
         // kept and later appended to by the merge (FileMergeProcessor). All must stay in place.
         if (!isSafeChunkIdentifier(identifier) || !isOptionalIdSegment(nUPid) || !isSafeIdSegment(nCaseid)
@@ -103,11 +125,22 @@ export class ChunksUploadService {
         // cPath is doc/case<nCaseid>/...: the caller must be a global admin or an active member of that
         // case, and the upload job (nUPid) must be one of its jobs. Then the caller owns the identifier:
         // only they may add chunks to it or complete it, and only into this path.
-        await assertUploadCaseAccess(this.db, caller?.userId, { nCaseid, nUPids: [nUPid] });
+        // Upload records on: the page may name the upload file (nUDid); it must then be a file of that batch in that case.
+        // Off, nUDid is not looked at and the check is exactly as before.
+        const recordFile = this.records?.enabled && nUDid ? nUDid : null;
+        if (recordFile && (!nUPid || !isSafeIdSegment(recordFile))) throw new BadRequestException('Invalid upload file');
+        await assertUploadCaseAccess(this.db, caller?.userId, recordFile
+            ? { nCaseid, nUPids: [nUPid], nUDids: [recordFile] }
+            : { nCaseid, nUPids: [nUPid] });
         await assertUploadWithinLimit(this.gate, this.db, caller?.userId, { nCaseid });
         // UL then UM (blocked only when denied and switched on), before the owner claim, the folder and any chunk state.
         await assertUploadAllowed(dbModulePermissionReader(this.db), caller.userId, nCaseid);
+        if (recordFile) await this.refuseEnded(recordFile);
         await this.claimUpload(caller, identifier, nCaseid, cPath);
+        if (recordFile) {
+            const records = this.records!;
+            records.later('remember upload file', () => records.remember(identifier, { nCaseid, nUPid, nUDid: recordFile }));
+        }
         let MaxChunks = -1;
         try {
             MaxChunks = await this.redisDbService.getMaxFromList(this.upld.redisKey + identifier);
@@ -135,123 +168,104 @@ export class ChunksUploadService {
              this.chunkSet[identifier] = await this.redisDbService.getChunkSet(identifier)
          }*/
 
+        // (The group-join bookkeeping kept here, `file:<id>` and its in-memory copy, went with group joining: item 4.)
+
+        // Phase 1, item 4: the parts the server holds, so a page can send only the others. Left out when they cannot be
+        // read (the page then sends every part again, which is safe: a part sent again replaces the earlier copy).
+        let parts: number[] | undefined;
         try {
-            this.chunkSet[`obj/${identifier}`] = await this.redisDbService.getChunkObject(identifier, this.chunkSet[`obj/${identifier}`], this.groupSize);
-            this.chunkSet[`obj/${identifier}`].path = cPath;
+            parts = [...(await listHeldParts(chunkDirFor(identifier))).keys()];
         } catch (error) {
-            this.logService.error(`Failed to get chunk obj ${error} `, `upload/${nUPid}/${identifier}`);
+            this.logService.error(`status: could not list the parts held: ${error?.message ?? error}`, `upload/${nUPid}/${identifier}`);
         }
 
-
-        this.logService.info(`chunk OBJECT ${JSON.stringify(this.chunkSet[`obj/${identifier}`])}`, `upload/${nUPid}/${identifier}`);
-
+        // Owner decision D2: until when the parts are kept (last part or checksum that arrived + the retention, the
+        // folder's own time when it holds none). Left out when the server holds no folder for the upload (nothing to keep)
+        // or it cannot be read.
+        let expiresAt: string | undefined;
         try {
-            this.chunkSet[identifier] = await this.redisDbService.getChunkArray(identifier);
+            const last = await lastPartActivity(chunkDirFor(identifier));
+            if (last !== null) expiresAt = new Date(last + partsRetentionDays(this.config.get('UPLOAD_PARTS_RETENTION_DAYS')) * DAY_MS).toISOString();
         } catch (error) {
-            this.logService.error(`Failed to get chunk array ${error} `, `upload/${nUPid}/${identifier}`);
+            this.logService.error(`status: could not read when the parts expire: ${error?.message ?? error}`, `upload/${nUPid}/${identifier}`);
         }
-
-
-        await this.redisDbService.setChunkObject(identifier, this.chunkSet[`obj/${identifier}`]);
 
         this.logService.info(`File Upload Started  \n totalChunks=${parseInt(cTotal)}, path=${cPath}`, `upload/${nUPid}/${identifier}`);
-        return { max: MaxChunks, msg: 1 };
+        return { max: MaxChunks, msg: 1, parts, ...(expiresAt ? { expiresAt } : {}) };
     }
 
     async saveChunk(file: Express.Multer.File, body: any, caller: UploadCaller): Promise<UploadResponce> {
-        debugger;
-        if (!file || !body.identifier || !body.chunkNumber) {
-            return { m: -1, i: body.chunkNumber };
+        // Phase 1, item 4: multer wrote the part as `<n>.<random>.part` in the upload's folder. It becomes part `<n>` only
+        // once this request is accepted, so a part is there whole or not at all, and a part sent again replaces the
+        // earlier copy. A refused request leaves nothing behind. Nothing is joined until complete-upload.
+        // G1: with a `checksum` field (SHA-256 of the part, 64 lower-case hex), the part is hashed before it is kept: a
+        // part that does not match is refused (422) and the page sends it again; one that matches is kept with its
+        // checksum beside it (`<n>.sha256`), which the join checks again. Without one, the part is kept as before.
+        try {
+            if (!file || !body.identifier || !body.chunkNumber) {
+                await this.discardArrivingPart(file);
+                return { m: -1, i: body.chunkNumber };
+            }
+            // multer already refused unsafe values before writing; a duplicate field sent after the
+            // file would change them now, and they name log folders and Redis keys from here on.
+            if (!isSafeChunkIdentifier(body.identifier) || !isChunkNumber(body.chunkNumber) || !isOptionalIdSegment(body.nUPid)
+                || (body.checksum !== undefined && !isPartChecksum(body.checksum))) {
+                throw new BadRequestException('Invalid upload chunk');
+            }
+            // multer's chunk gate passed for the identifier the file was written under; same rule on the final value.
+            await this.assertChunkWriter(caller, body.identifier);
+            const chunkNumber = Number(body.chunkNumber);
+            // The file must be this part, still arriving, in this upload's own folder.
+            if (arrivingPartNumber(body.identifier, file.path) !== chunkNumber) {
+                throw new BadRequestException('Invalid upload chunk');
+            }
+            const checksum: string | undefined = body.checksum;
+            if (checksum !== undefined) {
+                let arrived: string;
+                try {
+                    arrived = await sha256OfFile(file.path);
+                } catch (error) {
+                    this.logService.error(`chunk ${chunkNumber} could not be checked: ${error?.message ?? error}`, `upload/${body.nUPid}/${body.identifier}`);
+                    throw new ServiceUnavailableException('Could not keep this part. Send it again.');
+                }
+                if (arrived !== checksum) {
+                    this.logService.info(`chunk ${chunkNumber} arrived damaged: sha256 ${arrived}, sent with ${checksum}`, `upload/${body.nUPid}/${body.identifier}`);
+                    throw new UnprocessableEntityException('This part arrived damaged. Send it again.');
+                }
+            }
+            const dir = chunkDirFor(body.identifier);
+            try {
+                // A checksum kept for an earlier copy goes first: what is kept beside a part always describes the part held.
+                await removePartChecksum(dir, chunkNumber);
+                await fsPromises.rename(file.path, chunkFileFor(body.identifier, chunkNumber));
+                if (checksum !== undefined) await writePartChecksum(dir, chunkNumber, checksum);
+            } catch (error) {
+                this.logService.error(`chunk ${chunkNumber} could not be kept: ${error?.message ?? error}`, `upload/${body.nUPid}/${body.identifier}`);
+                throw new ServiceUnavailableException('Could not keep this part. Send it again.');
+            }
+        } catch (error) {
+            await this.discardArrivingPart(file);
+            throw error;
         }
-        // multer already refused unsafe values before writing; a duplicate field sent after the
-        // file would change them now, and they name log folders and Redis keys from here on.
-        if (!isSafeChunkIdentifier(body.identifier) || !isChunkNumber(body.chunkNumber) || !isOptionalIdSegment(body.nUPid)) {
-            throw new BadRequestException('Invalid upload chunk');
-        }
-        // multer's chunk gate passed for the identifier the file was written under; same rule on the final value.
-        await this.assertChunkWriter(caller, body.identifier);
-        // multer replaced req.body with the form, so a form field `nMasterid` could name anyone: the merge
-        // jobs (and their MERGING-FAILED notification) carry the token user instead.
-        body.nMasterid = caller.userId;
+        // Admin > Processes: a long transfer is still going (one write a minute at most).
+        track(() => this.runs?.touch(body.nUPid));
 
         this.logService.info(`chunk receive ${body.chunkNumber}`, `upload/${body.nUPid}/${body.identifier}`);
-
-        this.redisDbService.pushAndTrimList(this.upld.redisKey + body.identifier, parseInt(body.chunkNumber), 48 * 3600); //, 
-
-        const chunkNumber = parseInt(body.chunkNumber);
-        const fileId = body.identifier;
-
-        if (!this.chunkSet[fileId]) {
-            this.chunkSet[fileId] = await this.redisDbService.getChunkArray(fileId)
-        }
-
-        if (!this.chunkSet[fileId].includes(chunkNumber))
-            this.chunkSet[fileId].push(chunkNumber)
-
-        this.manageArrayForMerge(fileId, body);
-
-        /*  if (!this.chunkSet[fileId]) {
-              this.chunkSet[fileId] = await this.redisDbService.getChunkSet(fileId)
-          }
-  
-          this.redisDbService.addChunkToSet(fileId, chunkNumber);
-  
-          if (!this.chunkSet[fileId].includes(chunkNumber))
-              this.chunkSet[fileId].push(chunkNumber)
-  
-  
-          // let chunkSet = await this.redisDbService.getChunkSet(fileId);
-  
-          this.chunkSet[fileId].sort((a, b) => a - b);
-          if (this.chunkSet[fileId].length >= this.groupSize) {
-              const start = this.chunkSet[fileId][0];
-              const end = this.getEndChunk(this.chunkSet[fileId], start, this.groupSize);
-              this.chunkSet[fileId] = [];
-  
-              const chunkObj = JSON.parse(await this.redisDbService.getValue(`file:${fileId}`));
-              chunkObj.maxChunk = end;
-              this.redisDbService.setValue(`file:${fileId}`, JSON.stringify(chunkObj), 24 * 3600);
-  
-              // console.log(`Merge chunk`, start, end)
-  
-              await this.sequenceMergeQueue.add({ body: null, nUPid: body.nUPid, startChunk: start, endChunk: end, fileId: fileId, nMasterid: body.nMasterid }, { removeOnComplete: true, removeOnFail: true, timeout: 1000 * 60 * 60 * 1, attempts: 3, backoff: 1000 * 60 * 5 }); //
-  
-  
-          }*/
-
+        // Only feeds status's old `max`; not awaited, and a Redis error here must not end the process (unhandled rejection).
+        this.redisDbService.pushAndTrimList(this.upld.redisKey + body.identifier, parseInt(body.chunkNumber), 48 * 3600).catch(() => undefined);
         return { m: 1, i: body.chunkNumber };
     }
 
-    async manageArrayForMerge(fileId: string, body: any) {
-        this.chunkSet[fileId].sort((a, b) => a - b);
-        // fetch object of upload
-        this.chunkSet[`obj/${fileId}`] = await this.redisDbService.getChunkObject(fileId, this.chunkSet[`obj/${fileId}`], this.groupSize);
-        const obj = this.chunkSet[`obj/${fileId}`];
-
-        const filterd = (this.chunkSet[fileId].filter(a => obj.maxChunk > a));
-
-
-        this.redisDbService.setChunkArray(fileId, this.chunkSet[fileId]);
-
-        if (filterd.length >= this.groupSize) {
-
-            this.logService.info(`Filtered ,GROUP:${obj.maxChunk} ${JSON.stringify(filterd)}`, `upload/${body.nUPid}/${body.identifier}`);
-            this.chunkSet[fileId] = this.chunkSet[fileId].filter(a => a >= obj.maxChunk); //this.removeFirstSequence(this.chunkSet[fileId]); 
-            this.logService.info(`REMAIN ,GROUP:${obj.maxChunk} ${JSON.stringify(this.chunkSet[fileId])}`, `upload/${body.nUPid}/${body.identifier}`);
-
-            this.chunkSet[`obj/${fileId}`].maxChunk = obj.maxChunk + this.groupSize;
-            this.redisDbService.setChunkObject(fileId, this.chunkSet[`obj/${fileId}`]);
-            this.redisDbService.setChunkArray(fileId, this.chunkSet[fileId]);
-
-            const start = this.getMinChunk(filterd);
-            const end = this.getMaxChunk(filterd);
-
-            await this.sequenceMergeQueue.add({ body: null, nUPid: body.nUPid, startChunk: start, endChunk: end, fileId: fileId, nMasterid: body.nMasterid, path: this.chunkSet[`obj/${fileId}`].path }, { removeOnComplete: true, removeOnFail: true, timeout: 1000 * 60 * 60 * 1, attempts: 3, backoff: 1000 * 60 * 5 });
-
-
+    /** Removes a part that was still arriving when its request was refused (only such a file, only in the chunk root). */
+    private async discardArrivingPart(file: Express.Multer.File | undefined): Promise<void> {
+        if (!file || !isArrivingPartFile(file.path)) return;
+        try {
+            await fsPromises.unlink(file.path);
+        } catch {
+            // gone already
         }
-
     }
+
     /*
         private getEndChunk(chunkSet: number[], startChunk: number, groupSize: number): number {
             if (!chunkSet.length) return 0;
@@ -340,22 +354,61 @@ export class ChunksUploadService {
         }
         body.nMasterid = caller.userId;
         const fileId = body.identifier;
+        // Upload records on: a file cancelled or expired (Cancel remaining upload, the cleaner) is not assembled.
+        if (this.records?.enabled) await this.refuseEnded(body.nUDid);
 
-        if (!this.chunkSet[fileId])
-            this.chunkSet[fileId] = await this.redisDbService.getChunkArray(fileId);
+        // Upload redesign Phase 1, P0-F2: an upload is completed once. A repeat (a lost answer retried, a second tab) or
+        // two at the same moment queue nothing more and do not count the file again in its batch.
+        const claimKey = `${UPLOAD_COMPLETE_PREFIX}${fileId}`;
+        let first: boolean;
+        try {
+            first = await this.redisDbService.setValueIfAbsent(claimKey, String(caller.userId), UPLOAD_COMPLETE_TTL);
+        } catch (error) {
+            this.logService.error(`complete-upload: could not record the completion: ${error?.message ?? error}`, `upload/${body.nUPid}/${fileId}`);
+            throw new ServiceUnavailableException('Could not start assembling the file. Try again.');
+        }
+        if (!first) {
+            this.logService.info(`complete-upload repeated: already started, nothing queued`, `upload/${body.nUPid}/${fileId}`);
+            return { msg: 1, value: 'Merge already started' };
+        }
 
-        this.chunkSet[fileId].sort((a, b) => a - b);
-
-        // await this.redisDbService.deleteChunks(fileId)
-
-        const start = this.getMinChunk(this.chunkSet[fileId]);
-        const end = this.getMaxChunk(this.chunkSet[fileId]);
-
+        // Phase 1, item 4: the file is joined once, from the parts on disk (they, not Redis or memory, are the record of
+        // what arrived, so a restart of this service or of Redis loses nothing): every part must be there and they must
+        // add up to the announced size. Otherwise 409 names the missing parts, nothing is queued or counted, and the claim
+        // is released so the upload can be completed once they are sent.
+        let check: PartsCheck;
+        try {
+            check = checkParts(await listHeldParts(chunkDirFor(fileId)), body.totalChunks, body.filesize);
+        } catch (error) {
+            this.logService.error(`complete-upload: could not read the parts: ${error?.message ?? error}`, `upload/${body.nUPid}/${fileId}`);
+            await this.releaseCompletion(claimKey);
+            throw new ServiceUnavailableException('Could not start assembling the file. Try again.');
+        }
+        if (!check.ok) {
+            this.logService.info(`complete-upload refused: ${check.message} ${JSON.stringify(check.missing)}`, `upload/${body.nUPid}/${fileId}`);
+            await this.releaseCompletion(claimKey);
+            throw new ConflictException({ statusCode: 409, error: 'Conflict', message: check.message, missing: check.missing });
+        }
 
         try {
-            await this.sequenceMergeQueue.add({ body: body, nUPid: body.nUPid, startChunk: start, endChunk: end, fileId: fileId, nMasterid: body.nMasterid, path: this.chunkSet[`obj/${fileId}`].path }, { removeOnComplete: true, removeOnFail: true, timeout: 1000 * 60 * 60 * 1, attempts: 3, backoff: 1000 * 60 * 5 });
+            await this.sequenceMergeQueue.add({
+                body: body, nUPid: body.nUPid, startChunk: 0, endChunk: check.total - 1, total: check.total, strict: true,
+                expectedBytes: check.bytes, fileId: fileId, nMasterid: body.nMasterid, path: owner.p,
+            }, { removeOnComplete: true, removeOnFail: true, timeout: 1000 * 60 * 60 * 1, attempts: 3, backoff: 1000 * 60 * 5 });
         } catch (error) {
-
+            // Not queued: the claim is released and the parts kept, so the page's retry starts it.
+            this.logService.error(`complete-upload: the join could not be queued: ${error?.message ?? error}`, `upload/${body.nUPid}/${fileId}`);
+            await this.releaseCompletion(claimKey);
+            throw new ServiceUnavailableException('Could not start assembling the file. Try again.');
+        }
+        if (this.records?.enabled && body.nUPid) {
+            const records = this.records;
+            const ref = { nCaseid: body.nCaseid, nUPid: body.nUPid };
+            const nUDid = isSafeIdSegment(body.nUDid) ? body.nUDid : null;
+            records.later('record received', () => records.audit(ref,
+                [{ cAction: 'uploaded', nUDid, jDetails: { step: 'received', cName: body.cFilename, nBytes: check.bytes, nParts: check.total } }],
+                { nMasterid: caller.userId, cSource: 'upload-page' }));
+            if (nUDid) records.later('remember upload file', () => records.remember(fileId, { ...ref, nUDid }));
         }
         try {
             const total = await this.redisDbService.countInc(`task:${body.nUPid}:count`);
@@ -386,6 +439,12 @@ export class ChunksUploadService {
          await this.sequenceMergeQueue.add({ body: body, nUPid: body.nUPid, startChunk: start, endChunk: end, fileId: fileId, nMasterid: body.nMasterid }, { removeOnComplete: true, removeOnFail: true, timeout: 1000 * 60 * 60 * 1, attempts: 3, backoff: 1000 * 60 * 5 }); //
  
          this.logService.info(`upload complete `, `upload/${body.nUPid}/${fileId}`);*/
+        // Admin > Processes: the file arrived; putting it together and checking it follow in the batch's run.
+        track(() => this.runs?.fileSent(body.nUPid, {
+            identifier: body.identifier, name: body.cFilename || `${body.name}.${body.filetype}`, nCaseid: body.nCaseid,
+            nSectionid: body.nSectionid ?? null, nBundleid: body.nBundleid ?? null, nMasterid: caller.userId,
+            convert: !!body.bIsconvert && body.converttype !== 'N', ocr: !!body.bIsocr,
+        }));
         return { msg: 1, value: 'Merge started...' };
     }
 
@@ -394,6 +453,22 @@ export class ChunksUploadService {
      * `identifier` with /status. Clients always call /status first and reuse the identifier (legacy
      * `${file.name}_${uuid}`, venue uuid), so no legitimate chunk comes without it.
      */
+    /** Upload records on: 409 when the upload file was cancelled (X) or has expired (E); nothing is claimed or queued. */
+    private async refuseEnded(nUDid: unknown): Promise<void> {
+        const ended = await this.records?.endedStatus(nUDid);
+        if (ended === 'X') throw new ConflictException({ statusCode: 409, error: 'Conflict', code: 'cancelled', message: 'This upload was cancelled. It is not sent any more.' });
+        if (ended === 'E') throw new ConflictException({ statusCode: 409, error: 'Conflict', code: 'expired', message: 'This upload has expired and its parts were removed. Upload the file again.' });
+    }
+
+    /** Frees an upload's completion claim so complete-upload can start it again (it expires after a day anyway). */
+    private async releaseCompletion(claimKey: string): Promise<void> {
+        try {
+            await this.redisDbService.deleteValue(claimKey);
+        } catch {
+            // expires after UPLOAD_COMPLETE_TTL
+        }
+    }
+
     async assertChunkWriter(caller: UploadCaller, identifier: unknown): Promise<void> {
         const owner = await this.uploadOwner(identifier);
         if (!owner || !caller || owner.u !== caller.userId) {
@@ -475,6 +550,20 @@ export class ChunksUploadService {
             }
         } catch (error) {
         }
+        // Admin > Processes: the batch's run starts (upload plan 2026-12-17, D4), after the access checks above.
+        if (body?.nTotal && body?.nUPid) track(() => this.runs?.batchStarted(body.nUPid, body.nTotal, caller.userId));
+        // Upload records on: the batch is recorded as started (in its own case, read from the database), not awaited.
+        if (this.records?.enabled && body?.nTotal && body?.nUPid) {
+            const records = this.records;
+            const nUPid = String(body.nUPid);
+            const nTotal = Number(body.nTotal);
+            records.later('record batch started', async () => {
+                const nCaseid = await records.caseOfBatch(nUPid);
+                if (!nCaseid) return records.warn(`batch ${nUPid}: no case found, start not recorded`);
+                await records.audit({ nCaseid, nUPid }, [{ cAction: 'uploaded', jDetails: { step: 'batch_started', nTotal } }],
+                    { nMasterid: caller.userId, cSource: 'upload-page' });
+            });
+        }
 
         // const res = await this.queueManage.createElasticTask(body);
 
@@ -498,6 +587,8 @@ export class ChunksUploadService {
         try {
             const list = body.jUPids;
             list.forEach(async (e) => {
+                // Admin > Processes: the page has nothing left to send for this batch.
+                if (e?.nUPid) track(() => this.runs?.pageDone(e.nUPid, e));
                 // e.cStatus = 'C';
                 if (e.nTotal && e.nUPid) {
                     // this.redisDbService.setValue(`file:status:${e.nUPid}`, JSON.stringify(body), 24 * 3600);
