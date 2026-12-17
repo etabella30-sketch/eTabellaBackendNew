@@ -1,4 +1,5 @@
 import { FileValidateResponse } from "./chunk.interface";
+import { OcrQuality } from "../services/ocr/ocr-quality";
 
 export class jobDetail {
     nJobid: string;
@@ -13,6 +14,8 @@ export class jobDetail {
     bIsconvert: boolean;
     bIsocr: boolean;
     nOcrtype: number;
+    /** Quick OCR (2026-12-17): from the unpacking job (JobMaster has no column for it); set by UnzipProcessor. */
+    cOcrquality?: OcrQuality;
     nUPid: string;
     nUDid?: string;
     verificationResult?: FileValidateResponse;

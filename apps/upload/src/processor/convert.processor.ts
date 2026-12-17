@@ -220,7 +220,7 @@ export class ConvertProcessor {
     if (job.data.data.bIsocr) {
       // OCR plan item 2f: the stored PDF is read by the 3.0 OCR worker (the start is queued as an upload job).
       const { nUDid } = job.data.data;
-      await this.fileocrQueue.add(uploadOcrJob({ nCaseid, nBundledetailid: res.nBundledetailid, nMasterid, identifier, nUDid, nUPid }), OCR_HANDOFF_OPTIONS);
+      await this.fileocrQueue.add(uploadOcrJob({ nCaseid, nBundledetailid: res.nBundledetailid, nMasterid, identifier, nUDid, nUPid, cOcrquality: job.data.data.cOcrquality }), OCR_HANDOFF_OPTIONS);
     }
     if (converttype === 'C') await fs.rm(inputPath, { force: true });
     await fs.rm(pending.outputPath, { force: true });

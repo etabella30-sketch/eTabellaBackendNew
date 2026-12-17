@@ -1,7 +1,8 @@
 import { ApiProperty } from "@nestjs/swagger";
 import { Transform } from "class-transformer";
-import { IsArray, IsBoolean, IsNumber, IsOptional, IsString } from "class-validator";
+import { IsArray, IsBoolean, IsIn, IsNumber, IsOptional, IsString } from "class-validator";
 import { IsItUUID } from "@app/global/decorator/is-uuid-nullable.decorator";
+import { OCR_QUALITIES, OcrQuality, ocrQuality } from "../services/ocr/ocr-quality";
 
 export class ChunkStatus {
     max: number;
@@ -133,6 +134,16 @@ export class MergeChunksReq {
     @IsNumber()
     @IsOptional()
     nOcrtype?: number;
+
+    /**
+     * Quick OCR (2026-12-17): the OCR quality when bIsocr is on. 'quick' = Tesseract; 'standard' (or left out) = PP-OCR.
+     * Any other value is taken as 'standard' (not refused, never kept as sent).
+     */
+    @ApiProperty({ required: false, enum: OCR_QUALITIES, example: 'standard', description: "OCR quality: 'standard' (PP-OCR, default) or 'quick' (Tesseract)" })
+    @Transform(({ value }) => ocrQuality(value))
+    @IsOptional()
+    @IsIn(OCR_QUALITIES as unknown as string[])
+    cOcrquality?: OcrQuality;
 
     @IsItUUID()
     nMasterid?: string;

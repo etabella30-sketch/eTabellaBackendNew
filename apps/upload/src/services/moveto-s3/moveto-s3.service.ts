@@ -155,6 +155,7 @@ export class MovetoS3Service {
             await this.ocrService.ocrQueue(uploadOcrJob({
                 nCaseid: jobDetail.nCaseid, nBundledetailid: item.nBundledetailid, nMasterid: jobDetail.nUserid,
                 identifier: jobDetail.identifier, nUDid: jobDetail.nUDid, nUPid: jobDetail.nUPid,
+                cOcrquality: jobDetail.cOcrquality,
             }));
             this.logService.info(`OCR start queued for ${item.nBundledetailid}`, where);
             return true;

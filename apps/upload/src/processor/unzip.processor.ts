@@ -15,6 +15,7 @@ import { ConfigService } from '@nestjs/config';
 import { formatCount, isZipStopped, zipStops, ZipStopped } from '../services/zip/zip-limits';
 import { UploadRecordsService } from '../services/upload-records/upload-records.service';
 import { unpackCancelledStop } from '../services/upload-records/zip-records';
+import { ocrQuality } from '../services/ocr/ocr-quality';
 
 
 @Processor('unzip-process')
@@ -67,6 +68,8 @@ export class UnzipProcessor implements OnApplicationShutdown {
     const jobDetail: jobDetail = await this.fileInfo.getJobDetail(nJobid); // Unzip the file
     jobDetail.nUPid = nUPid;
     jobDetail.nUDid = nUDid;
+    // Quick OCR (2026-12-17): the upload's OCR quality rides in this job; only 'quick' is kept (else Standard).
+    jobDetail.cOcrquality = ocrQuality(job.data.cOcrquality);
     try {
       // Upload records on: a ZIP whose unpacking was cancelled (Cancel remaining upload) does not start.
       if (this.records?.enabled && await zipService.zipRecords(jobDetail).isCancelled()) throw unpackCancelledStop();

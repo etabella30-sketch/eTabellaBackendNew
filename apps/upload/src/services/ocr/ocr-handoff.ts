@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { DbService } from '@app/global/db/pg/db.service';
 import { LogService } from '@app/global/utility/log/log.service';
 import { UtilityService } from '../utility/utility.service';
+import { ocrEngineFor, ocrQuality, ocrQualityField } from './ocr-quality';
 
 /**
  * OCR plan item 2f (FE qa-reports/ocr-cpu-2026-12-16): "Make text searchable (OCR)" on the upload page starts a run of
@@ -12,6 +13,10 @@ import { UtilityService } from '../utility/utility.service';
  * (the copy job, a conversion, a ZIP entry). Only jobs made here start a run: the old folder / file OCR routes of
  * this app put other jobs on the same queue, and those must not start runs without the Documents screen's
  * "Run OCR" permission.
+ *
+ * Quick OCR (owner yes 2026-12-17): the page's OCR quality (cOcrquality, see ocr-quality.ts) rides in the job. Quick
+ * asks et_ocr3_start for Tesseract ('tesseract'); Standard, nothing or anything else for PP-OCR ('ppocr'). The worker
+ * already reads a 'tesseract' run with Tesseract only, and the run records the engine for Admin > Processes.
  */
 export const OCR_UPLOAD_SOURCE = 'upload';
 
@@ -27,7 +32,7 @@ export const OCR_HANDOFF_OPTIONS = Object.freeze({
 export interface UploadOcrJob {
     cSource: typeof OCR_UPLOAD_SOURCE;
     nBundledetailid: string;
-    data: { nCaseid: string; nMasterid: string; identifier?: string; nUDid?: string | null; nUPid?: string };
+    data: { nCaseid: string; nMasterid: string; identifier?: string; nUDid?: string | null; nUPid?: string; cOcrquality?: 'quick' };
 }
 
 export interface UploadOcrFields {
@@ -37,13 +42,18 @@ export interface UploadOcrFields {
     identifier?: string;
     nUDid?: string | null;
     nUPid?: string;
+    /** The page's OCR quality, as sent: only 'quick' is kept (see ocr-quality.ts). */
+    cOcrquality?: unknown;
 }
 
 export function uploadOcrJob(f: UploadOcrFields): UploadOcrJob {
     return {
         cSource: OCR_UPLOAD_SOURCE,
         nBundledetailid: f.nBundledetailid,
-        data: { nCaseid: f.nCaseid, nMasterid: f.nMasterid, identifier: f.identifier, nUDid: f.nUDid, nUPid: f.nUPid },
+        data: {
+            nCaseid: f.nCaseid, nMasterid: f.nMasterid, identifier: f.identifier, nUDid: f.nUDid, nUPid: f.nUPid,
+            ...ocrQualityField(f.cOcrquality),
+        },
     };
 }
 
@@ -61,7 +71,8 @@ export class OcrHandoffService {
     constructor(private readonly db: DbService, private readonly utility: UtilityService, private readonly log: LogService) { }
 
     /**
-     * Starts one automatic OCR run for the file, by the person who uploaded it, with the default engine. Tells the
+     * Starts one automatic OCR run for the file, by the person who uploaded it, with the engine of the upload's OCR
+     * quality (Quick: Tesseract; otherwise PP-OCR, the default). Tells the
      * upload page the run (OCR-JOB with nProcessid) or why there is none (OCR-ERROR). Throws when the database does
      * not answer, so the queue tries again; a refusal is final.
      */
@@ -74,8 +85,10 @@ export class OcrHandoffService {
         if (![nCaseid, nBundledetailid, nMasterid].every((id) => typeof id === 'string' && UUID.test(id))) {
             return this.refused(page, NOT_VALID, where);
         }
+        // Only the exact word 'quick' picks Tesseract, whatever else a queued job holds.
+        const cEngine = ocrEngineFor(job.data?.cOcrquality);
         const res = await this.db.executeRef('ocr3_start', {
-            nCaseid, jFiles: [nBundledetailid], nMasterid, cTrigger: 'automatic', cEngine: 'ppocr', cLanguages: 'eng',
+            nCaseid, jFiles: [nBundledetailid], nMasterid, cTrigger: 'automatic', cEngine, cLanguages: 'eng',
         });
         const row = res?.success ? (res.data?.[0]?.[0] as Record<string, unknown> | undefined) : undefined;
         if (!row) {
@@ -86,7 +99,8 @@ export class OcrHandoffService {
             return this.refused(page, typeof row['value'] === 'string' ? row['value'] : NOT_VALID, where);
         }
         const nProcessid = row['nProcessid'];
-        this.log.info(`OCR run ${nProcessid} queued for ${nBundledetailid}`, where);
+        const quality = ocrQuality(job.data?.cOcrquality) === 'quick' ? 'Quick' : 'Standard';
+        this.log.info(`OCR run ${nProcessid} queued for ${nBundledetailid}: ${quality} (${cEngine})`, where);
         this.utility.emit({ event: 'OCR-JOB', data: { ...page, nProcessid } });
         return { started: true, nProcessid };
     }

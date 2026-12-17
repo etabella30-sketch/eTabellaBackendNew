@@ -14,6 +14,7 @@ import { UtilityService } from '../services/utility/utility.service';
 import { LogService } from '@app/global/utility/log/log.service';
 import { chunkDirFor, resolveUploadDocPath } from '../utility/upload-paths';
 import { uploadOcrJob } from '../services/ocr/ocr-handoff';
+import { ocrQualityField } from '../services/ocr/ocr-quality';
 import { filecopyService } from '../services/filecopy/filecopy.service';
 import { isReplaceTarget } from '@app/global/utility/module-permission/case-keys';
 import { Optional } from '@nestjs/common';
@@ -193,7 +194,8 @@ export class MergeProcessor {
         this.utility.emit({ event: 'ZIP-PROCESS', data: { identifier, nMasterid: job.data.nMasterid, nJobid: res.nJobid } });
         track(() => this.runs?.zipQueued(nUPid, identifier, shownName));
         this.recordZipAccepted(job.data, dirFile, res.nJobid);
-        await this.UnzipQueue.add({ nJobid: res.nJobid, identifier: job.data.identifier, nUPid, nUDid }, { removeOnComplete: true, removeOnFail: false, timeout: 1000 * 60 * 60 * 24, attempts: 3, backoff: 1000 * 60 * 5 });
+        // Quick OCR (2026-12-17): the OCR quality rides in the unpacking job (Quick only; Standard adds nothing).
+        await this.UnzipQueue.add({ nJobid: res.nJobid, identifier: job.data.identifier, nUPid, nUDid, ...ocrQualityField(job.data.cOcrquality) }, { removeOnComplete: true, removeOnFail: false, timeout: 1000 * 60 * 60 * 24, attempts: 3, backoff: 1000 * 60 * 5 });
       } else {
 
         try {
@@ -310,7 +312,7 @@ export class MergeProcessor {
           this.logService.info(`Adding to queue at  `, `upload/${nUPid}/${job.data.identifier}`);
           // await this.elasticFileExtraction.add({ data: { cPath: dirFile, nBundledetailid: res.nBundledetailid, nBundleid: job.data.nBundleid, nSectionid: job.data.nSectionid, nCaseid, fileAvailable: true } }, { removeOnComplete: true, removeOnFail: true, timeout: 1000 * 60 * 60 * 1, attempts: 3, backoff: 1000 * 60 * 5 });
           const ocr = ocrPdf
-            ? { ocr: uploadOcrJob({ nCaseid, nBundledetailid: res.nBundledetailid, nMasterid: job.data.nMasterid, identifier: job.data.identifier, nUDid, nUPid }) }
+            ? { ocr: uploadOcrJob({ nCaseid, nBundledetailid: res.nBundledetailid, nMasterid: job.data.nMasterid, identifier: job.data.identifier, nUDid, nUPid, cOcrquality: job.data.cOcrquality }) }
             : {};
           const stored = storedBeforeSwitch ? { stored: true } : {};
           await this.fileCopyQueue.add({ cPath: dirFile, converttype: job.data.converttype, nBundledetailid: res.nBundledetailid ,nUPid, ...ocr, ...stored }, { removeOnComplete: true, removeOnFail: true, timeout: 1000 * 60 * 60 * 1, attempts: 3, backoff: 1000 * 60 * 5 }); //
