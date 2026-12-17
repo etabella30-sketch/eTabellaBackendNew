@@ -529,3 +529,20 @@ def test_reading_processes_that_cannot_start_fail_the_file_with_a_clear_reason(t
     with pytest.raises(JobError, match='An OCR process stopped'):
         r._ocr('a.pdf', 'b.pdf', engine=EngineSpec('ppocr'), fallback=None, workers=2)
     assert not r.has_pool()
+
+
+# Quick OCR on upload (owner yes 2026-12-17): the upload app starts its runs with cEngine 'tesseract' for Quick and
+# 'ppocr' for Standard (et_ocr3_start keeps it on OcrJob; ocr3_claim hands it here). Characterization of the choice the
+# worker already makes: no worker change ships with Quick.
+def test_quick_tesseract_runs_are_read_with_tesseract_only_and_standard_with_ppocr_then_tesseract(tmp_path):
+    specs_for = ocr_worker.default_specs(Settings(worker_id='w1', work_dir=tmp_path, model_dir='/models'))
+    assert specs_for({'cEngine': 'tesseract', 'cLanguages': 'eng'}) == (EngineSpec('tesseract', ('eng',)), None)
+    for job in ({'cEngine': 'ppocr', 'cLanguages': 'eng'}, {'cLanguages': 'eng'}, {'cEngine': None}, {'cEngine': ''}):
+        assert specs_for(job) == (EngineSpec('ppocr', ('eng',), model_dir='/models'), EngineSpec('tesseract', ('eng',)))
+
+
+def test_an_unknown_engine_name_is_never_taken_for_quick(tmp_path):
+    specs_for = ocr_worker.default_specs(Settings(worker_id='w1', work_dir=tmp_path))
+    for engine in ('Tesseract', 'tesseract ', 'quick', 'gpu'):
+        engine_spec, fallback = specs_for({'cEngine': engine, 'cLanguages': 'eng'})
+        assert engine_spec.kind == 'ppocr' and fallback == EngineSpec('tesseract', ('eng',))

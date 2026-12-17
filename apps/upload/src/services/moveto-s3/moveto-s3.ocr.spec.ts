@@ -36,6 +36,23 @@ it('queues the OCR start of a PDF entry after its copy, as an upload job', async
     expect(f.copy.copyFile.mock.invocationCallOrder[0]).toBeLessThan(f.ocrService.ocrQueue.mock.invocationCallOrder[0]);
 });
 
+// Quick OCR (2026-12-17): the ZIP's OCR quality (cOcrquality on the job detail, from the unpacking job) rides in the start.
+it('a PDF entry of a ZIP uploaded with OCR quality Quick: its OCR start says Quick', async () => {
+    const f = fixture();
+    await f.service.MovingToS3({ ...f.job, cOcrquality: 'quick' }, 'N', f.item, '/fixtures/doc/entry.pdf');
+    expect(f.ocrService.ocrQueue).toHaveBeenCalledWith(uploadOcrJob({
+        nCaseid: CASE, nBundledetailid: DOC, nMasterid: USER, identifier: 'zip-id', nUDid: DETAIL, nUPid: 'upload', cOcrquality: 'quick',
+    }));
+    expect(f.ocrService.ocrQueue.mock.calls[0][0].data.cOcrquality).toBe('quick');
+});
+
+it('a PDF entry of a ZIP uploaded with OCR quality Standard or an unknown one: its OCR start is Standard', async () => {
+    const f = fixture();
+    await f.service.MovingToS3({ ...f.job, cOcrquality: 'standard' }, 'N', f.item, '/fixtures/doc/entry.pdf');
+    await f.service.MovingToS3({ ...f.job, cOcrquality: 'tesseract' }, 'N', f.item, '/fixtures/doc/entry.pdf');
+    for (const [job] of f.ocrService.ocrQueue.mock.calls) expect(job.data).not.toHaveProperty('cOcrquality');
+});
+
 it('a failed copy queues no OCR', async () => {
     const f = fixture();
     f.copy.copyFile.mockResolvedValue(false);
