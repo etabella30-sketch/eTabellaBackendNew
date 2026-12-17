@@ -27,6 +27,7 @@ import { HelpcenterService } from './services/helpcenter/helpcenter.service';
 import { filecopyService } from './services/filecopy/filecopy.service';
 import { withActiveAccountCache } from '@app/global/middleware/account-status.testing';
 import { UploadCancelService } from './services/upload-records/upload-cancel.service';
+import { UploadLoadFileService } from './services/upload-records/upload-load-file.service';
 import { UPLOAD_JOB_CASES_SQL, UPLOAD_JOBS_ACCESS_SQL } from './auth/upload-access';
 import { CASE_KEY_DENIED, CASE_KEY_SQL, DOCS_SERVICE_KEYS, VIEW_CASE_KEY } from '@app/global/utility/module-permission/case-keys';
 
@@ -170,6 +171,7 @@ const multerImport = (Reflect.getMetadata('imports', UploadModule) as any[]).fin
         { provide: UtilityService, useValue: { emit: jest.fn(), getUploadUser: jest.fn(async () => []) } },
         { provide: QueueManageService, useValue: {} },
         { provide: UploadCancelService, useValue: { cancelRemaining: jest.fn() } },
+        { provide: UploadLoadFileService, useValue: { register: jest.fn(), results: jest.fn() } },
         { provide: filecopyService, useValue: s3 },
         { provide: ExportsService, useValue: exportsService },
         { provide: ConvertService, useValue: convertService },

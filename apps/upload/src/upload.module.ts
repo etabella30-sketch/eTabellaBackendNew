@@ -63,11 +63,13 @@ import { UploadRecordsService } from './services/upload-records/upload-records.s
 import { UploadCancelService } from './services/upload-records/upload-cancel.service';
 import { UploadRecordsWiring } from './services/upload-records/upload-records.wiring';
 import { UploadRecordsController } from './controllers/upload-records/upload-records.controller';
+import { UploadLoadFileController } from './controllers/upload-records/upload-load-file.controller';
+import { UploadLoadFileService } from './services/upload-records/upload-load-file.service';
 
 /** Every HTTP controller of the upload app; all of them sit behind JwtMiddleware (configure()). */
 const UPLOAD_CONTROLLERS = [UploadController, ChunkManagementController, RealtimeUploadController, ExportsController, FileconvertController, OcrController, ProfileController, HelpcenterController,
-  // Upload records 2026-12-17: 404 while UPLOAD_RECORDS_ENABLED is off.
-  UploadRecordsController];
+  // Upload records 2026-12-17 and its load file: 404 while UPLOAD_RECORDS_ENABLED is off.
+  UploadRecordsController, UploadLoadFileController];
 
 @Module({
   imports: [
@@ -283,7 +285,7 @@ const UPLOAD_CONTROLLERS = [UploadController, ChunkManagementController, Realtim
     // D2 / G9: removes expired parts of unfinished uploads; off unless UPLOAD_CLEANER_ENABLED=true.
     UploadCleanerService, UploadRunsService,
     // Upload records 2026-12-17 (audit, stored files, cancel / expire, load file); off unless UPLOAD_RECORDS_ENABLED=true.
-    UploadRecordsService, UploadCancelService, UploadRecordsWiring,
+    UploadRecordsService, UploadCancelService, UploadLoadFileService, UploadRecordsWiring,
 
   ],
 })

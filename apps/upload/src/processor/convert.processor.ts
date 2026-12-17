@@ -1,4 +1,5 @@
 import { Processor, Process, InjectQueue } from '@nestjs/bull';
+import { Optional } from '@nestjs/common';
 import { Job, Queue } from 'bull';
 import { promises as fs } from 'fs';
 import { ConfigService } from '@nestjs/config';
@@ -17,6 +18,7 @@ import { ConvertService } from '../services/convert/convert.service';
 import { filecopyService } from '../services/filecopy/filecopy.service';
 import { conversionOutputPath } from './conversion-resource';
 import { OCR_HANDOFF_OPTIONS, uploadOcrJob } from '../services/ocr/ocr-handoff';
+import { UploadRecordsService } from '../services/upload-records/upload-records.service';
 
 
 @Processor('convert')
@@ -43,6 +45,8 @@ export class ConvertProcessor {
     // @InjectQueue('filecopy-process') private fileCopyQueue: Queue,
     @InjectQueue('fileocr-process') private fileocrQueue: Queue,
     @InjectQueue('delete-files') private fileDeleteQueue: Queue,
+    // Upload records (2026-12-17, UPLOAD_RECORDS_ENABLED): absent or off, nothing below changes.
+    @Optional() private readonly records?: UploadRecordsService,
   ) {
 
     const msgLibPath = this.config.get<string>('MSGLIB_PATH');
@@ -226,7 +230,26 @@ export class ConvertProcessor {
     await fs.rm(pending.outputPath, { force: true });
     this.utility.emit({ event: 'CONVERTING-SUCCESS', data: { identifier, nMasterid, nCaseid } });
     this.utility.emit({ event: 'FILE-INSERT-COMPLETE', data: { ...res, identifier, nCaseid, nMasterid, cFiletype: 'PDF', cFilename: filename, converttype, msg: 1 } });
+    this.recordCopySaved(job, res?.nBundledetailid, output);
     return true;
+  }
+
+  /**
+   * D13 Keep both: the stored PDF copy is a document of its own, so the after-saved listeners hear of it (the batch's
+   * load file gives it the same details as the original). In the background; never fails the conversion. A conversion
+   * that replaces the document ('C') is the document the upload already reported.
+   */
+  private recordCopySaved(job: Job, nBundledetailid: string | null | undefined, cPath: string): void {
+    try {
+      const records = this.records;
+      const { nCaseid, nUPid, nUDid, nMasterid, converttype } = job.data.data ?? {};
+      if (!records?.enabled || converttype !== 'B' || !nBundledetailid || !nCaseid || !nUPid) return;
+      records.later('converted copy saved', () => records.afterSaved({
+        nCaseid, nUPid, nUDid: nUDid ?? null, nBundledetailid, nMasterid: nMasterid ?? null, cPath,
+      }));
+    } catch (error) {
+      this.logService.error(`after-saved of converted copy ${nBundledetailid}: ${error?.message ?? error}`, 'upload/records');
+    }
   }
 
   async convertToPDFFailed(nUDid, identifier, job) {

@@ -65,6 +65,8 @@ export class ZipRecords {
   private files: StoredFileRecord[] = [];
   /** Saved entries for the after-saved listeners: told in finish(), once the entries' final status is written. */
   private saved: SavedDocument[] = [];
+  /** The stored-file writes started so far: the saved entries are told only once these are done (load file, 17c). */
+  private storedWrites: Promise<unknown>[] = [];
   private lastCheck = 0;
   private cancelled = false;
   private readonly ref: { nCaseid: string; nUPid: string } | null;
@@ -130,7 +132,11 @@ export class ZipRecords {
     const ref = this.ref;
     const files = this.files.splice(0);
     const events = this.events.splice(0);
-    if (files.length) records.later('zip stored files', () => records.stored(ref, files));
+    if (files.length) {
+      let done!: () => void;
+      this.storedWrites.push(new Promise<void>((resolve) => (done = resolve)));
+      records.later('zip stored files', () => Promise.resolve().then(() => records.stored(ref, files)).finally(() => done()));
+    }
     if (events.length) records.later('zip audit', () => records.audit(ref, events, this.who));
   }
 
@@ -160,7 +166,10 @@ export class ZipRecords {
     const records = this.records!;
     const saved = this.saved.splice(0);
     if (saved.length) {
+      // After the stored files of the ZIP are written: a load file's details are recorded against them (17c applied).
+      const written = Promise.all(this.storedWrites.splice(0));
       records.later('zip entries saved', async () => {
+        await written;
         for (const document of saved) await records.afterSaved(document);
       });
     }
