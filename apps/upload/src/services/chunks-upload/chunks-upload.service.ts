@@ -443,10 +443,11 @@ export class ChunksUploadService {
         await this.fileMergeQueue.clean(0, 'delayed');
         await this.fileMergeQueue.clean(0, 'failed');
 
+        // OCR hand-offs (2f) are kept when waiting, waiting to retry or being sent: each belongs to a file that is
+        // already stored, and dropping it here meant that file was never made searchable. One sent twice is safe:
+        // et_ocr3_start refuses a file already waiting for OCR or being read. Old 2.0 jobs left in this queue are
+        // ignored by OcrReadProcessor.
         await this.fileocrQueue.clean(0, 'completed');
-        await this.fileocrQueue.clean(0, 'wait');
-        await this.fileocrQueue.clean(0, 'active');
-        await this.fileocrQueue.clean(0, 'delayed');
         await this.fileocrQueue.clean(0, 'failed');
 
         await this.convertQueue.clean(0, 'completed');
