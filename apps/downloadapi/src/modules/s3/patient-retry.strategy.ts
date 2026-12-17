@@ -1,5 +1,5 @@
 import type { RetryErrorInfo, RetryStrategyV2, RetryToken } from '@smithy/types';
-import { SIZE_HEAD_MAX_ATTEMPTS, backoffDelayMs } from '../../services/batch-process/file-size/s3-retry';
+import { STORAGE_MAX_ATTEMPTS, backoffDelayMs } from '../../services/batch-process/file-size/s3-retry';
 
 class PatientRetryToken implements RetryToken {
   constructor(private readonly retryCount: number, private readonly retryDelay: number) {}
@@ -18,13 +18,13 @@ class PatientRetryToken implements RetryToken {
  * retry quota shared by the whole client. When Spaces answers 503 to a burst of
  * parallel requests, that quota empties and every later error fails at once.
  * This strategy has no shared quota: each request may retry throttling, transient
- * and server errors up to `maxAttempts` attempts in all, with full-jitter back-off
+ * and server errors up to `maxAttempts` attempts in all, with equal-jitter back-off
  * (500 ms doubling, at most 10 s). Client errors (4xx) are never retried.
  * Streaming request bodies are never retried by the SDK itself, whatever the strategy.
  */
 export class PatientRetryStrategy implements RetryStrategyV2 {
   constructor(
-    private readonly maxAttempts: number = SIZE_HEAD_MAX_ATTEMPTS,
+    private readonly maxAttempts: number = STORAGE_MAX_ATTEMPTS,
     private readonly random: () => number = Math.random,
   ) {}
 

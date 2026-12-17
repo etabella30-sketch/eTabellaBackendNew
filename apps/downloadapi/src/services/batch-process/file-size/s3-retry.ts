@@ -6,8 +6,21 @@
  * `$metadata.httpStatusCode` tells it was a 503. The rules therefore key on the status.
  */
 
-/** Total attempts (first try + retries) for one storage request. */
-export const SIZE_HEAD_MAX_ATTEMPTS = 6;
+/** Total attempts (first try + retries) for one request on the worker's shared storage client. */
+export const STORAGE_MAX_ATTEMPTS = 6;
+
+/** Size check: attempts for one file whose size keeps failing while other files succeed. */
+export const SIZE_MAX_ATTEMPTS_PER_FILE = 20;
+
+/** Size check: give up when Spaces has refused every new request for this long. */
+export const SIZE_THROTTLE_BUDGET_MS = 60_000;
+
+/**
+ * Size check: requests started per second when S3_SIZE_MAX_PER_SECOND is not set or invalid.
+ * Spaces allows 800 operations per second per bucket, shared with every other app.
+ */
+export const SIZE_MAX_PER_SECOND_DEFAULT = 300;
+const SIZE_MAX_PER_SECOND_MAX = 800;
 
 /** Size requests in flight at once when S3_SIZE_CONCURRENCY is not set or invalid. */
 export const SIZE_CONCURRENCY_DEFAULT = 10;
@@ -39,19 +52,30 @@ export function isRetryableS3Error(err: unknown): boolean {
 }
 
 /**
- * Wait before the next try, "full jitter": a random time between 0 and
- * 500 ms x 2^(failedAttempts - 1), never more than 10 s.
+ * Wait before the next try, "equal jitter": between half and all of
+ * 500 ms x 2^(failedAttempts - 1), never more than 10 s. The floor keeps every wait real.
  */
 export function backoffDelayMs(failedAttempts: number, random: () => number = Math.random): number {
   const ceiling = Math.min(BACKOFF_CAP_MS, BACKOFF_BASE_MS * 2 ** (failedAttempts - 1));
-  return Math.floor(random() * ceiling);
+  return Math.floor(ceiling / 2 + (random() * ceiling) / 2);
+}
+
+/** A whole number from 1 up, from a setting; null when the setting is missing or not one. */
+function wholeNumberSetting(raw: unknown): number | null {
+  const text = typeof raw === 'number' ? String(raw) : typeof raw === 'string' ? raw.trim() : '';
+  if (!/^\d+$/.test(text)) return null;
+  const value = Number(text);
+  return value < 1 ? null : value;
 }
 
 /** Parse the S3_SIZE_CONCURRENCY setting: a whole number from 1, at most 50; anything else gives the fallback. */
 export function resolveSizeConcurrency(raw: unknown, fallback: number = SIZE_CONCURRENCY_DEFAULT): number {
-  const text = typeof raw === 'number' ? String(raw) : typeof raw === 'string' ? raw.trim() : '';
-  if (!/^\d+$/.test(text)) return fallback;
-  const value = Number(text);
-  if (value < 1) return fallback;
-  return Math.min(value, SIZE_CONCURRENCY_MAX);
+  const value = wholeNumberSetting(raw);
+  return value === null ? fallback : Math.min(value, SIZE_CONCURRENCY_MAX);
+}
+
+/** Parse the S3_SIZE_MAX_PER_SECOND setting: a whole number from 1, at most 800; anything else gives the fallback. */
+export function resolveSizeRate(raw: unknown, fallback: number = SIZE_MAX_PER_SECOND_DEFAULT): number {
+  const value = wholeNumberSetting(raw);
+  return value === null ? fallback : Math.min(value, SIZE_MAX_PER_SECOND_MAX);
 }

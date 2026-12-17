@@ -1,4 +1,13 @@
-import { backoffDelayMs, isRetryableS3Error, resolveSizeConcurrency } from './s3-retry';
+import {
+  SIZE_MAX_ATTEMPTS_PER_FILE,
+  SIZE_MAX_PER_SECOND_DEFAULT,
+  SIZE_THROTTLE_BUDGET_MS,
+  STORAGE_MAX_ATTEMPTS,
+  backoffDelayMs,
+  isRetryableS3Error,
+  resolveSizeConcurrency,
+  resolveSizeRate,
+} from './s3-retry';
 
 const e = (name: string, status?: number, code?: string) =>
   Object.assign(new Error(name), { name, code, $metadata: status ? { httpStatusCode: status } : undefined });
@@ -19,14 +28,34 @@ describe('isRetryableS3Error', () => {
   });
 });
 
-describe('backoffDelayMs (full jitter, base 500 ms, cap 10 s)', () => {
+describe('backoffDelayMs (equal jitter, base 500 ms, cap 10 s)', () => {
   it('max delay doubles per failed attempt', () => {
     expect(backoffDelayMs(1, () => 0.999)).toBe(499);
     expect(backoffDelayMs(2, () => 0.999)).toBe(999);
-    expect(backoffDelayMs(3, () => 0.999)).toBe(1998);
+    expect(backoffDelayMs(3, () => 0.999)).toBe(1999);
   });
-  it('is capped at 10 s', () => expect(backoffDelayMs(10, () => 0.999)).toBe(9990));
-  it('can be 0 with jitter', () => expect(backoffDelayMs(3, () => 0)).toBe(0));
+  it('is capped at 10 s', () => expect(backoffDelayMs(10, () => 0.999)).toBe(9995));
+  it('never waits less than half the ceiling', () => {
+    expect(backoffDelayMs(1, () => 0)).toBe(250);
+    expect(backoffDelayMs(3, () => 0)).toBe(1000);
+    expect(backoffDelayMs(10, () => 0)).toBe(5000);
+  });
+});
+
+describe('limits', () => {
+  it('storage calls try 6 times; one size file at most 20; size checks give up after 60 s of refusals', () => {
+    expect(STORAGE_MAX_ATTEMPTS).toBe(6);
+    expect(SIZE_MAX_ATTEMPTS_PER_FILE).toBe(20);
+    expect(SIZE_THROTTLE_BUDGET_MS).toBe(60_000);
+    expect(SIZE_MAX_PER_SECOND_DEFAULT).toBe(300);
+  });
+});
+
+describe('resolveSizeRate (S3_SIZE_MAX_PER_SECOND, 1-800, default 300)', () => {
+  it.each([
+    [undefined, 300], ['', 300], ['abc', 300], ['0', 300], ['-1', 300], ['2.5', 300],
+    ['5000', 800], ['800', 800], ['200', 200], [' 50 ', 50], [50, 50],
+  ])('%p -> %p', (raw, want) => expect(resolveSizeRate(raw)).toBe(want));
 });
 
 describe('resolveSizeConcurrency', () => {
