@@ -1,5 +1,5 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { ArrayMaxSize, ArrayMinSize, IsArray, IsIn, IsInt, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
+import { ArrayMaxSize, ArrayMinSize, IsArray, IsIn, IsInt, IsOptional, IsString, IsUUID, Max, MaxLength, Min } from 'class-validator';
 import { IsItUUID } from '@app/global/decorator/is-uuid-nullable.decorator';
 import { Type } from 'class-transformer';
 
@@ -135,4 +135,29 @@ export class LoadFileResultsQuery {
     /** Written by JwtMiddleware (the token user); the caller is read from the token, never from here. */
     @IsItUUID()
     nMasterid?: string;
+}
+
+/**
+ * GET upload/load-file-original/list and /download (original load file, owner decision D1 2026-12-18; only when
+ * UPLOAD_RECORDS_ENABLED is on). A Case Admin of the case or a Super Admin only (UploadLoadFileOriginalService).
+ */
+export class LoadFileOriginalQuery {
+    @ApiProperty({ description: 'Case of the batch' })
+    @IsUUID()
+    nCaseid: string;
+
+    @ApiProperty({ description: 'Upload batch (UploadMaster)' })
+    @IsUUID()
+    nUPid: string;
+
+    /** Written by JwtMiddleware (the token user); the caller is read from the token, never from here. */
+    @IsItUUID()
+    nMasterid?: string;
+}
+
+export class LoadFileOriginalDownloadQuery extends LoadFileOriginalQuery {
+    @ApiProperty({ required: false, description: 'The original to download (default: the newest of the batch)' })
+    @IsOptional()
+    @IsUUID()
+    nOriginalid?: string;
 }

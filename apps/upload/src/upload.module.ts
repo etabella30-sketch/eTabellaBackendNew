@@ -65,11 +65,14 @@ import { UploadRecordsWiring } from './services/upload-records/upload-records.wi
 import { UploadRecordsController } from './controllers/upload-records/upload-records.controller';
 import { UploadLoadFileController } from './controllers/upload-records/upload-load-file.controller';
 import { UploadLoadFileService } from './services/upload-records/upload-load-file.service';
+import { UploadLoadFileOriginalController } from './controllers/upload-records/upload-load-file-original.controller';
+import { UploadLoadFileOriginalService } from './services/upload-records/upload-load-file-original.service';
+import { LoadFileOriginalStorage } from './services/upload-records/load-file-original.storage';
 
 /** Every HTTP controller of the upload app; all of them sit behind JwtMiddleware (configure()). */
 const UPLOAD_CONTROLLERS = [UploadController, ChunkManagementController, RealtimeUploadController, ExportsController, FileconvertController, OcrController, ProfileController, HelpcenterController,
   // Upload records 2026-12-17 and its load file: 404 while UPLOAD_RECORDS_ENABLED is off.
-  UploadRecordsController, UploadLoadFileController];
+  UploadRecordsController, UploadLoadFileController, UploadLoadFileOriginalController];
 
 @Module({
   imports: [
@@ -286,6 +289,8 @@ const UPLOAD_CONTROLLERS = [UploadController, ChunkManagementController, Realtim
     UploadCleanerService, UploadRunsService,
     // Upload records 2026-12-17 (audit, stored files, cancel / expire, load file); off unless UPLOAD_RECORDS_ENABLED=true.
     UploadRecordsService, UploadCancelService, UploadLoadFileService, UploadRecordsWiring,
+    // Original load file (owner D1 2026-12-18, migration 18a): kept in the bucket, Case Admin / Super Admin download.
+    UploadLoadFileOriginalService, LoadFileOriginalStorage,
 
   ],
 })
