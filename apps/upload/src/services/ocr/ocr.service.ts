@@ -19,6 +19,7 @@ import { LogService } from '@app/global/utility/log/log.service';
 import { S3Client, GetObjectCommand } from '@aws-sdk/client-s3';
 import { Readable } from 'stream';
 import { OCR_HANDOFF_OPTIONS, UploadOcrJob } from './ocr-handoff';
+import { fileCopyJobOptions } from '../filecopy/file-copy-job';
 
 @Injectable()
 export class OcrService {
@@ -268,7 +269,7 @@ export class OcrService {
 
                 let res = await this.db.executeRef('upload_update_convertinfo', fileInfo);
                 if (res.success) {
-                    await this.fileCopyQueue.add({ cPath: data.cPath }, { removeOnComplete: true, removeOnFail: true, timeout: 1000 * 60 * 60 * 1, attempts: 3, backoff: 1000 * 60 * 5 }); //
+                    await this.fileCopyQueue.add({ cPath: data.cPath }, fileCopyJobOptions()); // BT-4: kept when it fails for good
                 }
 
                 return {
