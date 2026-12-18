@@ -1,4 +1,4 @@
-import { Processor, Process } from '@nestjs/bull';
+import { Processor, Process, OnQueueFailed } from '@nestjs/bull';
 import { Job } from 'bull';
 import { UpdatefileinfoService } from '../services/updatefileinfo/updatefileinfo.service';
 import { jobDetail } from '../interfaces/unzip.interface';
@@ -17,9 +17,10 @@ import { UploadRecordsService } from '../services/upload-records/upload-records.
 import { unpackCancelledStop } from '../services/upload-records/zip-records';
 import { ocrQuality } from '../services/ocr/ocr-quality';
 import { zipDuplicates } from '../services/zip/zip-duplicates';
+import { UNZIP_QUEUE, UNZIP_STALL_WORDS, isStallLimit } from '../services/zip/unzip-queue';
 
 
-@Processor('unzip-process')
+@Processor(UNZIP_QUEUE)
 export class UnzipProcessor implements OnApplicationShutdown {
   start: Date = new Date();
   end: Date;
@@ -48,6 +49,32 @@ export class UnzipProcessor implements OnApplicationShutdown {
       console.log('Error closing zip file', error);
     }
     // zipService.clearLogAction();
+  }
+
+  /**
+   * BT-1 (big tests 2026-12-18): Bull fails a job that stalled more often than the queue allows (UNZIP_QUEUE_OPTIONS)
+   * without running handleUnzip's catch, so the unpack is closed here as failed: the job row, the page and
+   * Admin > Processes hear why. Every other failure was handled inside handleUnzip. Never throws.
+   */
+  @OnQueueFailed()
+  async onFailed(job: Job, error: unknown): Promise<void> {
+    if (!isStallLimit(error)) return;
+    const { nJobid, nUPid, identifier } = job?.data ?? {};
+    if (!nJobid) return;
+    let detail: Partial<jobDetail> = {};
+    try { detail = (await this.fileInfo.getJobDetail(nJobid)) ?? {}; } catch (_) {}
+    try { await this.fileInfo.jobFailed(nJobid); } catch (_) {}
+    try {
+      this.logService.error(`ZIP-STALLED : identifier: ${identifier}, ${nJobid}, nMasterid: ${detail.nUserid} ${UNZIP_STALL_WORDS}`,
+        `upload/${nUPid}/${identifier}`);
+    } catch (_) {}
+    try {
+      this.utility.emit({ event: 'ZIP-FAILED', data: {
+        identifier: detail.identifier || identifier, nJobid, nMasterid: detail.nUserid,
+        code: 'stalled', message: UNZIP_STALL_WORDS,
+      } });
+    } catch (_) {}
+    track(() => this.runs?.zipFinished(nUPid, identifier, false, UNZIP_STALL_WORDS, undefined));
   }
 
   @Process({ concurrency: 5 })
