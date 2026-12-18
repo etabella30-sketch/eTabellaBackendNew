@@ -126,7 +126,8 @@ describe('upload-paths', () => {
             const body = { identifier: 'Report.pdf_uuid', chunkNumber: '4', nUPid: 'null' };
             expect(await run(chunkDestination, body, undefined, opened)).toEqual([null, path.resolve(UPLOAD_CHUNK_ROOT, 'Report.pdf_uuid')]);
             expect(opened[UPLOAD_CHUNK_GATE]).toHaveBeenCalledWith('Report.pdf_uuid');
-            expect(await run(chunkFilename, body)).toEqual([null, '4']);
+            // item 4: a part arrives under a temporary name; the upload service renames it to its number when accepted
+            expect(await run(chunkFilename, body)).toEqual([null, expect.stringMatching(/^4\.[0-9a-f]{16}\.part$/)]);
             expect((await run(chunkFilename, { identifier: 'ok', chunkNumber: '../4' }))[0]).toBeInstanceOf(BadRequestException);
         });
 

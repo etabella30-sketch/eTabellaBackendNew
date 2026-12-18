@@ -1,11 +1,16 @@
 import { ApiProperty } from "@nestjs/swagger";
 import { Transform } from "class-transformer";
-import { IsArray, IsBoolean, IsNumber, IsOptional, IsString } from "class-validator";
+import { IsArray, IsBoolean, IsIn, IsNumber, IsOptional, IsString } from "class-validator";
 import { IsItUUID } from "@app/global/decorator/is-uuid-nullable.decorator";
+import { OCR_QUALITIES, OcrQuality, ocrQuality } from "../services/ocr/ocr-quality";
+import { ZIP_DUPLICATES, ZipDuplicates, zipDuplicates } from "../services/zip/zip-duplicates";
 
 export class ChunkStatus {
     max: number;
+    parts?: number[];
     msg: number;
+    /** D2: until when the server keeps the parts (ISO time); absent when it holds nothing for the upload. */
+    expiresAt?: string;
 }
 
 export class ChunkStatusReq {
@@ -33,6 +38,12 @@ export class ChunkStatusReq {
 
     @IsItUUID()
     nMasterid?: string;
+
+    /** Upload records (2026-12-17): the upload file this identifier uploads; used only when UPLOAD_RECORDS_ENABLED is on. */
+    @ApiProperty({ required: false, description: 'Upload file (UploadDetail) of this upload; optional' })
+    @IsItUUID()
+    @IsOptional()
+    nUDid?: string;
 }
 
 export class UploadResponce {
@@ -124,6 +135,27 @@ export class MergeChunksReq {
     @IsNumber()
     @IsOptional()
     nOcrtype?: number;
+
+    /**
+     * Quick OCR (2026-12-17): the OCR quality when bIsocr is on. 'quick' = Tesseract; 'standard' (or left out) = PP-OCR.
+     * Any other value is taken as 'standard' (not refused, never kept as sent).
+     */
+    @ApiProperty({ required: false, enum: OCR_QUALITIES, example: 'standard', description: "OCR quality: 'standard' (PP-OCR, default) or 'quick' (Tesseract)" })
+    @Transform(({ value }) => ocrQuality(value))
+    @IsOptional()
+    @IsIn(OCR_QUALITIES as unknown as string[])
+    cOcrquality?: OcrQuality;
+
+    /**
+     * ZIP duplicates (2026-12-17): what a file inside this ZIP does when a document of that name is already in its
+     * folder. 'skip' = left out; 'keep' (or left out) = a new document beside it. Never written over. Any other value
+     * is taken as 'keep' (not refused). Only used when the upload is a ZIP.
+     */
+    @ApiProperty({ required: false, enum: ZIP_DUPLICATES, example: 'keep', description: "ZIP files with an existing name: 'keep' (default, new document beside) or 'skip'" })
+    @Transform(({ value }) => zipDuplicates(value))
+    @IsOptional()
+    @IsIn(ZIP_DUPLICATES as unknown as string[])
+    cDuplicates?: ZipDuplicates;
 
     @IsItUUID()
     nMasterid?: string;

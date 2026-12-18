@@ -29,6 +29,12 @@ it('a file without OCR is copied as before and nothing else is queued', async ()
     expect(job.update).not.toHaveBeenCalled();
 });
 
+it('a replacement already stored before its document was switched (stored: true) is not sent to storage again', async () => {
+    const f = fixture();
+    await f.processor.handleCopyFile(f.makeJob({ ...base, stored: true }) as any);
+    expect(f.fileService.copyFile).toHaveBeenCalledWith('doc/case1/file_1.pdf', undefined, null, DOC, null, null, null, 'up', null, null, false, true);
+});
+
 it('a file with OCR asked for is copied first, then its OCR start is queued', async () => {
     const f = fixture();
     await f.processor.handleCopyFile(f.makeJob({ ...base, ocr }) as any);

@@ -36,6 +36,7 @@ import { FileconvertController } from './controllers/fileconvert/fileconvert.con
 import { NativefileconvertService } from './services/nativefileconvert/nativefileconvert.service';
 import { OcrProcessor } from './processor/ocrread.processor';
 import { OcrHandoffService } from './services/ocr/ocr-handoff';
+import { UploadRunsService } from './services/upload-runs/upload-runs.service';
 import { OcrService } from './services/ocr/ocr.service';
 import { ConvertService } from './services/convert/convert.service';
 import { OcrController } from './controllers/ocr/ocr.controller';
@@ -57,9 +58,18 @@ import { QueueProcessModule } from './modules/queue-process.module';
 import { QueueManageService } from './services/queue-manage/queue-manage.service';
 import { chunkDestination, chunkFilename } from './utility/upload-paths';
 import { UploadCallerMiddleware } from './auth/upload-caller.middleware';
+import { UploadCleanerService } from './services/upload-cleaner/upload-cleaner.service';
+import { UploadRecordsService } from './services/upload-records/upload-records.service';
+import { UploadCancelService } from './services/upload-records/upload-cancel.service';
+import { UploadRecordsWiring } from './services/upload-records/upload-records.wiring';
+import { UploadRecordsController } from './controllers/upload-records/upload-records.controller';
+import { UploadLoadFileController } from './controllers/upload-records/upload-load-file.controller';
+import { UploadLoadFileService } from './services/upload-records/upload-load-file.service';
 
 /** Every HTTP controller of the upload app; all of them sit behind JwtMiddleware (configure()). */
-const UPLOAD_CONTROLLERS = [UploadController, ChunkManagementController, RealtimeUploadController, ExportsController, FileconvertController, OcrController, ProfileController, HelpcenterController];
+const UPLOAD_CONTROLLERS = [UploadController, ChunkManagementController, RealtimeUploadController, ExportsController, FileconvertController, OcrController, ProfileController, HelpcenterController,
+  // Upload records 2026-12-17 and its load file: 404 while UPLOAD_RECORDS_ENABLED is off.
+  UploadRecordsController, UploadLoadFileController];
 
 @Module({
   imports: [
@@ -271,7 +281,11 @@ const UPLOAD_CONTROLLERS = [UploadController, ChunkManagementController, Realtim
     FileCopyProcessor, filecopyService, LogService,
     ConvertProcessor, NativefileconvertService, OcrProcessor, OcrService, OcrHandoffService, ConvertService, SnapProcessor,
     SnapService, SequenceMergeProcessor, FileMergeProcessor, MovetoS3Service, ConvertEmailProcessor, EmailService, ProfileService,
-    FileVersionService, deleteFilesProcessor, HelpcenterService, QueueManageService
+    FileVersionService, deleteFilesProcessor, HelpcenterService, QueueManageService,
+    // D2 / G9: removes expired parts of unfinished uploads; off unless UPLOAD_CLEANER_ENABLED=true.
+    UploadCleanerService, UploadRunsService,
+    // Upload records 2026-12-17 (audit, stored files, cancel / expire, load file); off unless UPLOAD_RECORDS_ENABLED=true.
+    UploadRecordsService, UploadCancelService, UploadLoadFileService, UploadRecordsWiring,
 
   ],
 })

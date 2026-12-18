@@ -94,3 +94,52 @@ describe('OcrHandoffService.start', () => {
         expect(f.utility.emit).toHaveBeenCalledWith(expect.objectContaining({ event: 'OCR-ERROR' }));
     });
 });
+
+// Quick OCR (owner yes 2026-12-17): the page's OCR quality rides in the job; Quick asks et_ocr3_start for Tesseract,
+// which the run records (ProcessRun jSummary.cEngine, OcrJob.cEngine) for Admin > Processes and the progress page.
+describe('upload OCR quality: Standard (PP-OCR) or Quick (Tesseract)', () => {
+    it('a Quick upload job says so; it is otherwise the same job', () => {
+        expect(job({ cOcrquality: 'quick' })).toEqual({
+            cSource: 'upload', nBundledetailid: DOC,
+            data: { nCaseid: CASE, nMasterid: USER, identifier: 'file.pdf_abc', nUDid: DETAIL, nUPid: 'up-1', cOcrquality: 'quick' },
+        });
+        expect(isUploadOcrJob(job({ cOcrquality: 'quick' }))).toBe(true);
+    });
+
+    it.each([['standard'], [undefined], ['tesseract'], ['QUICK'], [{ evil: true }]])(
+        'a %p job carries no quality: exactly the job of before Quick existed', (value) => {
+            expect(job({ cOcrquality: value }).data).not.toHaveProperty('cOcrquality');
+            expect(job({ cOcrquality: value })).toEqual(job());
+        });
+
+    it('Quick starts the run with Tesseract', async () => {
+        const f = fixture();
+        await expect(f.service.start(job({ cOcrquality: 'quick' }))).resolves.toEqual({ started: true, nProcessid: RUN });
+        expect(f.db.executeRef).toHaveBeenCalledWith('ocr3_start', {
+            nCaseid: CASE, jFiles: [DOC], nMasterid: USER, cTrigger: 'automatic', cEngine: 'tesseract', cLanguages: 'eng',
+        });
+    });
+
+    it('Standard, or a job queued before Quick existed, starts the run with PP-OCR', async () => {
+        const f = fixture();
+        await f.service.start(job({ cOcrquality: 'standard' }));
+        await f.service.start(job());
+        expect(f.db.executeRef.mock.calls.map(([, p]) => p.cEngine)).toEqual(['ppocr', 'ppocr']);
+    });
+
+    it.each([['tesseract'], ['gpu'], ["ppocr','x"], [{ cEngine: 'tesseract' }], [1]])(
+        'a queued job whose quality was changed to %p is read with PP-OCR: only the exact word quick picks Tesseract',
+        async (value) => {
+            const f = fixture();
+            const tampered = job();
+            (tampered.data as Record<string, unknown>).cOcrquality = value;
+            await f.service.start(tampered);
+            expect(f.db.executeRef).toHaveBeenCalledWith('ocr3_start', expect.objectContaining({ cEngine: 'ppocr' }));
+        });
+
+    it('the log says which engine the run was asked for', async () => {
+        const f = fixture();
+        await f.service.start(job({ cOcrquality: 'quick' }));
+        expect(f.log.info).toHaveBeenCalledWith(expect.stringContaining('Quick (tesseract)'), expect.any(String));
+    });
+});

@@ -8,6 +8,7 @@ import * as cookieParser from 'cookie-parser';
 import { ConfigService } from '@nestjs/config';
 import { installHttpSurfaceGuards } from '@app/global/utility/http-surface/http-surface';
 import * as dotenv from 'dotenv';
+import { LOAD_FILE_PATH, loadFileBodyParser } from './utility/load-file-body';
 dotenv.config({ path: `.env.${process.env.NODE_ENV ? process.env.NODE_ENV : 'development'}` });
 
 
@@ -24,6 +25,10 @@ async function bootstrap() {
   await app.startAllMicroservices();
 
   app.use(cookieParser());
+
+  // POST upload/load-file carries up to 5,000 load file rows: a larger JSON body on that path only, mounted before
+  // the app's own parsers (installed in app.init()); every other route keeps the default 100 kB.
+  app.use(LOAD_FILE_PATH, loadFileBodyParser());
 
   // Enable CORS
   app.enableCors({

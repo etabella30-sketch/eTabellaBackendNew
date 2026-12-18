@@ -79,6 +79,24 @@ describe('ZIP storage and notification retry', () => {
     expect(fs.unlink).toHaveBeenCalledTimes(1);
   });
 
+  // Quick OCR (2026-12-17): the upload's OCR quality rides in the unpacking job (JobMaster has no column for it, and
+  // needs none): its entries are stored, and OCR started, with that quality, also after a retry.
+  it('a ZIP uploaded with OCR quality Quick: every entry is handled with Quick, also on a retry', async () => {
+    job.data.cOcrquality = 'quick';
+    mover.MovingToS3.mockRejectedValueOnce(new Error('notification queue unavailable'));
+    await expect(processor.handleUnzip(job)).rejects.toThrow('notification queue unavailable');
+    job.attemptsMade = 1;
+    await processor.handleUnzip(job);
+    expect(mover.MovingToS3.mock.calls.map((call: any[]) => call[0].cOcrquality)).toEqual(['quick', 'quick']);
+  });
+
+  it.each([[undefined], ['standard'], ['tesseract']])('a ZIP whose unpacking job has OCR quality %p: entries are Standard', async (value) => {
+    job.data.cOcrquality = value;
+    await processor.handleUnzip(job);
+    expect(mover.MovingToS3).toHaveBeenCalledTimes(1);
+    expect(mover.MovingToS3.mock.calls[0][0].cOcrquality).toBe('standard');
+  });
+
   it('refuses to extract when the resource checkpoint cannot be stored', async () => {
     job.update.mockRejectedValueOnce(new Error('Redis checkpoint failed'));
     await expect(processor.handleUnzip(job)).rejects.toThrow('Redis checkpoint failed');

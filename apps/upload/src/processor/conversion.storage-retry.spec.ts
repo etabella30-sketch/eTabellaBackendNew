@@ -171,6 +171,27 @@ describe.each(['convert', 'convert-email'] as const)('%s storage retry', kind =>
     );
     expect(f.copy.copyFile.mock.invocationCallOrder[0]).toBeLessThan(f.ocr.add.mock.invocationCallOrder[0]);
   });
+
+  // Quick OCR (2026-12-17): the upload's OCR quality (cOcrquality, kept in the conversion job's data) rides in the start.
+  it('a converted file uploaded with OCR quality Quick: its OCR start says Quick', async () => {
+    const f = fixture(kind);
+    const job = f.makeJob(); job.data.data.bIsocr = true; job.data.data.nUDid = UPLOAD_DETAIL; job.data.data.cOcrquality = 'quick';
+    await expect(f.processor.handleConvert(job)).resolves.toBe(true);
+    expect(f.ocr.add).toHaveBeenCalledWith(
+      uploadOcrJob({ nCaseid: CASE, nBundledetailid: DOCUMENT, nMasterid: ACTOR, identifier: 'operation', nUDid: UPLOAD_DETAIL, nUPid: UPLOAD, cOcrquality: 'quick' }),
+      OCR_HANDOFF_OPTIONS,
+    );
+    expect(f.ocr.add.mock.calls[0][0].data.cOcrquality).toBe('quick');
+  });
+
+  it('a converted file uploaded with OCR quality Standard or an unknown one: its OCR start is Standard', async () => {
+    for (const cOcrquality of ['standard', 'tesseract']) {
+      const f = fixture(kind);
+      const job = f.makeJob(); job.data.data.bIsocr = true; job.data.data.cOcrquality = cOcrquality;
+      await expect(f.processor.handleConvert(job)).resolves.toBe(true);
+      expect(f.ocr.add.mock.calls[0][0].data).not.toHaveProperty('cOcrquality');
+    }
+  });
 });
 
 it('scopes new converted paths to queue/job/upload identity while retaining the visible filename', () => {

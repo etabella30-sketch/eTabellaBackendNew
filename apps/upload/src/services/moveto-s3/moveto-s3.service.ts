@@ -1,4 +1,7 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
+import { promises as fsPromises } from 'fs';
+import { sha256OfFile } from '../../utility/upload-parts';
+import { UploadRecordsService } from '../upload-records/upload-records.service';
 import { FileValidateResponse } from '../../interfaces/chunk.interface';
 import { jobDetail } from '../../interfaces/unzip.interface';
 import { filecopyService } from '../filecopy/filecopy.service';
@@ -18,7 +21,9 @@ export class MovetoS3Service {
         private readonly logService: LogService,
         private convertService: ConvertService, private ocrService: OcrService,
         private emailS: EmailService,
-        private config: ConfigService) {
+        private config: ConfigService,
+        // Upload records (2026-12-17, UPLOAD_RECORDS_ENABLED): absent or off, nothing below changes.
+        @Optional() private readonly records?: UploadRecordsService) {
 
     }
 
@@ -38,6 +43,8 @@ export class MovetoS3Service {
                     jobDetail.cStatus = 'CF';
                 } else {
                     Fpath = `${this.config.get('ASSETS')}${item.cSavepath}`;
+                    // Upload records on: the converted PDF's size and SHA-256, before the copy removes it from the disk.
+                    if (this.records?.enabled) item._zipConverted = await this.convertedHash(Fpath);
                 }
             }
 
@@ -148,6 +155,7 @@ export class MovetoS3Service {
             await this.ocrService.ocrQueue(uploadOcrJob({
                 nCaseid: jobDetail.nCaseid, nBundledetailid: item.nBundledetailid, nMasterid: jobDetail.nUserid,
                 identifier: jobDetail.identifier, nUDid: jobDetail.nUDid, nUPid: jobDetail.nUPid,
+                cOcrquality: jobDetail.cOcrquality,
             }));
             this.logService.info(`OCR start queued for ${item.nBundledetailid}`, where);
             return true;
@@ -158,6 +166,17 @@ export class MovetoS3Service {
     }
 
 
+
+    /** Upload records: size and SHA-256 of a converted file (it is new: read once); null when it cannot be read. */
+    private async convertedHash(file: string): Promise<{ bytes: number; sha256: string } | null> {
+        try {
+            const bytes = (await fsPromises.stat(file)).size;
+            return { bytes, sha256: await sha256OfFile(file) };
+        } catch (error) {
+            this.records?.warn(`converted file not hashed: ${(error as Error)?.message ?? error}`);
+            return null;
+        }
+    }
 
     isPdfFile(path) {
         try {

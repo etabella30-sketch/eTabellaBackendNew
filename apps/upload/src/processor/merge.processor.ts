@@ -14,6 +14,14 @@ import { UtilityService } from '../services/utility/utility.service';
 import { LogService } from '@app/global/utility/log/log.service';
 import { chunkDirFor, resolveUploadDocPath } from '../utility/upload-paths';
 import { uploadOcrJob } from '../services/ocr/ocr-handoff';
+import { ocrQualityField } from '../services/ocr/ocr-quality';
+import { zipDuplicatesField } from '../services/zip/zip-duplicates';
+import { filecopyService } from '../services/filecopy/filecopy.service';
+import { isReplaceTarget } from '@app/global/utility/module-permission/case-keys';
+import { Optional } from '@nestjs/common';
+import { UploadRunsService } from '../services/upload-runs/upload-runs.service';
+import { track } from '../services/upload-runs/upload-runs';
+import { UploadRecordsService } from '../services/upload-records/upload-records.service';
 
 @Processor('file-merge')
 export class MergeProcessor {
@@ -34,8 +42,12 @@ export class MergeProcessor {
     @InjectQueue('convert') private convertQueue: Queue,
     @InjectQueue('convert-email') private convertEmailQueue: Queue,
     @InjectQueue('delete-files') private fileDeleteQueue: Queue,
-    
+    private readonly filecopy: filecopyService,
+    // Admin > Processes: one run per upload batch (upload plan 2026-12-17, D4); optional so older wiring works.
+    @Optional() private readonly runs?: UploadRunsService,
     // private readonly fileMergeQueue: Queue<any>,
+    // Upload records (2026-12-17, UPLOAD_RECORDS_ENABLED): absent or off, nothing below changes.
+    @Optional() private readonly records?: UploadRecordsService,
   ) {
 
     this.setupQueueListeners();
@@ -70,6 +82,8 @@ export class MergeProcessor {
     this.logService.info(`Final process start`, `upload/${nUPid}/${job.data.identifier}`)
     let mergeSuccess = true;
     const { identifier, totalChunks, nCaseid, filetype, name, nUDid } = job.data;
+    // Admin > Processes names the file as the user knows it.
+    const shownName = job.data.cFilename || `${name}.${filetype}`;
     const dirPath = `${this.upld.docPath}/case${nCaseid}`;
     const dirFile = `${dirPath}/${name}.${filetype}`;
     // The chunk folder removed below must sit inside the chunk root, and the document path (made,
@@ -79,6 +93,16 @@ export class MergeProcessor {
     if (!chunksPath || !outputPath) {
       this.logService.error(`MERGING-FAILED : unsafe upload identifier or path`, `upload`);
       this.utility.emit({ event: 'MERGING-FAILED', data: { identifier, nMasterid: job.data.nMasterid } });
+      track(() => this.runs?.fileFailed(nUPid, identifier, 'The file name or path is not safe.', { name: shownName }));
+      return;
+    }
+    // Upload records on: a file cancelled (Cancel remaining upload) or expired (the cleaner) is not saved. Its parts stay
+    // for the cleaner; the page is told. The job completes, so the batch count still closes.
+    const ended = this.records?.enabled ? await this.records.endedStatus(nUDid) : null;
+    if (ended) {
+      const reason = ended === 'X' ? 'CANCELLED' : 'EXPIRED';
+      this.logService.info(`Not saved: the upload file ${nUDid} was ${reason.toLowerCase()}`, `upload/${nUPid}/${identifier}`);
+      this.utility.emit({ event: 'FILE-INSERT-FAILED', data: { identifier, nMasterid: job.data.nMasterid, msg: -1, reason } });
       return;
     }
     await this.filesystemService.createDirectoryHierarchy(dirPath);
@@ -169,7 +193,11 @@ export class MergeProcessor {
         } catch (error) {
         }
         this.utility.emit({ event: 'ZIP-PROCESS', data: { identifier, nMasterid: job.data.nMasterid, nJobid: res.nJobid } });
-        await this.UnzipQueue.add({ nJobid: res.nJobid, identifier: job.data.identifier, nUPid, nUDid }, { removeOnComplete: true, removeOnFail: false, timeout: 1000 * 60 * 60 * 24, attempts: 3, backoff: 1000 * 60 * 5 });
+        track(() => this.runs?.zipQueued(nUPid, identifier, shownName));
+        this.recordZipAccepted(job.data, dirFile, res.nJobid);
+        // Quick OCR (2026-12-17): the OCR quality rides in the unpacking job (Quick only; Standard adds nothing).
+        // ZIP duplicates (2026-12-17): Skip rides in the unpacking job too (keep adds nothing).
+        await this.UnzipQueue.add({ nJobid: res.nJobid, identifier: job.data.identifier, nUPid, nUDid, ...ocrQualityField(job.data.cOcrquality), ...zipDuplicatesField(job.data.cDuplicates) }, { removeOnComplete: true, removeOnFail: false, timeout: 1000 * 60 * 60 * 24, attempts: 3, backoff: 1000 * 60 * 5 });
       } else {
 
         try {
@@ -178,6 +206,8 @@ export class MergeProcessor {
         }
 
         this.utility.emit({ event: 'ZIP-FAILED', data: { identifier, nMasterid: job.data.nMasterid } });
+        track(() => this.runs?.fileFailed(nUPid, identifier, 'The ZIP could not be prepared for unpacking.', { name: shownName }));
+        this.recordFailed(job.data, 'unpack_start', res?.value ?? 'The ZIP could not be accepted for unpacking.', null);
       }
 
       await this.deleteChunks(chunksPath, identifier);
@@ -214,18 +244,34 @@ export class MergeProcessor {
 
     // console.log('\n\r\n\r Update file info', fileInfo)
 
+    // OCR plan item 2f: a PDF with OCR ticked is stored like any other PDF (it used to wait, unstored, for the 2.0
+    // OCR app). Its OCR start rides on the copy job, which queues it once the stored copy exists.
+    const ocrPdf = !!job.data.bIsocr && /\.(pdf)$/i.test(dirFile);
+    const storesOriginal = ocrPdf || !job.data.bIsconvert || job.data.converttype != 'C';
+    // Safe Replace (upload redesign Phase 1, P0-F1 / G7): when this file replaces an existing document and its
+    // original is the stored file, it is put in storage and checked BEFORE the document is switched to it. If that
+    // fails, the document is left exactly as it was and the upload is reported failed.
+    const storedBeforeSwitch = isReplaceTarget(job.data.nBundledetailid) && storesOriginal;
+    if (storedBeforeSwitch && !(await this.storeReplacement(dirFile))) {
+      this.logService.error(`REPLACE-NOT-STORED : nUDid=${nUDid}: the replacement could not be stored; document ${job.data.nBundledetailid} left unchanged`, `upload/${nUPid}/${job.data.identifier}`);
+      this.utility.emit({ event: 'FILE-INSERT-FAILED', data: { identifier, nMasterid: job.data.nMasterid, msg: -1, reason: 'REPLACE-NOT-STORED' } });
+      track(() => this.runs?.fileFailed(nUPid, identifier, 'The replacement could not be stored. The document was left as it was.', { name: shownName }));
+      this.recordFailed(job.data, 'replace', 'The replacement could not be stored; the document was left unchanged.', job.data.nBundledetailid);
+      await this.deleteChunks(chunksPath, identifier);
+      return;
+    }
+
     let res = await this.fileInfo.updateFileInfo(fileInfo)
     let isComplete = false;
     this.logService.info(`File update info ${JSON.stringify(res)}  bIsconvert:${job.data.bIsconvert} ,converttype:${job.data.converttype} ,bIsocr:${job.data.bIsocr}`, `upload/${nUPid}/${job.data.identifier}`);
     if (res.msg == 1) {
       isComplete = true;
-      try {
-        if (res && res['cOldpath'] && res['cOldpath'] != '') {
-          this.logService.info(`Delete Old file  : nUDid=${nUDid} - ${res['cOldpath']}`, `upload/${nUPid}/${job.data.identifier}`);
-          this.fileDeleteQueue.add({ jFiles: [res['cOldpath']] })
-        }
-      } catch (error) {
-        console.log('Error in fileDeleteQueue:', error)
+      track(() => this.runs?.fileStored(nUPid, identifier, shownName));
+      this.recordSaved(job.data, dirFile, res, storesOriginal);
+      // Safe Replace (G7): the earlier file of a replaced document is never deleted here (it used to be removed from
+      // disk and storage at once, before the new file was stored). It stays in storage as an earlier version.
+      if (res && res['cOldpath'] && res['cOldpath'] != '') {
+        this.logService.info(`Replaced document ${res.nBundledetailid}: kept earlier file ${res['cOldpath']} (nUDid=${nUDid})`, `upload/${nUPid}/${job.data.identifier}`);
       }
       // success responce
       try {
@@ -252,11 +298,6 @@ export class MergeProcessor {
             await this.convertQueue.add({ cPath: dirFile, data: job.data, nBundledetailid: job.data.converttype == 'C' ? res.nBundledetailid : null }, { removeOnComplete: true, removeOnFail: false, timeout: 1000 * 60 * 60 * 1, attempts: 3, backoff: 1000 * 60 * 5 });
           }
         }
-        // OCR plan item 2f: a PDF with OCR ticked is stored like any other PDF (it used to wait, unstored, for the 2.0
-        // OCR app). Its OCR start rides on the copy job, which queues it once the stored copy exists.
-        const ocrPdf = !!job.data.bIsocr && /\.(pdf)$/i.test(dirFile);
-
-
         if (['msg'].includes(filetype.toLowerCase())) {
           let data = { "nMasterid": job.data.nMasterid, "nBundledetailid": res.nBundledetailid, "nUDid": nUDid, cStatus: 'P' };
           try {
@@ -269,13 +310,14 @@ export class MergeProcessor {
           await this.convertEmailQueue.add({ cPath: dirFile, data: job.data, nBundledetailid: res.nBundledetailid }, { removeOnComplete: true, removeOnFail: false, timeout: 1000 * 60 * 60 * 1, attempts: 3, backoff: 1000 * 60 * 5 });
         }
         // console.log('Continue to copy file');
-        if (ocrPdf || !job.data.bIsconvert || (job.data.bIsconvert && job.data.converttype != 'C')) {
+        if (storesOriginal) {
           this.logService.info(`Adding to queue at  `, `upload/${nUPid}/${job.data.identifier}`);
           // await this.elasticFileExtraction.add({ data: { cPath: dirFile, nBundledetailid: res.nBundledetailid, nBundleid: job.data.nBundleid, nSectionid: job.data.nSectionid, nCaseid, fileAvailable: true } }, { removeOnComplete: true, removeOnFail: true, timeout: 1000 * 60 * 60 * 1, attempts: 3, backoff: 1000 * 60 * 5 });
           const ocr = ocrPdf
-            ? { ocr: uploadOcrJob({ nCaseid, nBundledetailid: res.nBundledetailid, nMasterid: job.data.nMasterid, identifier: job.data.identifier, nUDid, nUPid }) }
+            ? { ocr: uploadOcrJob({ nCaseid, nBundledetailid: res.nBundledetailid, nMasterid: job.data.nMasterid, identifier: job.data.identifier, nUDid, nUPid, cOcrquality: job.data.cOcrquality }) }
             : {};
-          await this.fileCopyQueue.add({ cPath: dirFile, converttype: job.data.converttype, nBundledetailid: res.nBundledetailid ,nUPid, ...ocr }, { removeOnComplete: true, removeOnFail: true, timeout: 1000 * 60 * 60 * 1, attempts: 3, backoff: 1000 * 60 * 5 }); //
+          const stored = storedBeforeSwitch ? { stored: true } : {};
+          await this.fileCopyQueue.add({ cPath: dirFile, converttype: job.data.converttype, nBundledetailid: res.nBundledetailid ,nUPid, ...ocr, ...stored }, { removeOnComplete: true, removeOnFail: true, timeout: 1000 * 60 * 60 * 1, attempts: 3, backoff: 1000 * 60 * 5 }); //
           await this.snapQueue.add({ cPath: dirFile, nCaseid: nCaseid, nBundledetailid: res.nBundledetailid }, { removeOnComplete: true, removeOnFail: true, timeout: 1000 * 60 * 60 * 1, attempts: 3, backoff: 1000 * 60 * 5 }); //
         }
         // if (job.data.bIsconvert && job.data.converttype != 'N') {
@@ -301,6 +343,8 @@ export class MergeProcessor {
       }
 
       this.utility.emit({ event: 'FILE-INSERT-FAILED', data: { identifier, nMasterid: job.data.nMasterid, msg: -1 } });
+      track(() => this.runs?.fileFailed(nUPid, identifier, 'The document could not be saved.', { name: shownName }));
+      this.recordFailed(job.data, 'save', res?.value ?? res?.error ?? 'The document could not be saved.', null);
       if (job.data.bisTranscript) {
         this.utility.emit({ event: 'FILE-INSERT-COMPLETE', data: { ...res, identifier, nMasterid: job.data.nMasterid, msg: 1 } }, 'REALTIME-FILE-UPLOAD');
       }
@@ -330,6 +374,72 @@ export class MergeProcessor {
       await this.rds.deleteList(key);
     }
   }*/
+
+  // ---- Upload records (UPLOAD_RECORDS_ENABLED). Each starts in the background and never fails or holds up the upload.
+
+  /** A batch's upload file: the case and batch every record needs; null without a batch (nothing is recorded). */
+  private recordRef(data: any): { nCaseid: string; nUPid: string } | null {
+    return this.records?.enabled && data?.nUPid && data?.nCaseid ? { nCaseid: data.nCaseid, nUPid: data.nUPid } : null;
+  }
+
+  /** The document is saved: audited (saved or replaced), its stored file recorded, and the batch's load file applied. */
+  private recordSaved(data: any, dirFile: string, res: any, storesOriginal: boolean): void {
+    const ref = this.recordRef(data);
+    if (!ref) return;
+    const records = this.records!;
+    const nUDid = data.nUDid ?? null;
+    const nBundledetailid = res?.nBundledetailid ?? null;
+    const replaced = isReplaceTarget(data.nBundledetailid);
+    const common = { cName: data.cFilename, cStatus: res?.cStatus };
+    const jDetails = replaced
+      ? { step: 'saved', cOldPath: res?.cOldpath || null, cNewPath: dirFile, ...common }
+      : { step: 'saved', cPath: dirFile, ...common };
+    const who = { nMasterid: data.nMasterid ?? null, cSource: 'upload-app' as const };
+    records.later('record saved', () => records.audit(ref, [{ cAction: replaced ? 'replaced' : 'uploaded', nUDid, nBundledetailid, jDetails }], who));
+    const joined = data.joined;
+    if (storesOriginal && joined && Number.isSafeInteger(joined.bytes) && typeof joined.sha256 === 'string') {
+      records.later('record stored file', () => records.stored(ref,
+        [{ nUDid, nBundledetailid, cRole: 'document', cPath: dirFile, nBytes: joined.bytes, cSha256: joined.sha256 }]));
+    }
+    if (nBundledetailid) {
+      records.later('after saved', () => records.afterSaved({ ...ref, nUDid, nBundledetailid, nMasterid: data.nMasterid ?? null, cPath: dirFile }));
+    }
+  }
+
+  /** The ZIP is accepted for unpacking: its stored file (role 'zip') and an audit row. */
+  private recordZipAccepted(data: any, dirFile: string, nJobid: string): void {
+    const ref = this.recordRef(data);
+    if (!ref) return;
+    const records = this.records!;
+    const nUDid = data.nUDid ?? null;
+    records.later('record zip', () => records.audit(ref,
+      [{ cAction: 'uploaded', nUDid, jDetails: { step: 'unpack_queued', nJobid, cName: data.cFilename } }],
+      { nMasterid: data.nMasterid ?? null, cSource: 'upload-app' }));
+    const joined = data.joined;
+    if (joined && Number.isSafeInteger(joined.bytes) && typeof joined.sha256 === 'string') {
+      records.later('record zip stored', () => records.stored(ref,
+        [{ nUDid, cRole: 'zip', cPath: dirFile, nBytes: joined.bytes, cSha256: joined.sha256 }]));
+    }
+  }
+
+  private recordFailed(data: any, step: string, reason: unknown, nBundledetailid: string | null): void {
+    const ref = this.recordRef(data);
+    if (!ref) return;
+    const records = this.records!;
+    const cReason = String(reason ?? '').slice(0, 1000);
+    records.later('record failed', () => records.audit(ref,
+      [{ cAction: 'failed', nUDid: data.nUDid ?? null, nBundledetailid: nBundledetailid ?? null, jDetails: { step, cReason, cName: data.cFilename } }],
+      { nMasterid: data.nMasterid ?? null, cSource: 'upload-app' }));
+  }
+
+  /** Safe Replace: true only when the replacement is in storage with the size it has on disk. */
+  private async storeReplacement(dirFile: string): Promise<boolean> {
+    try {
+      return (await this.filecopy.storeReplacement(dirFile)) === true;
+    } catch {
+      return false;
+    }
+  }
 
   async deleteChunks(chunksPath: string, identifier: String): Promise<any> {
     // A recursive rm: only ever the identifier's own folder inside the chunk root.

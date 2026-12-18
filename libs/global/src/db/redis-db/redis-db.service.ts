@@ -47,6 +47,11 @@ export class RedisDbService {
     await this.redis.set(key, value, 'EX', ttlSeconds);
   }
 
+  /** `SET key value EX ttl NX` in one command: true only when this call created the key (nobody had it yet). */
+  async setValueIfAbsent(key: string, value: string, ttlSeconds: number): Promise<boolean> {
+    return (await this.redis.set(key, value, 'EX', ttlSeconds, 'NX')) === 'OK';
+  }
+
   async setValueMulti(key1: string, key2, data: any, expirationInSeconds?: any): Promise<void> {
     await this.redis
       .multi()

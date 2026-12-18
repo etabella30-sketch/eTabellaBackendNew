@@ -26,6 +26,8 @@ import { ProfileService } from './services/profile/profile.service';
 import { HelpcenterService } from './services/helpcenter/helpcenter.service';
 import { filecopyService } from './services/filecopy/filecopy.service';
 import { withActiveAccountCache } from '@app/global/middleware/account-status.testing';
+import { UploadCancelService } from './services/upload-records/upload-cancel.service';
+import { UploadLoadFileService } from './services/upload-records/upload-load-file.service';
 import { UPLOAD_JOB_CASES_SQL, UPLOAD_JOBS_ACCESS_SQL } from './auth/upload-access';
 import { CASE_KEY_DENIED, CASE_KEY_SQL, DOCS_SERVICE_KEYS, VIEW_CASE_KEY } from '@app/global/utility/module-permission/case-keys';
 
@@ -122,6 +124,12 @@ const rds = {
     getChunkArray: jest.fn(async (identifier: string) => [...(chunkArrays.get(identifier) ?? [])]),
     setChunkArray: jest.fn(async () => undefined),
     pushAndTrimList: jest.fn(async () => undefined),
+    // SET NX EX, as Redis: true only for the first caller (complete-upload claims an upload once, P0-F2)
+    setValueIfAbsent: jest.fn(async (key: string, value: string) => {
+        if (redisValues.has(key)) return false;
+        redisValues.set(key, value);
+        return true;
+    }),
     countInc: jest.fn(async () => 1),
     deleteChunks: jest.fn(async () => undefined),
 };
@@ -162,6 +170,8 @@ const multerImport = (Reflect.getMetadata('imports', UploadModule) as any[]).fin
         { provide: LogService, useValue: logs },
         { provide: UtilityService, useValue: { emit: jest.fn(), getUploadUser: jest.fn(async () => []) } },
         { provide: QueueManageService, useValue: {} },
+        { provide: UploadCancelService, useValue: { cancelRemaining: jest.fn() } },
+        { provide: UploadLoadFileService, useValue: { register: jest.fn(), results: jest.fn() } },
         { provide: filecopyService, useValue: s3 },
         { provide: ExportsService, useValue: exportsService },
         { provide: ConvertService, useValue: convertService },
@@ -220,6 +230,13 @@ describe('upload app: case rule, image types, token nMasterid, Object-named iden
     });
     const complete = (route: string, user: string, body: Record<string, unknown>) =>
         http().post(`/${route}/complete-upload`).set(token(user)).send(body);
+    // Phase 1, item 4: an upload is completed from its parts on disk (completeBody's are 2 parts, 11 bytes).
+    const hold = (identifier: string, ...texts: string[]) => {
+        const dir = path.join('assets', 'upload-chunks', identifier);
+        fs.mkdirSync(dir, { recursive: true });
+        texts.forEach((t, n) => fs.writeFileSync(path.join(dir, String(n)), t));
+    };
+    const holdAll = (identifier: string) => hold(identifier, 'hello ', 'world');
 
     beforeAll(async () => {
         jest.spyOn(console, 'log').mockImplementation(() => undefined);
@@ -263,21 +280,20 @@ describe('upload app: case rule, image types, token nMasterid, Object-named iden
         it.each(ROUTES)('/%s/status: a user from another case is refused, and nothing is recorded or made', async (route) => {
             const res = await status(route, OUTSIDER, statusQuery(ID));
             expect(res.status).toBe(403);
-            expect(rds.setChunkObject).not.toHaveBeenCalled();
             expect(redisValues.size).toBe(0);
             expect(tree(work)).toEqual([]);
         });
 
         it.each(ROUTES)('/%s/status: a member and a global admin are still answered', async (route) => {
-            expect((await status(route, MEMBER, statusQuery(ID))).body).toEqual({ max: 0, msg: 1 });
-            expect((await status(route, ADMIN, statusQuery(`${ID}-admin`))).body).toEqual({ max: 0, msg: 1 });
+            expect((await status(route, MEMBER, statusQuery(ID))).body).toEqual({ max: 0, msg: 1, parts: [] });
+            expect((await status(route, ADMIN, statusQuery(`${ID}-admin`))).body).toEqual({ max: 0, msg: 1, parts: [] });
             expect(tree(work)).toEqual(['assets', 'assets/doc', `assets/doc/case${CASE}`]);
         });
 
         it('refuses an upload job (nUPid) of another case', async () => {
             const res = await status('upload', MEMBER, statusQuery(ID, { nUPid: O_UPID }));
             expect(res.status).toBe(403);
-            expect(rds.setChunkObject).not.toHaveBeenCalled();
+            expect([...redisValues.keys()].filter((k) => k.startsWith('upload-owner/'))).toEqual([]);
             expect(tree(work)).toEqual([]);
         });
 
@@ -289,10 +305,10 @@ describe('upload app: case rule, image types, token nMasterid, Object-named iden
 
         it('refuses a second user re-opening an identifier someone else opened; the owner may re-open it (resume)', async () => {
             expect((await status('upload', MEMBER, statusQuery(ID))).status).toBe(200);
-            rds.setChunkObject.mockClear();
             const res = await status('upload', MEMBER2, statusQuery(ID, { cPath: `doc/case${CASE}/file_2.PDF` }));
             expect(res.status).toBe(403);
-            expect(rds.setChunkObject).not.toHaveBeenCalled();
+            // the owner record (owner and the path it joins into) is unchanged
+            expect(JSON.parse(redisValues.get(`upload-owner/${ID}`)!)).toEqual(expect.objectContaining({ u: MEMBER, p: `doc/case${CASE}/file_1.PDF` }));
             expect((await status('upload', MEMBER, statusQuery(ID))).status).toBe(200);
         });
     });
@@ -361,6 +377,7 @@ describe('upload app: case rule, image types, token nMasterid, Object-named iden
 
         it('a legit legacy completion (member, the case\'s own section, bundle, document and upload rows) queues the merge as the token user', async () => {
             await status('upload', MEMBER, statusQuery(ID)).expect(200);
+            holdAll(ID);
             const res = await complete('upload', MEMBER, completeBody(ID, { nBundledetailid: DOC }));
             expect(res.status).toBe(201);
             expect(res.body).toEqual({ msg: 1, value: 'Merge started...' });
@@ -373,14 +390,26 @@ describe('upload app: case rule, image types, token nMasterid, Object-named iden
         it('a legit venue completion (uuid case, zero ids) and a global admin\'s still queue the merge', async () => {
             const venue = { identifier: '5d0c4b3a-2e1f-4a9b-8c7d-6e5f4a3b2c1d', nUPid: '0', nCaseid: CASE, cPath: `doc/case${CASE}/s_9f8e.txt`, cTotal: '1' };
             await status('realtime-upload', MEMBER, venue).expect(200);
+            hold(venue.identifier, 'day 1');
             const res = await complete('realtime-upload', MEMBER, {
                 nUDid: 0, nUPid: 0, identifier: venue.identifier, totalChunks: 1, nCaseid: CASE, filetype: 'txt', filesize: 5,
                 name: 's_9f8e', nSectionid: SECTION, nBundleid: 0, nBundledetailid: 0, cFilename: 'day1.txt', cPath: venue.cPath,
             });
             expect(res.status).toBe(201);
             await status('upload', ADMIN, statusQuery(`${ID}-admin`)).expect(200);
+            holdAll(`${ID}-admin`);
             expect((await complete('upload', ADMIN, completeBody(`${ID}-admin`))).status).toBe(201);
             expect(queues['sequence-file-merge'].add).toHaveBeenCalledTimes(2);
+        });
+
+        it.each(ROUTES)('/%s/complete-upload: with a part missing, 409 names it and nothing is queued or counted (item 4)', async (route) => {
+            await status(route, MEMBER, statusQuery(ID)).expect(200);
+            hold(ID, 'hello ');
+            const res = await complete(route, MEMBER, completeBody(ID));
+            expect(res.status).toBe(409);
+            expect(res.body).toEqual(expect.objectContaining({ missing: [1], message: expect.stringMatching(/missing 1 of 2 parts/) }));
+            expect(queues['sequence-file-merge'].add).not.toHaveBeenCalled();
+            expect(rds.countInc).not.toHaveBeenCalled();
         });
     });
 
@@ -513,71 +542,54 @@ describe('upload app: case rule, image types, token nMasterid, Object-named iden
     });
 
     describe('3. nMasterid on the multipart chunk routes is the token user', () => {
+        // Since item 4 a part queues nothing; the join is queued at complete-upload, for the token user only.
         it.each(ROUTES)('/%s/upload-chunk: a form field nMasterid cannot name the merge-job user', async (route) => {
             const identifier = `${ID}-${route}`;
-            chunkArrays.set(identifier, [0, 1, 2, 3, 4, 5, 6, 7, 8]); // chunk 9 completes a group of 10
             await status(route, MEMBER, statusQuery(identifier)).expect(200);
-            const res = await chunk(route, MEMBER, [['identifier', identifier], ['chunkNumber', '9'], ['nUPid', UPID], ['nMasterid', VICTIM]]);
-            expect(res.status).toBe(201);
+            for (const n of ['0', '1']) {
+                const res = await chunk(route, MEMBER, [['identifier', identifier], ['chunkNumber', n], ['nUPid', UPID], ['nMasterid', VICTIM]]);
+                expect(res.status).toBe(201);
+            }
             const add = queues['sequence-file-merge'].add;
-            await settle(() => add.mock.calls.length > 0);
+            expect(add).not.toHaveBeenCalled();
+            expect((await complete(route, MEMBER, completeBody(identifier, { filesize: 22 }))).status).toBe(201);
             expect(add).toHaveBeenCalledWith(expect.objectContaining({ fileId: identifier, nMasterid: MEMBER }), expect.anything());
             expect(JSON.stringify(add.mock.calls)).not.toContain(VICTIM);
         });
     });
 
     describe('4. identifiers named like Object members are plain uploads', () => {
-        it('"__proto__" does not replace the chunk map\'s prototype', async () => {
+        it('"__proto__" does not replace the chunk map\'s prototype; its part is kept like any other', async () => {
             await status('upload', MEMBER, statusQuery('__proto__')).expect(200);
             expect((await chunk('upload', MEMBER, [['identifier', '__proto__'], ['chunkNumber', '0'], ['nUPid', UPID]])).status).toBe(201);
             const map = (app.get(ChunksUploadService) as any).chunkSet;
-            expect(Array.isArray(Object.getPrototypeOf(map))).toBe(false);
-            expect(Object.prototype.hasOwnProperty.call(map, '__proto__')).toBe(true);
-            expect(map['__proto__']).toEqual([0]);
+            expect(Object.getPrototypeOf(map)).toBeNull();
+            expect(fs.readFileSync(path.join(work, 'assets', 'upload-chunks', '__proto__', '0'), 'utf8')).toBe('chunk-bytes');
         });
 
         it('"constructor": a chunk retried after its upload completed is still taken (it was a 500)', async () => {
             await status('upload', MEMBER, statusQuery('constructor')).expect(200);
+            holdAll('constructor');
             expect((await complete('upload', MEMBER, completeBody('constructor'))).status).toBe(201);
             const res = await chunk('upload', MEMBER, [['identifier', 'constructor'], ['chunkNumber', '1'], ['nUPid', UPID]]);
             expect(res.status).toBe(201);
             expect(res.body).toEqual({ m: 1, i: '1' });
         });
 
-        it('identifiers "records:obj_<id>" + "obj_<id>" cannot swap another upload\'s merge path (its chunks stay in its own case file)', async () => {
-            // Real Redis semantics for the chunk object and list (libs/global redis-db.service.ts
-            // getChunkObject / setChunkObject / getChunkArray / setChunkArray): `file:<id>` and `file:records:<id>`.
-            const fns = ['getChunkObject', 'setChunkObject', 'getChunkArray', 'setChunkArray'] as const;
-            const saved = fns.map((f) => rds[f].getMockImplementation());
-            rds.getChunkObject.mockImplementation((async (identifier: string, chunkObj: any, groupSize: number) => {
-                if (chunkObj) return chunkObj;
-                const raw = redisValues.get(`file:${identifier}`);
-                return raw ? JSON.parse(raw) : { maxChunk: groupSize, path: '' };
-            }) as any);
-            rds.setChunkObject.mockImplementation((async (identifier: string, obj: any) => { redisValues.set(`file:${identifier}`, JSON.stringify(obj)); }) as any);
-            rds.getChunkArray.mockImplementation((async (identifier: string) => {
-                const raw = redisValues.get(`file:records:${identifier}`);
-                return raw ? JSON.parse(raw) : [];
-            }) as any);
-            rds.setChunkArray.mockImplementation((async (identifier: string, arr: number[]) => { redisValues.set(`file:records:${identifier}`, JSON.stringify(arr || [])); }) as any);
-            try {
-                const victim = `${ID}-victim`;
-                redisValues.set(`file:records:${victim}`, JSON.stringify([0, 1, 2, 3, 4, 5, 6, 7, 8])); // chunk 9 completes a group of 10
-                await status('upload', MEMBER, statusQuery(victim)).expect(200);
-                // A user of another case opens two uploads of their own named after it: 'records:obj_<id>' stores
-                // its chunk object (with their path) at the key 'obj_<id>'s chunk list is read from, and opening
-                // 'obj_<id>' then reads that object into the in-memory slot of the victim's chunk object.
-                const theirs = { nUPid: O_UPID, nCaseid: OTHER_CASE, cPath: `doc/case${OTHER_CASE}/file_9.PDF` };
-                await status('upload', OUTSIDER, statusQuery(`records:obj_${victim}`, theirs)).expect(200);
-                await status('upload', OUTSIDER, statusQuery(`obj_${victim}`, theirs)).expect(200);
-                expect((await chunk('upload', MEMBER, [['identifier', victim], ['chunkNumber', '9'], ['nUPid', UPID]])).status).toBe(201);
-                const add = queues['sequence-file-merge'].add;
-                await settle(() => add.mock.calls.length > 0);
-                expect(add).toHaveBeenCalledWith(expect.objectContaining({ fileId: victim, path: `doc/case${CASE}/file_1.PDF` }), expect.anything());
-                expect(JSON.stringify(add.mock.calls)).not.toContain(`case${OTHER_CASE}`);
-            } finally {
-                fns.forEach((f, i) => rds[f].mockImplementation(saved[i] as any));
-            }
+        it('identifiers "records:obj_<id>" + "obj_<id>" cannot swap another upload\'s merge path (it is joined into its own case file)', async () => {
+            // Since item 4 the join path is the one the completed identifier was opened for (its owner record), read at
+            // complete-upload; uploads another user opens under names built from it cannot change it.
+            const victim = `${ID}-victim`;
+            await status('upload', MEMBER, statusQuery(victim)).expect(200);
+            const theirs = { nUPid: O_UPID, nCaseid: OTHER_CASE, cPath: `doc/case${OTHER_CASE}/file_9.PDF` };
+            await status('upload', OUTSIDER, statusQuery(`records:obj_${victim}`, theirs)).expect(200);
+            await status('upload', OUTSIDER, statusQuery(`obj_${victim}`, theirs)).expect(200);
+            holdAll(victim);
+            expect((await complete('upload', MEMBER, completeBody(victim))).status).toBe(201);
+            const add = queues['sequence-file-merge'].add;
+            expect(add).toHaveBeenCalledTimes(1);
+            expect(add).toHaveBeenCalledWith(expect.objectContaining({ fileId: victim, path: `doc/case${CASE}/file_1.PDF` }), expect.anything());
+            expect(JSON.stringify(add.mock.calls)).not.toContain(`case${OTHER_CASE}`);
         });
     });
     describe('1. set-upload-status and upload-job: only upload jobs of a case the caller may use (SEC-U1)', () => {
@@ -701,14 +713,17 @@ describe('upload app: case rule, image types, token nMasterid, Object-named iden
             await status('upload', MEMBER, statusQuery(ID)).expect(200);
             keys.off.add(`${MEMBER}|${DOCS_SERVICE_KEYS.REPLACE_DUPLICATES}`);
             const body = completeBody(ID, nBundledetailid === undefined ? {} : { nBundledetailid });
+            holdAll(ID);
             expect((await complete('upload', MEMBER, body)).status).toBe(201);
             expect(keyReads()).toEqual([]);
         });
 
         it('a replace with the key queues the merge; a global admin\'s replace too', async () => {
             await status('upload', MEMBER, statusQuery(ID)).expect(200);
+            holdAll(ID);
             expect((await complete('upload', MEMBER, completeBody(ID, { nBundledetailid: DOC }))).status).toBe(201);
             await status('upload', ADMIN, statusQuery(`${ID}-admin`)).expect(200);
+            holdAll(`${ID}-admin`);
             expect((await complete('upload', ADMIN, completeBody(`${ID}-admin`, { nBundledetailid: DOC }))).status).toBe(201);
             expect(queues['sequence-file-merge'].add).toHaveBeenCalledTimes(2);
         });
@@ -736,7 +751,6 @@ describe('upload app: case rule, image types, token nMasterid, Object-named iden
                 expect(res.status).toBe(403);
                 expect(res.body).toEqual({ msg: -1, value: UPLOAD_REFUSED });
                 expect(redisValues.size).toBe(0);
-                expect(rds.setChunkObject).not.toHaveBeenCalled();
                 expect(tree(work)).toEqual([]);
             });
 
@@ -769,6 +783,7 @@ describe('upload app: case rule, image types, token nMasterid, Object-named iden
             perm.denied.set(`${MEMBER}|${CASE}`, ['UL', 'UM']);
             perm.on = ['ED'];
             await status('upload', MEMBER, statusQuery(ID)).expect(200);
+            holdAll(ID);
             expect((await complete('upload', MEMBER, completeBody(ID))).status).toBe(201);
             expect(permReads().map(([, p]) => p)).toEqual([{ nCaseid: CASE, nMasterid: MEMBER }, { nCaseid: CASE, nMasterid: MEMBER }]);
         });
@@ -808,7 +823,6 @@ describe('upload app: case rule, image types, token nMasterid, Object-named iden
             const res = await status(route, MEMBER, statusQuery(ID));
             expect(res.status).toBe(403);
             expect(res.body).toEqual({ message: 'Your access to this case has ended.', cCode: 'case_access_ended', nCaseid: CASE });
-            expect(rds.setChunkObject).not.toHaveBeenCalled();
             expect(redisValues.size).toBe(0);
             expect(tree(work)).toEqual([]);
         });
@@ -817,7 +831,7 @@ describe('upload app: case rule, image types, token nMasterid, Object-named iden
             gate.check.mockImplementation(async () => ({ kind: 'pass' }));
             const res = await status('upload', MEMBER, statusQuery(ID));
             expect(res.status).toBe(200);
-            expect(res.body).toEqual({ max: 0, msg: 1 });
+            expect(res.body).toEqual({ max: 0, msg: 1, parts: [] });
             expect(gate.check).toHaveBeenCalled();
         });
 
