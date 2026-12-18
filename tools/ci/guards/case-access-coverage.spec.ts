@@ -78,6 +78,7 @@ const LIMIT_HELPERS = [
  * must be in the file (more than one where one route takes several paths, as navigation/sharedusers' three types).
  */
 const CHUNKS_SERVICE = 'apps/upload/src/services/chunks-upload/chunks-upload.service.ts';
+const LOAD_FILE_ORIGINAL_SERVICE = 'apps/upload/src/services/upload-records/upload-load-file-original.service.ts';
 const CASEACTIVITY_SERVICE = 'apps/coreapi/src/services/caseactivity/caseactivity.service.ts';
 const DRAFT_RECOVERY_SERVICE = 'apps/coreapi/src/services/draft-recovery/draft-recovery.service.ts';
 const COREAPI_FACT_SERVICE = 'apps/coreapi/src/services/fact/fact.service.ts';
@@ -146,6 +147,11 @@ const EXPLICIT_CHECKS: Record<string, Record<string, [string, string, ...string[
     // assertUploadJobsAccess finds their cases (active accounts) and runs the limit. Both run.
     'POST /upload/set-upload-status': [CHUNKS_SERVICE, 'assertCanUseUploadJobs(this.db, this.gate', 'assertUploadJobsAccess(this.db, this.gate'],
     'POST /upload/upload-job': [CHUNKS_SERVICE, 'assertCanUseUploadJobs(this.db, this.gate', 'assertUploadJobsAccess(this.db, this.gate'],
+    // D1 (2026-12-18): the case id arrives as a multipart field / query the interceptor does not read; the service checks
+    // case access (assertUploadCaseAccess) and runs the limit itself before any read or write.
+    'POST /upload/load-file-original': [LOAD_FILE_ORIGINAL_SERVICE, 'assertUploadWithinLimit(this.gate'],
+    'GET /upload/load-file-original/list': [LOAD_FILE_ORIGINAL_SERVICE, 'assertUploadWithinLimit(this.gate'],
+    'GET /upload/load-file-original/download': [LOAD_FILE_ORIGINAL_SERVICE, 'assertUploadWithinLimit(this.gate'],
   },
   // The interceptor cannot read this route's case (it is inside cPath, a file path): downloadFile works it out and
   // runs the helper itself.

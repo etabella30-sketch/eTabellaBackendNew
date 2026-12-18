@@ -29,6 +29,7 @@ import { withActiveAccountCache } from '@app/global/middleware/account-status.te
 import { UploadCancelService } from './services/upload-records/upload-cancel.service';
 import { UploadLoadFileService } from './services/upload-records/upload-load-file.service';
 import { UploadCleanerDryRunService } from './services/upload-cleaner/upload-cleaner.dry-run.service';
+import { UploadLoadFileOriginalService } from './services/upload-records/upload-load-file-original.service';
 import { UPLOAD_JOB_CASES_SQL, UPLOAD_JOBS_ACCESS_SQL } from './auth/upload-access';
 import { CASE_KEY_DENIED, CASE_KEY_SQL, DOCS_SERVICE_KEYS, VIEW_CASE_KEY } from '@app/global/utility/module-permission/case-keys';
 
@@ -174,6 +175,7 @@ const multerImport = (Reflect.getMetadata('imports', UploadModule) as any[]).fin
         { provide: UploadCancelService, useValue: { cancelRemaining: jest.fn() } },
         { provide: UploadLoadFileService, useValue: { register: jest.fn(), results: jest.fn() } },
         { provide: UploadCleanerDryRunService, useValue: { latestReport: jest.fn(async () => null), mode: jest.fn(() => 'off') } },
+        { provide: UploadLoadFileOriginalService, useValue: { keep: jest.fn(), list: jest.fn(), download: jest.fn() } },
         { provide: filecopyService, useValue: s3 },
         { provide: ExportsService, useValue: exportsService },
         { provide: ConvertService, useValue: convertService },
