@@ -701,6 +701,7 @@
     "GET /fileconvert/convertlength": "resolved",
     "GET /fileconvert/get-file-url": "resolved",
     "GET /realtime-upload/status": "resolved",
+    "GET /upload/cleaner/report": "none",
     "GET /upload/status": "resolved",
     "POST /exports/upload-report": "resolved",
     "POST /fileconvert/convertfile": "resolved",

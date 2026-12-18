@@ -348,7 +348,12 @@ const NO_CASE: Record<string, string[]> = {
   sfu: ['GET /', 'GET /stats'], // hello and media-worker load numbers
   download: ['GET /download/ticket'], // a ticket only lets the caller call GET /download, which is checked
   export: ['GET /download/ticket'],
-  upload: ['GET /', 'POST /profile/upload-image', 'POST /helpcenter/upload-image', 'POST /helpcenter/upload-image-ticket'], // the caller's own image
+  upload: [
+    'GET /', 'POST /profile/upload-image', 'POST /helpcenter/upload-image', 'POST /helpcenter/upload-image-ticket', // the caller's own image
+    // D2 dry run (2026-12-18): the cleaner's latest report on the server's temporary upload parts, platform-wide; super
+    // admin only (UploadCleanerController refuses anyone else with 403), names no case in the request.
+    'GET /upload/cleaner/report',
+  ],
 };
 
 const BODY_QUERY = [RouteParamtypes.BODY, RouteParamtypes.QUERY];
