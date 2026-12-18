@@ -1,4 +1,4 @@
-import { Processor, Process } from '@nestjs/bull';
+import { Processor, Process, OnQueueFailed } from '@nestjs/bull';
 import { Job } from 'bull';
 import { createReadStream, createWriteStream, existsSync, unlinkSync, promises as fsPromises } from 'fs';
 import { createHash, randomBytes } from 'crypto';
@@ -51,7 +51,8 @@ export class FileMergeProcessor {
         this.logService.info(`Not joined: the upload file ${body?.nUDid} was ${ended === 'X' ? 'cancelled' : 'expired'}`, `upload/${nUPid}/${fileId}`);
       } else if (job.data.strict) {
         // Phase 1, item 4: the whole file once, from every part, in order, checked (complete-upload checked the parts).
-        joined = await this.joinWhole(fileId, savePath, job.data.total, job.data.expectedBytes);
+        // BT-7: the temporary file is named after this job, so its next try after a restart removes what this one left.
+        joined = await this.joinWhole(fileId, savePath, job.data.total, job.data.expectedBytes, String(job.id ?? ''));
         // G1: the SHA-256 of the stored file, for audit (kept in the upload's log; a document column needs a migration).
         this.logService.info(`Joined file: ${joined.bytes} bytes, sha256 ${joined.sha256}`, `upload/${nUPid}/${fileId}`);
       } else {
@@ -89,13 +90,20 @@ export class FileMergeProcessor {
    * afresh and never appends twice. The parts are kept: MergeProcessor removes the folder after the final step.
    * G1: a part whose checksum was kept on arrival (`<n>.sha256`) is hashed while it is copied and must still match it,
    * or the join fails the same way. Answers the size and the SHA-256 of the whole file, computed during the same copy.
+   * BT-7: with the join job's id (`jobKey`) the temporary file is `.NAME.joining-job<id>`, and a file of that name left by
+   * an earlier try of the same job (cut off by a restart) is removed first. Without one, or with an id that is not a plain
+   * name, the temporary name is random, as before. Other files beside the document are never touched.
    */
-  async joinWhole(identifier: string, docPath: string, total: number, expectedBytes: number): Promise<{ bytes: number; sha256: string }> {
+  async joinWhole(identifier: string, docPath: string, total: number, expectedBytes: number, jobKey?: string): Promise<{ bytes: number; sha256: string }> {
     const chunksPath = chunkDirFor(identifier);
     const target = resolveUploadDocPath(this.config.get('ASSETS'), docPath);
     if (!chunksPath || !target) throw new Error('Unsafe upload identifier or path.');
     if (!Number.isInteger(total) || total < 1) throw new Error(`Not a valid number of parts: ${total}`);
-    const temp = join(dirname(target), `.${basename(target)}.joining-${randomBytes(6).toString('hex')}`);
+    const jobTemp = joiningTempFor(target, jobKey);
+    const temp = jobTemp ?? join(dirname(target), `.${basename(target)}.joining-${randomBytes(6).toString('hex')}`);
+    if (jobTemp && await removeIfPresent(jobTemp)) {
+      this.logService.info(`Removed ${basename(jobTemp)}, left by an earlier try of this join (cut off by a restart)`, `upload/joining`);
+    }
     const buffer = Buffer.allocUnsafe(4 * 1024 * 1024);
     const whole = createHash('sha256');
     let out: fsPromises.FileHandle | null = null;
@@ -151,6 +159,22 @@ export class FileMergeProcessor {
     }
   }
 
+
+  /**
+   * BT-7: a join job Bull gives up on (it throws nothing itself: only a job cut off by restarts too often ends here)
+   * removes its temporary file. Never throws.
+   */
+  @OnQueueFailed()
+  async onJoinFailed(job: Job, error: Error): Promise<void> {
+    try {
+      const { path, fileId, nUPid } = job?.data ?? {};
+      const target = path ? resolveUploadDocPath(this.config.get('ASSETS'), path) : null;
+      const temp = target ? joiningTempFor(target, String(job?.id ?? '')) : null;
+      const removed = temp ? await removeIfPresent(temp) : false;
+      this.logService.error(`Join job ${job?.id ?? '?'} given up: ${error?.message ?? error}`
+        + (removed ? `; removed its temporary file ${basename(temp)}` : ''), `upload/${nUPid ?? '?'}/${fileId ?? '?'}`);
+    } catch { /* never throws */ }
+  }
 
   async mergeChunks(start: number, end: number, fileId: string, savePath: string) {
     return new Promise<void>(async (valid, reject) => {
@@ -230,4 +254,21 @@ export class FileMergeProcessor {
     });
   }
 
+}
+
+/** BT-7: the temporary file of the join job `jobKey` beside `target`, or null when the id is not a plain name. */
+export function joiningTempFor(target: string, jobKey?: string): string | null {
+  if (!target || !jobKey || !/^[A-Za-z0-9_-]{1,64}$/.test(jobKey)) return null;
+  return join(dirname(target), `.${basename(target)}.joining-job${jobKey}`);
+}
+
+/** Removes `file` if it is there; answers whether it was. Other errors are passed on. */
+async function removeIfPresent(file: string): Promise<boolean> {
+  try {
+    await fsPromises.unlink(file);
+    return true;
+  } catch (error) {
+    if (error?.code === 'ENOENT') return false;
+    throw error;
+  }
 }
