@@ -246,13 +246,13 @@ export class ZipService {
      * One entry can never be unpacked (damaged, password, bomb ratio): it is reported and kept failed
      * in the checkpoint so a retry of the job does not try it again; the other entries carry on.
      */
-    private async entryFailed(jobDetail: jobDetail, item: any, error: ZipEntryRejected, checkpoint?: () => Promise<void>): Promise<void> {
+    private async entryFailed(jobDetail: jobDetail, item: any, error: ZipEntryRejected, checkpoint?: (item?: any) => Promise<void>): Promise<void> {
         this.failedTasks++;
         item._zipFailed = { code: error.code, message: error.message };
         this.failures.push({ path: item.path, code: error.code, message: error.message });
         this.logRefusal(item.path, error.message, jobDetail);
         await this.responseFile(jobDetail, 'F', item, error);
-        if (checkpoint) await checkpoint();
+        if (checkpoint) await checkpoint(item);
     }
 
     private generateTasks(jobDetail, result, checkpoint?): any[] {
@@ -264,7 +264,7 @@ export class ZipService {
         return tasks;
     }
 
-    async extrationIndividual(jobDetail, result, checkpoint?: () => Promise<void>): Promise<any> {
+    async extrationIndividual(jobDetail, result, checkpoint?: (item?: any) => Promise<void>): Promise<any> {
 
         this.logService.info(`Extration start `, `upload/${jobDetail.nUPid}/${jobDetail.identifier}`)
         const completed = result.filter(item => item._zipComplete);
@@ -368,7 +368,7 @@ export class ZipService {
     }
 
 
-    private async performTask(jobDetail, item, checkpoint?: () => Promise<void>): Promise<boolean> {
+    private async performTask(jobDetail, item, checkpoint?: (item?: any) => Promise<void>): Promise<boolean> {
         const entry = await this.findEntry(item.path);
         const extractionPath = item._zipExtractionPath || item.cSavepath;
         // Keep the ZIP entry's native path separate from a checkpointed conversion path.
@@ -410,7 +410,7 @@ export class ZipService {
             }
             if (jobDetail.converttype === 'B') {
                 item._zipNativeCopied = true;
-                if (checkpoint) await checkpoint();
+                if (checkpoint) await checkpoint(item);
             }
         }
         if (jobDetail.converttype === 'B') {
@@ -421,7 +421,7 @@ export class ZipService {
         if (this.records?.enabled) this.zipRecords(jobDetail).entrySaved(item, extractionPath, jobDetail.converttype);
         await this.responseFile(jobDetail, jobDetail?.verificationResult?.isValidate ? 'C' : 'V', item);
         item._zipComplete = true;
-        if (checkpoint) await checkpoint();
+        if (checkpoint) await checkpoint(item);
         return true;
     }
 
@@ -430,7 +430,7 @@ export class ZipService {
      * A ZIP inside the ZIP is kept as a document as it is: never unpacked, not sent to conversion
      * (it cannot become a PDF) nor to OCR, whatever the upload's settings.
      */
-    private async storeNestedZip(jobDetail: jobDetail, item: any, Fpath: string, checkpoint?: () => Promise<void>): Promise<boolean> {
+    private async storeNestedZip(jobDetail: jobDetail, item: any, Fpath: string, checkpoint?: (item?: any) => Promise<void>): Promise<boolean> {
         const asStored: jobDetail = { ...jobDetail, bIsocr: false };
         if (!await this.movetos3.MovingToS3(asStored, 'N', item, Fpath, null, false, checkpoint)) {
             throw new Error('ZIP entry storage or notification admission failed');
@@ -438,7 +438,7 @@ export class ZipService {
         if (this.records?.enabled) this.zipRecords(jobDetail).entrySaved(item, item._zipExtractionPath, 'N');
         await this.responseFile(jobDetail, asStored?.verificationResult?.isValidate ? 'C' : 'V', item);
         item._zipComplete = true;
-        if (checkpoint) await checkpoint();
+        if (checkpoint) await checkpoint(item);
         return true;
     }
 
