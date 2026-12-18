@@ -23,3 +23,12 @@ export function ocrEngineFor(value: unknown): OcrEngine {
 export function ocrQualityField(value: unknown): { cOcrquality?: 'quick' } {
     return ocrQuality(value) === 'quick' ? { cOcrquality: 'quick' } : {};
 }
+
+/**
+ * For the unpacking job (owner decision D5, 2026-12-18): OCR on or off as this upload asked, so the job decides it
+ * and not a JobMaster row that et_upload_unzip reused for the same path (it never updates that row's bIsocr). Only
+ * true or false is written; anything else adds nothing, and the job row decides, as before.
+ */
+export function ocrOnField(value: unknown): { bIsocr?: boolean } {
+    return typeof value === 'boolean' ? { bIsocr: value } : {};
+}

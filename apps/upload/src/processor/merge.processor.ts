@@ -14,7 +14,7 @@ import { UtilityService } from '../services/utility/utility.service';
 import { LogService } from '@app/global/utility/log/log.service';
 import { chunkDirFor, resolveUploadDocPath } from '../utility/upload-paths';
 import { uploadOcrJob } from '../services/ocr/ocr-handoff';
-import { ocrQualityField } from '../services/ocr/ocr-quality';
+import { ocrOnField, ocrQualityField } from '../services/ocr/ocr-quality';
 import { zipDuplicatesField } from '../services/zip/zip-duplicates';
 import { filecopyService } from '../services/filecopy/filecopy.service';
 import { isReplaceTarget } from '@app/global/utility/module-permission/case-keys';
@@ -197,7 +197,8 @@ export class MergeProcessor {
         this.recordZipAccepted(job.data, dirFile, res.nJobid);
         // Quick OCR (2026-12-17): the OCR quality rides in the unpacking job (Quick only; Standard adds nothing).
         // ZIP duplicates (2026-12-17): Skip rides in the unpacking job too (keep adds nothing).
-        await this.UnzipQueue.add({ nJobid: res.nJobid, identifier: job.data.identifier, nUPid, nUDid, ...ocrQualityField(job.data.cOcrquality), ...zipDuplicatesField(job.data.cDuplicates) }, { removeOnComplete: true, removeOnFail: false, timeout: 1000 * 60 * 60 * 24, attempts: 3, backoff: 1000 * 60 * 5 });
+        // D5 (2026-12-18): OCR on/off rides in it as well: et_upload_unzip may have reused an earlier upload's JobMaster row.
+        await this.UnzipQueue.add({ nJobid: res.nJobid, identifier: job.data.identifier, nUPid, nUDid, ...ocrOnField(job.data.bIsocr), ...ocrQualityField(job.data.cOcrquality), ...zipDuplicatesField(job.data.cDuplicates) }, { removeOnComplete: true, removeOnFail: false, timeout: 1000 * 60 * 60 * 24, attempts: 3, backoff: 1000 * 60 * 5 });
       } else {
 
         try {

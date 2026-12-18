@@ -69,6 +69,10 @@ export class UnzipProcessor implements OnApplicationShutdown {
     const jobDetail: jobDetail = await this.fileInfo.getJobDetail(nJobid); // Unzip the file
     jobDetail.nUPid = nUPid;
     jobDetail.nUDid = nUDid;
+    // D5 (2026-12-18): OCR on/off is this upload's, from this job, when the job names it. The JobMaster row may be an
+    // earlier upload's: et_upload_unzip reuses the row of the same path and never updates its bIsocr. A job queued by an
+    // older server names none: the row decides, as before. A retry or re-run keeps the job's own value.
+    if (typeof job.data.bIsocr === 'boolean') jobDetail.bIsocr = job.data.bIsocr;
     // Quick OCR (2026-12-17): the upload's OCR quality rides in this job; only 'quick' is kept (else Standard).
     jobDetail.cOcrquality = ocrQuality(job.data.cOcrquality);
     // ZIP duplicates (2026-12-17): the upload's answer for files of an existing name ('keep' unless 'skip').
