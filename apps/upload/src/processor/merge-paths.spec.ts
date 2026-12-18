@@ -206,6 +206,25 @@ describe('merge processors keep every read, append and delete in place', () => {
             }
         });
 
+        // Migration 2026-12-18b: et_upload_unzip writes this call's user, section, folder, identifier, conversion, OCR
+        // on/off and OCR type into the JobMaster row, also when it reuses the row an earlier upload of the path made. The
+        // row the unpacking reads is then exactly what the merge sends here, so every one of them must be sent.
+        it('a ZIP: jobStart is sent every setting et_upload_unzip writes into the job row (18b: a reused row too)', async () => {
+            put(`assets/upload-chunks/${ID}/0`, 'aa');
+            const p = processor();
+            fileInfo.jobStart.mockResolvedValue({ msg: 1, nJobid: 'job-9' });
+            const settings = {
+                nUDid: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', nMasterid: 'ffffffff-ffff-4fff-8fff-ffffffffffff',
+                nSectionid: '99999999-9999-4999-8999-999999999999', nBundleid: '88888888-8888-4888-8888-888888888888',
+                bIsconvert: true, converttype: 'C', bIsocr: true, nOcrtype: 2,
+            };
+            await p.handleMerge(job({ filetype: 'ZIP', ...settings }));
+            expect(fileInfo.jobStart).toHaveBeenCalledTimes(1);
+            expect(fileInfo.jobStart).toHaveBeenCalledWith({
+                ...settings, cPath: `doc/case${CASE}/file_123.ZIP`, nCaseid: CASE, identifier: ID,
+            });
+        });
+
         // ZIP duplicates (owner decision 2026-12-17 "Follow the setting"): Skip rides in the unpacking job; anything else
         // adds nothing (the procedure keeps a same-named file beside the existing document).
         it('a ZIP uploaded with "If a file already exists: Skip": the unpacking job carries cDuplicates skip', async () => {
