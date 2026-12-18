@@ -9,7 +9,8 @@ import { DAY_MS, partFileKind, partsRetentionDays } from '../../utility/upload-p
 import { UPLOAD_COMPLETE_PREFIX } from '../chunks-upload/chunks-upload.service';
 
 const LOG = 'upload/cleaner';
-const SWEEP_EVERY_MS = 3600 * 1000;
+/** The cleaner's schedule: a sweep (mode "on") or a dry-run report (mode "dry-run") every hour. */
+export const SWEEP_EVERY_MS = 3600 * 1000;
 /** A `<n>.<random>.part` (or a checksum being written) older than this is a leftover of a cut-off send. */
 const STRAY_AFTER_MS = DAY_MS;
 
@@ -32,11 +33,69 @@ interface FolderLook {
   arriving: boolean;
   /** Anything else (a folder, a link, a file of another name): the folder is then never removed. */
   unexpected: string[];
+  /** Bytes of `files` (what removing the folder would free). */
+  bytes: number;
+  /** Bytes of `stray`. */
+  strayBytes: number;
+}
+
+/** An unfinished upload whose part folder the cleaner would remove now (survey(): nothing is removed). */
+export interface CleanerCandidate {
+  identifier: string;
+  /** Newest whole part or kept checksum (ms); the folder's own time when it holds none. */
+  lastActivity: number;
+  /** Files in the folder that would go with it (parts, checksums, cut-off parts). */
+  partFiles: number;
+  bytes: number;
+}
+
+/** What one sweep would do now, found without removing or writing anything (survey()). */
+export interface UploadCleanerSurvey {
+  retentionDays: number;
+  candidates: CleanerCandidate[];
+  /** Part folders the sweep would keep, by reason. */
+  kept: {
+    /** Last activity within the retention. */
+    recentActivity: number;
+    /** Expired, but a part younger than a day is arriving. */
+    partArriving: number;
+    /** Expired, but complete-upload claimed it (`upload-complete/<identifier>` in Redis): a join may be running. */
+    beingCompleted: number;
+    /** Expired, but it holds something that is not a file of an upload (kept whole). */
+    unexpectedContent: number;
+    /** The folder could not be read, or Redis could not say whether it is being completed. */
+    notReadable: number;
+  };
+  /** Cut-off parts older than a day in folders that are kept (the sweep removes them one by one). */
+  strayParts: { count: number; bytes: number };
 }
 
 /** UPLOAD_CLEANER_ENABLED: on only for "true" (any case); unset or anything else is off. */
 export function cleanerEnabled(raw: unknown): boolean {
   return raw === true || (typeof raw === 'string' && raw.trim().toLowerCase() === 'true');
+}
+
+/** UPLOAD_CLEANER_MODE (owner decision D2, 2026-12-18). */
+export type CleanerMode = 'off' | 'dry-run' | 'on';
+
+/** UPLOAD_CLEANER_MODE as set: "off", "dry-run" or "on" (any case, spaces around ignored); unset or anything else is "off". */
+export function parseCleanerMode(raw: unknown): CleanerMode {
+  if (typeof raw !== 'string') return 'off';
+  const value = raw.trim().toLowerCase();
+  return value === 'dry-run' || value === 'on' ? value : 'off';
+}
+
+/**
+ * What the cleaner does (D2, 2026-12-18):
+ *  - "on" (removes the parts of expired uploads) ONLY when UPLOAD_CLEANER_MODE is "on" AND UPLOAD_CLEANER_ENABLED is
+ *    "true", the switch removal always needed: neither alone removes anything;
+ *  - "dry-run" when UPLOAD_CLEANER_MODE is "dry-run" (whatever UPLOAD_CLEANER_ENABLED says: a dry run never removes);
+ *  - "off" otherwise (the default).
+ */
+export function cleanerMode(config: { get(key: string): unknown }): CleanerMode {
+  const mode = parseCleanerMode(config.get('UPLOAD_CLEANER_MODE'));
+  if (mode === 'on') return cleanerEnabled(config.get('UPLOAD_CLEANER_ENABLED')) ? 'on' : 'off';
+  return mode;
 }
 
 /**
@@ -52,7 +111,9 @@ export function cleanerEnabled(raw: unknown): boolean {
  * It removes only files it recognises, one by one, then the empty folder (never a recursive delete); never a document,
  * never a database row (it has no database access). Every removal is logged to `upload/cleaner`.
  *
- * Off unless UPLOAD_CLEANER_ENABLED is "true": removing files on the production server waits for the owner's yes.
+ * Removes only when UPLOAD_CLEANER_MODE is "on" AND UPLOAD_CLEANER_ENABLED is "true" (cleanerMode): removing files on
+ * the production server waits for the owner's yes. In mode "dry-run" it never sweeps: UploadCleanerDryRunService
+ * reports every hour what a sweep would remove (survey(), which removes and writes nothing).
  */
 @Injectable()
 export class UploadCleanerService implements OnModuleInit, OnModuleDestroy {
@@ -68,8 +129,19 @@ export class UploadCleanerService implements OnModuleInit, OnModuleDestroy {
   ) { }
 
   onModuleInit(): void {
-    if (!cleanerEnabled(this.config.get('UPLOAD_CLEANER_ENABLED'))) {
-      this.logService.info('upload cleaner is off (UPLOAD_CLEANER_ENABLED is not "true"): the parts of unfinished uploads are kept', LOG);
+    const mode = cleanerMode(this.config);
+    if (mode === 'dry-run') {
+      this.logService.info('upload cleaner is in dry-run: nothing is removed (UPLOAD_CLEANER_MODE is "dry-run")', LOG);
+      return;
+    }
+    if (mode !== 'on') {
+      this.logService.info('upload cleaner is off (it removes only with UPLOAD_CLEANER_MODE "on" and UPLOAD_CLEANER_ENABLED "true"): the parts of unfinished uploads are kept', LOG);
+      const asked = parseCleanerMode(this.config.get('UPLOAD_CLEANER_MODE'));
+      if (asked === 'on') {
+        this.logService.warn('UPLOAD_CLEANER_MODE is "on" but UPLOAD_CLEANER_ENABLED is not "true": nothing is removed', LOG);
+      } else if (cleanerEnabled(this.config.get('UPLOAD_CLEANER_ENABLED'))) {
+        this.logService.warn('UPLOAD_CLEANER_ENABLED is "true" but UPLOAD_CLEANER_MODE is not "on": nothing is removed', LOG);
+      }
       return;
     }
     this.logService.info(`upload cleaner is on: every hour, parts kept ${this.retentionDays()} days after their last activity`, LOG);
@@ -98,24 +170,13 @@ export class UploadCleanerService implements OnModuleInit, OnModuleDestroy {
     if (this.busy) return report;
     this.busy = true;
     try {
-      const root = path.resolve(UPLOAD_CHUNK_ROOT);
-      let entries: Dirent[];
-      try {
-        entries = await fsPromises.readdir(root, { withFileTypes: true });
-      } catch (error) {
-        if (error?.code === 'ENOENT') return report; // no upload yet
-        throw error;
-      }
+      const folders = await this.partFolders();
       const retentionMs = this.retentionDays() * DAY_MS;
-      for (const entry of entries) {
-        // A real folder (not a link, not a file), named like an upload identifier, straight under the root.
-        if (!entry.isDirectory() || !isSafeChunkIdentifier(entry.name)) continue;
-        const dir = chunkDirFor(entry.name);
-        if (!dir || path.dirname(dir) !== root) continue;
+      for (const { id, dir } of folders) {
         try {
-          await this.sweepFolder(entry.name, dir, now, retentionMs, report);
+          await this.sweepFolder(id, dir, now, retentionMs, report);
         } catch (error) {
-          this.logService.error(`could not check ${entry.name}: ${error?.message ?? error}`, LOG);
+          this.logService.error(`could not check ${id}: ${error?.message ?? error}`, LOG);
         }
       }
       if (report.removedFolders.length || report.removedStrayParts.length) {
@@ -134,6 +195,78 @@ export class UploadCleanerService implements OnModuleInit, OnModuleDestroy {
     } finally {
       this.busy = false;
     }
+  }
+
+  /**
+   * D2 dry run (2026-12-18): what one sweep at `now` would remove and keep, by the sweep's own rules, WITHOUT removing
+   * or writing anything: the folders are only listed and looked at (lstat / readdir), Redis is only asked whether
+   * complete-upload claimed an upload (keyExists), the expiry listeners are not told. Sizes are the files' sizes on disk.
+   */
+  async survey(now: number = Date.now()): Promise<UploadCleanerSurvey> {
+    const retentionDays = this.retentionDays();
+    const retentionMs = retentionDays * DAY_MS;
+    const survey: UploadCleanerSurvey = {
+      retentionDays,
+      candidates: [],
+      kept: { recentActivity: 0, partArriving: 0, beingCompleted: 0, unexpectedContent: 0, notReadable: 0 },
+      strayParts: { count: 0, bytes: 0 },
+    };
+    for (const { id, dir } of await this.partFolders()) {
+      let look: FolderLook | null;
+      try {
+        look = await this.look(dir, now);
+      } catch (error) {
+        survey.kept.notReadable++;
+        this.logService.error(`dry-run: could not check ${id}: ${error?.message ?? error}`, LOG);
+        continue;
+      }
+      if (!look) continue;
+      const verdict = await this.wouldRemove(id, look, now, retentionMs);
+      if (verdict === 'remove') {
+        survey.candidates.push({ identifier: id, lastActivity: look.lastActivity, partFiles: look.files.length, bytes: look.bytes });
+        continue;
+      }
+      survey.kept[verdict]++;
+      // A kept folder loses its cut-off parts older than a day (sweepFolder).
+      survey.strayParts.count += look.stray.length;
+      survey.strayParts.bytes += look.strayBytes;
+    }
+    return survey;
+  }
+
+  /** The sweep's decision for one folder (sweepFolder + removeFolder), asked without removing anything. */
+  private async wouldRemove(id: string, look: FolderLook, now: number, retentionMs: number)
+    : Promise<'remove' | keyof UploadCleanerSurvey['kept']> {
+    if (now - look.lastActivity <= retentionMs) return 'recentActivity';
+    if (look.arriving) return 'partArriving';
+    if (look.unexpected.length) return 'unexpectedContent';
+    try {
+      if (Number(await this.redis.keyExists(`${UPLOAD_COMPLETE_PREFIX}${id}`)) !== 0) return 'beingCompleted';
+    } catch (error) {
+      this.logService.error(`dry-run: kept ${id}: could not ask Redis whether it is being completed: ${error?.message ?? error}`, LOG);
+      return 'notReadable';
+    }
+    return 'remove';
+  }
+
+  /** The part folders: real folders (not a link, not a file) straight under the chunk root, named like an upload identifier. */
+  private async partFolders(): Promise<{ id: string; dir: string }[]> {
+    const root = path.resolve(UPLOAD_CHUNK_ROOT);
+    let entries: Dirent[];
+    try {
+      entries = await fsPromises.readdir(root, { withFileTypes: true });
+    } catch (error) {
+      if (error?.code === 'ENOENT') return []; // no upload yet
+      throw error;
+    }
+    const folders: { id: string; dir: string }[] = [];
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !isSafeChunkIdentifier(entry.name)) continue;
+      const dir = chunkDirFor(entry.name);
+      if (!dir || path.dirname(dir) !== root) continue;
+      folders.push({ id: entry.name, dir });
+    }
+    return folders;
   }
 
   private retentionDays(): number {
@@ -197,7 +330,7 @@ export class UploadCleanerService implements OnModuleInit, OnModuleDestroy {
       throw error;
     }
     if (!folder.isDirectory()) return null;
-    const look: FolderLook = { lastActivity: folder.mtimeMs, files: [], stray: [], arriving: false, unexpected: [] };
+    const look: FolderLook = { lastActivity: folder.mtimeMs, files: [], stray: [], arriving: false, unexpected: [], bytes: 0, strayBytes: 0 };
     let newest: number | null = null;
     for (const entry of await fsPromises.readdir(dir, { withFileTypes: true })) {
       const kind = entry.isFile() ? partFileKind(entry.name) : null;
@@ -217,10 +350,12 @@ export class UploadCleanerService implements OnModuleInit, OnModuleDestroy {
         continue;
       }
       look.files.push(entry.name);
+      look.bytes += stat.size;
       if (kind === 'part' || kind === 'checksum') {
         if (newest === null || stat.mtimeMs > newest) newest = stat.mtimeMs;
       } else if (now - stat.mtimeMs > STRAY_AFTER_MS) {
         look.stray.push(entry.name);
+        look.strayBytes += stat.size;
       } else {
         look.arriving = true;
       }

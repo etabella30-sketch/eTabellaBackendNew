@@ -78,6 +78,9 @@ const LIMIT_HELPERS = [
  * must be in the file (more than one where one route takes several paths, as navigation/sharedusers' three types).
  */
 const CHUNKS_SERVICE = 'apps/upload/src/services/chunks-upload/chunks-upload.service.ts';
+const LOAD_FILE_ORIGINAL_SERVICE = 'apps/upload/src/services/upload-records/upload-load-file-original.service.ts';
+const UPLOAD_CANCEL_SERVICE = 'apps/upload/src/services/upload-records/upload-cancel.service.ts';
+const UPLOAD_LOAD_FILE_SERVICE = 'apps/upload/src/services/upload-records/upload-load-file.service.ts';
 const CASEACTIVITY_SERVICE = 'apps/coreapi/src/services/caseactivity/caseactivity.service.ts';
 const DRAFT_RECOVERY_SERVICE = 'apps/coreapi/src/services/draft-recovery/draft-recovery.service.ts';
 const COREAPI_FACT_SERVICE = 'apps/coreapi/src/services/fact/fact.service.ts';
@@ -146,6 +149,16 @@ const EXPLICIT_CHECKS: Record<string, Record<string, [string, string, ...string[
     // assertUploadJobsAccess finds their cases (active accounts) and runs the limit. Both run.
     'POST /upload/set-upload-status': [CHUNKS_SERVICE, 'assertCanUseUploadJobs(this.db, this.gate', 'assertUploadJobsAccess(this.db, this.gate'],
     'POST /upload/upload-job': [CHUNKS_SERVICE, 'assertCanUseUploadJobs(this.db, this.gate', 'assertUploadJobsAccess(this.db, this.gate'],
+    // D1 (2026-12-18): the case id arrives as a multipart field / query the interceptor does not read; the service checks
+    // case access (assertUploadCaseAccess) and runs the limit itself before any read or write.
+    'POST /upload/load-file-original': [LOAD_FILE_ORIGINAL_SERVICE, 'assertUploadWithinLimit(this.gate'],
+    'GET /upload/load-file-original/list': [LOAD_FILE_ORIGINAL_SERVICE, 'assertUploadWithinLimit(this.gate'],
+    'GET /upload/load-file-original/download': [LOAD_FILE_ORIGINAL_SERVICE, 'assertUploadWithinLimit(this.gate'],
+    // 2026-12-17 routes (classified 'uncovered' on 12-18 until checked): each service runs assertUploadCaseAccess and
+    // assertUploadWithinLimit before any read or write; the case id is in a body / query the interceptor does not read.
+    'POST /upload/cancel-remaining': [UPLOAD_CANCEL_SERVICE, 'assertUploadWithinLimit(this.gate'],
+    'POST /upload/load-file': [UPLOAD_LOAD_FILE_SERVICE, 'assertUploadWithinLimit(this.gate'],
+    'GET /upload/load-file/results': [UPLOAD_LOAD_FILE_SERVICE, 'assertUploadWithinLimit(this.gate'],
   },
   // The interceptor cannot read this route's case (it is inside cPath, a file path): downloadFile works it out and
   // runs the helper itself.
@@ -348,7 +361,12 @@ const NO_CASE: Record<string, string[]> = {
   sfu: ['GET /', 'GET /stats'], // hello and media-worker load numbers
   download: ['GET /download/ticket'], // a ticket only lets the caller call GET /download, which is checked
   export: ['GET /download/ticket'],
-  upload: ['GET /', 'POST /profile/upload-image', 'POST /helpcenter/upload-image', 'POST /helpcenter/upload-image-ticket'], // the caller's own image
+  upload: [
+    'GET /', 'POST /profile/upload-image', 'POST /helpcenter/upload-image', 'POST /helpcenter/upload-image-ticket', // the caller's own image
+    // D2 dry run (2026-12-18): the cleaner's latest report on the server's temporary upload parts, platform-wide; super
+    // admin only (UploadCleanerController refuses anyone else with 403), names no case in the request.
+    'GET /upload/cleaner/report',
+  ],
 };
 
 const BODY_QUERY = [RouteParamtypes.BODY, RouteParamtypes.QUERY];

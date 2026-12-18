@@ -31,6 +31,8 @@ import { filecopyService } from './services/filecopy/filecopy.service';
 import { withActiveAccountCache } from '@app/global/middleware/account-status.testing';
 import { UploadCancelService } from './services/upload-records/upload-cancel.service';
 import { UploadLoadFileService } from './services/upload-records/upload-load-file.service';
+import { UploadCleanerDryRunService } from './services/upload-cleaner/upload-cleaner.dry-run.service';
+import { UploadLoadFileOriginalService } from './services/upload-records/upload-load-file-original.service';
 
 // A real Nest HTTP app built from the upload app's own controller list, its own multer registration
 // (UploadModule's MulterModule.register) and its own UploadModule.configure() (the JwtMiddleware
@@ -99,6 +101,8 @@ const logs = { info: jest.fn(), error: jest.fn(), warn: jest.fn(), report: jest.
 const s3 = { copyFile: jest.fn(async () => true) };
 const cancelService = { cancelRemaining: jest.fn() };
 const loadFileService = { register: jest.fn(), results: jest.fn() };
+const cleanerDryRun = { latestReport: jest.fn(async () => null), mode: jest.fn(() => 'dry-run'), run: jest.fn(async () => null) };
+const loadFileOriginalService = { keep: jest.fn(), list: jest.fn(), download: jest.fn() };
 const exportsService = { generateExport: jest.fn(async () => ({ msg: 1 })), deleteFiles: jest.fn(async () => ({ msg: 1 })) };
 const convertService = { fileConvert: jest.fn(async () => ({})), convertfile_multi: jest.fn(async () => ({})), getQueueLength: jest.fn(async () => 0) };
 const emailService = { emailParse: jest.fn(async () => ({})), getSignedUrl: jest.fn(async () => 'signed') };
@@ -123,6 +127,8 @@ const multerImport = (Reflect.getMetadata('imports', UploadModule) as any[]).fin
         { provide: QueueManageService, useValue: {} },
         { provide: UploadCancelService, useValue: cancelService },
         { provide: UploadLoadFileService, useValue: loadFileService },
+        { provide: UploadCleanerDryRunService, useValue: cleanerDryRun },
+        { provide: UploadLoadFileOriginalService, useValue: loadFileOriginalService },
         { provide: filecopyService, useValue: s3 },
         { provide: ExportsService, useValue: exportsService },
         { provide: ConvertService, useValue: convertService },
@@ -232,6 +238,10 @@ describe('upload app: sign-in on every route, and every upload path kept in plac
                 'GET /fileconvert/get-file-url',
                 'POST /helpcenter/upload-image',
                 'POST /helpcenter/upload-image-ticket',
+                'GET /upload/cleaner/report',
+                'POST /upload/load-file-original',
+                'GET /upload/load-file-original/list',
+                'GET /upload/load-file-original/download',
                 'GET /',
             ]));
             expect(routes.length).toBeGreaterThanOrEqual(21);
@@ -246,7 +256,8 @@ describe('upload app: sign-in on every route, and every upload path kept in plac
             for (const fn of [
                 ...Object.values(exportsService), ...Object.values(convertService),
                 ...Object.values(emailService), ...Object.values(ocrService), cancelService.cancelRemaining,
-                loadFileService.register, loadFileService.results,
+                loadFileService.register, loadFileService.results, cleanerDryRun.latestReport, cleanerDryRun.run,
+                ...Object.values(loadFileOriginalService),
                 s3.copyFile, rds.pushAndTrimList, rds.setChunkObject, queues['sequence-file-merge'].add,
             ]) {
                 expect(fn).not.toHaveBeenCalled();
@@ -300,6 +311,14 @@ describe('upload app: sign-in on every route, and every upload path kept in plac
 
         it('GET / still answers a signed-in caller', async () => {
             expect((await http().get('/').set(bearer())).status).toBe(200);
+        });
+
+        // D2 dry run (2026-12-18): the cleaner's report is for super admins only; the real JwtMiddleware says who is one.
+        it('GET /upload/cleaner/report: a signed-in user who is not a super admin is refused (403); the report is not read', async () => {
+            const res = await http().get('/upload/cleaner/report').set(bearer());
+            expect(res.status).toBe(403);
+            expect(cleanerDryRun.latestReport).not.toHaveBeenCalled();
+            expect(cleanerDryRun.run).not.toHaveBeenCalled();
         });
 
         it.each([

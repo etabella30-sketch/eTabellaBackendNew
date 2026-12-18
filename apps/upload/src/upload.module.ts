@@ -30,6 +30,8 @@ import { ExportsService } from './services/exports/exports.service';
 import { ExportExcelProcessor } from './processor/export-excel.processor';
 import { filecopyService } from './services/filecopy/filecopy.service';
 import { FileCopyProcessor } from './processor/copy-file.processor';
+import { DocumentNotificationProcessor } from './processor/document-notification.processor';
+import { DOCUMENT_NOTIFICATION_QUEUE_OPTIONS } from './services/filecopy/document-notification.queue';
 import { LogService } from '@app/global/utility/log/log.service';
 import { ConvertProcessor } from './processor/convert.processor';
 import { FileconvertController } from './controllers/fileconvert/fileconvert.controller';
@@ -59,17 +61,24 @@ import { QueueManageService } from './services/queue-manage/queue-manage.service
 import { chunkDestination, chunkFilename } from './utility/upload-paths';
 import { UploadCallerMiddleware } from './auth/upload-caller.middleware';
 import { UploadCleanerService } from './services/upload-cleaner/upload-cleaner.service';
+import { UploadCleanerDryRunService } from './services/upload-cleaner/upload-cleaner.dry-run.service';
+import { UploadCleanerController } from './controllers/upload-cleaner/upload-cleaner.controller';
 import { UploadRecordsService } from './services/upload-records/upload-records.service';
 import { UploadCancelService } from './services/upload-records/upload-cancel.service';
 import { UploadRecordsWiring } from './services/upload-records/upload-records.wiring';
 import { UploadRecordsController } from './controllers/upload-records/upload-records.controller';
 import { UploadLoadFileController } from './controllers/upload-records/upload-load-file.controller';
 import { UploadLoadFileService } from './services/upload-records/upload-load-file.service';
+import { UploadLoadFileOriginalController } from './controllers/upload-records/upload-load-file-original.controller';
+import { UploadLoadFileOriginalService } from './services/upload-records/upload-load-file-original.service';
+import { LoadFileOriginalStorage } from './services/upload-records/load-file-original.storage';
 
 /** Every HTTP controller of the upload app; all of them sit behind JwtMiddleware (configure()). */
 const UPLOAD_CONTROLLERS = [UploadController, ChunkManagementController, RealtimeUploadController, ExportsController, FileconvertController, OcrController, ProfileController, HelpcenterController,
   // Upload records 2026-12-17 and its load file: 404 while UPLOAD_RECORDS_ENABLED is off.
-  UploadRecordsController, UploadLoadFileController];
+  UploadRecordsController, UploadLoadFileController,
+  // D2 dry run (2026-12-18): the cleaner's latest dry-run report, super admins only.
+  UploadCleanerController, UploadLoadFileOriginalController];
 
 @Module({
   imports: [
@@ -185,6 +194,8 @@ const UPLOAD_CONTROLLERS = [UploadController, ChunkManagementController, Realtim
         duration: 60000, // Time window in milliseconds (e.g., 1 minute)
       },
     }),
+    // D4 (owner 2026-12-18): "File uploaded" notifications, apart from the file copies (document-notification.queue.ts).
+    BullModule.registerQueue(DOCUMENT_NOTIFICATION_QUEUE_OPTIONS),
     BullModule.registerQueue({
       name: 'convert',
       defaultJobOptions: {
@@ -278,14 +289,17 @@ const UPLOAD_CONTROLLERS = [UploadController, ChunkManagementController, Realtim
   controllers: UPLOAD_CONTROLLERS,
   providers: [UploadService, DbService, QueryBuilderService, ConfigService, RedisDbService,
     ChunksUploadService, UtilityService, MergeProcessor, UnzipProcessor, JwtStrategy, VerifypdfService, UpdatefileinfoService, FilesystemService, ExportsService, ExportExcelProcessor,
-    FileCopyProcessor, filecopyService, LogService,
+    FileCopyProcessor, DocumentNotificationProcessor, filecopyService, LogService,
     ConvertProcessor, NativefileconvertService, OcrProcessor, OcrService, OcrHandoffService, ConvertService, SnapProcessor,
     SnapService, SequenceMergeProcessor, FileMergeProcessor, MovetoS3Service, ConvertEmailProcessor, EmailService, ProfileService,
     FileVersionService, deleteFilesProcessor, HelpcenterService, QueueManageService,
-    // D2 / G9: removes expired parts of unfinished uploads; off unless UPLOAD_CLEANER_ENABLED=true.
-    UploadCleanerService, UploadRunsService,
+    // D2 / G9: removes expired parts of unfinished uploads only with UPLOAD_CLEANER_MODE=on and UPLOAD_CLEANER_ENABLED=true;
+    // with UPLOAD_CLEANER_MODE=dry-run it only reports, every hour, what it would remove (read-only). Off by default.
+    UploadCleanerService, UploadCleanerDryRunService, UploadRunsService,
     // Upload records 2026-12-17 (audit, stored files, cancel / expire, load file); off unless UPLOAD_RECORDS_ENABLED=true.
     UploadRecordsService, UploadCancelService, UploadLoadFileService, UploadRecordsWiring,
+    // Original load file (owner D1 2026-12-18, migration 18a): kept in the bucket, Case Admin / Super Admin download.
+    UploadLoadFileOriginalService, LoadFileOriginalStorage,
 
   ],
 })

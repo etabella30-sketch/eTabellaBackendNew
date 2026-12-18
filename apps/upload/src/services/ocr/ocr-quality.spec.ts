@@ -1,7 +1,7 @@
 import 'reflect-metadata';
 import { ArgumentMetadata, BadRequestException, ValidationPipe } from '@nestjs/common';
 import { MergeChunksReq } from '../../interfaces/chunk.interface';
-import { OCR_QUALITIES, ocrEngineFor, ocrQuality, ocrQualityField } from './ocr-quality';
+import { OCR_QUALITIES, ocrEngineFor, ocrOnField, ocrQuality, ocrQualityField } from './ocr-quality';
 
 // Quick OCR (owner yes 2026-12-17): the upload page offers OCR quality "Standard (Recommended)" = PP-OCR, the accurate
 // engine and the default, and "Quick" = Tesseract. The page names it in complete-upload as cOcrquality: 'standard' |
@@ -42,6 +42,18 @@ describe('ocrQualityField: what a queued job carries', () => {
 
     it.each(NOT_QUICK.map((v) => [v]))('%p adds nothing (a Standard job stays as it was before Quick existed)', (value) => {
         expect(ocrQualityField(value)).toEqual({});
+    });
+});
+
+// Owner decision D5 (2026-12-18): a ZIP's unpacking job also carries OCR on/off, so the job decides it and not a
+// JobMaster row reused for the same path (zip-ocr-choice.spec.ts).
+describe('ocrOnField: OCR on/off in the unpacking job', () => {
+    it.each([[true], [false]])('%p is written down as it is', (value) => {
+        expect(ocrOnField(value)).toEqual({ bIsocr: value });
+    });
+
+    it.each([[undefined], [null], ['true'], ['false'], [1], [0], [{}], [[true]]])('%p adds nothing (the job row decides, as before)', (value) => {
+        expect(ocrOnField(value)).toEqual({});
     });
 });
 

@@ -5,7 +5,8 @@
  *    retention (UPLOAD_PARTS_RETENTION_DAYS, 7 by default), no complete-upload has claimed it (a join may be running)
  *    and no part is still arriving. A stray `<n>.<random>.part` older than a day goes on its own.
  *  - Never a document, never anything it does not recognise, never a database row. Every removal is logged.
- *  - Off unless UPLOAD_CLEANER_ENABLED is "true" (removing files on production waits for the owner's yes); hourly when on.
+ *  - Off unless UPLOAD_CLEANER_MODE is "on" AND UPLOAD_CLEANER_ENABLED is "true" (removing files on production waits for
+ *    the owner's yes; D2 2026-12-18: modes in upload-cleaner.mode.spec.ts); hourly when on.
  * Each test runs in its own empty temp working directory (the chunk root is relative to it, as in production); the
  * clock is the `now` handed to sweep().
  */
@@ -251,9 +252,9 @@ describe('upload cleaner (D2, G9)', () => {
       cleaner.onModuleDestroy();
     });
 
-    it.each(['1', 'yes', 'false', '', 'on'])('stays off for UPLOAD_CLEANER_ENABLED=%j', (value) => {
+    it.each(['1', 'yes', 'false', '', 'on'])('stays off for UPLOAD_CLEANER_ENABLED=%j (also with UPLOAD_CLEANER_MODE=on)', (value) => {
       jest.useFakeTimers();
-      const { cleaner } = setup({ UPLOAD_CLEANER_ENABLED: value });
+      const { cleaner } = setup({ UPLOAD_CLEANER_MODE: 'on', UPLOAD_CLEANER_ENABLED: value });
       const sweep = jest.spyOn(cleaner, 'sweep').mockResolvedValue({ removedFolders: [], removedStrayParts: [] });
       cleaner.onModuleInit();
       jest.advanceTimersByTime(3 * 3600 * 1000);
@@ -261,9 +262,9 @@ describe('upload cleaner (D2, G9)', () => {
       cleaner.onModuleDestroy();
     });
 
-    it('with UPLOAD_CLEANER_ENABLED=true, sweeps every hour until the app stops', () => {
+    it('with UPLOAD_CLEANER_MODE=on and UPLOAD_CLEANER_ENABLED=true, sweeps every hour until the app stops', () => {
       jest.useFakeTimers();
-      const { cleaner, logs } = setup({ UPLOAD_CLEANER_ENABLED: 'true' });
+      const { cleaner, logs } = setup({ UPLOAD_CLEANER_MODE: 'on', UPLOAD_CLEANER_ENABLED: 'true' });
       const sweep = jest.spyOn(cleaner, 'sweep').mockResolvedValue({ removedFolders: [], removedStrayParts: [] });
       cleaner.onModuleInit();
       expect(logs.info).toHaveBeenCalledWith(expect.stringMatching(/cleaner is on: every hour, parts kept 7 days/), 'upload/cleaner');
@@ -280,7 +281,7 @@ describe('upload cleaner (D2, G9)', () => {
 
     it('a sweep that fails is logged and does not stop the next one', async () => {
       jest.useFakeTimers();
-      const { cleaner, logs } = setup({ UPLOAD_CLEANER_ENABLED: 'TRUE' });
+      const { cleaner, logs } = setup({ UPLOAD_CLEANER_MODE: 'on', UPLOAD_CLEANER_ENABLED: 'TRUE' });
       const sweep = jest.spyOn(cleaner, 'sweep').mockRejectedValueOnce(new Error('disk gone')).mockResolvedValue({ removedFolders: [], removedStrayParts: [] });
       cleaner.onModuleInit();
       await jest.advanceTimersByTimeAsync(3600 * 1000);

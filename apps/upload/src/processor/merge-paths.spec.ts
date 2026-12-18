@@ -178,8 +178,32 @@ describe('merge processors keep every read, append and delete in place', () => {
             const p = processor();
             fileInfo.jobStart.mockResolvedValue({ msg: 1, nJobid: 'job-9' });
             await p.handleMerge(job({ filetype: 'ZIP', bIsocr: true, cOcrquality: 'quick' }));
+            // bIsocr rides in the job too since D5 (2026-12-18), see below
             expect(queues.unzip.add).toHaveBeenCalledWith(
-                { nJobid: 'job-9', identifier: ID, nUPid: UPID, nUDid: null, cOcrquality: 'quick' }, expect.anything());
+                { nJobid: 'job-9', identifier: ID, nUPid: UPID, nUDid: null, bIsocr: true, cOcrquality: 'quick' }, expect.anything());
+        });
+
+        // Owner decision D5 (2026-12-18): a ZIP's OCR on/off is this upload's own and rides in the unpacking job, as its
+        // quality does. et_upload_unzip reuses a JobMaster row that has the same path in the case and never updates its
+        // bIsocr, so that row alone could carry an earlier upload's choice (zip-ocr-choice.spec.ts).
+        it.each([[true], [false]])('a ZIP uploaded with OCR %p: the unpacking job carries that choice', async (bIsocr) => {
+            put(`assets/upload-chunks/${ID}/0`, 'aa');
+            const p = processor();
+            fileInfo.jobStart.mockResolvedValue({ msg: 1, nJobid: 'job-9' });
+            await p.handleMerge(job({ filetype: 'ZIP', bIsocr }));
+            expect(queues.unzip.add).toHaveBeenCalledTimes(1);
+            expect(queues.unzip.add.mock.calls[0][0]).toMatchObject({ nJobid: 'job-9', bIsocr });
+        });
+
+        it('a ZIP from a client that sends no OCR choice: the unpacking job names none (the job row decides, as before)', async () => {
+            for (const bIsocr of [undefined, 'true', 1]) {
+                queues.unzip.add.mockClear();
+                put(`assets/upload-chunks/${ID}/0`, 'aa');
+                const p = processor();
+                fileInfo.jobStart.mockResolvedValue({ msg: 1, nJobid: 'job-9' });
+                await p.handleMerge(job({ filetype: 'ZIP', bIsocr }));
+                expect(queues.unzip.add.mock.calls[0][0]).not.toHaveProperty('bIsocr');
+            }
         });
 
         // ZIP duplicates (owner decision 2026-12-17 "Follow the setting"): Skip rides in the unpacking job; anything else
@@ -204,13 +228,14 @@ describe('merge processors keep every read, append and delete in place', () => {
             }
         });
 
-        it('a ZIP uploaded with OCR quality Standard or an unknown one: the unpacking job is as before', async () => {
+        it('a ZIP uploaded with OCR quality Standard or an unknown one: the unpacking job names no quality (Standard)', async () => {
             for (const cOcrquality of ['standard', 'QUICK']) {
                 put(`assets/upload-chunks/${ID}/0`, 'aa');
                 const p = processor();
                 fileInfo.jobStart.mockResolvedValue({ msg: 1, nJobid: 'job-9' });
                 await p.handleMerge(job({ filetype: 'ZIP', bIsocr: true, cOcrquality }));
-                expect(queues.unzip.add).toHaveBeenCalledWith({ nJobid: 'job-9', identifier: ID, nUPid: UPID, nUDid: null }, expect.anything());
+                // as before Quick existed, plus OCR on/off (D5, 2026-12-18)
+                expect(queues.unzip.add).toHaveBeenCalledWith({ nJobid: 'job-9', identifier: ID, nUPid: UPID, nUDid: null, bIsocr: true }, expect.anything());
                 expect(queues.unzip.add.mock.calls[0][0]).not.toHaveProperty('cOcrquality');
             }
         });
