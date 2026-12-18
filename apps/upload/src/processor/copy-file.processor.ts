@@ -1,15 +1,19 @@
-import { Processor, Process, InjectQueue } from '@nestjs/bull';
+import { Processor, Process, InjectQueue, OnQueueFailed } from '@nestjs/bull';
+import { Optional } from '@nestjs/common';
 import { Job, Queue } from 'bull';
 import { filecopyService } from '../services/filecopy/filecopy.service';
 import { OCR_HANDOFF_OPTIONS, UploadOcrJob } from '../services/ocr/ocr-handoff';
 import { runDocumentNotification } from '../services/filecopy/document-notification.queue';
+import { isFinalAttempt } from '../services/filecopy/file-copy-job';
+import { LogService } from '@app/global/utility/log/log.service';
 
 
 @Processor('filecopy-process')
 export class FileCopyProcessor {
 
   constructor(private readonly fileService: filecopyService,
-    @InjectQueue('fileocr-process') private readonly fileocrQueue: Queue) { }
+    @InjectQueue('fileocr-process') private readonly fileocrQueue: Queue,
+    @Optional() private readonly logService?: LogService) { }
 
   /**
    * Copies an uploaded file to storage. When OCR was asked for on upload (job.data.ocr, OCR plan item 2f), its start
@@ -40,6 +44,26 @@ export class FileCopyProcessor {
    * then give handleCopyFile concurrency 4, because Bull adds up the concurrency of a queue's handlers and this one's
    * 2 slots also run copies today. Its job name stays the literal old name on purpose.
    */
+  /**
+   * BT-4 (2026-12-18): a copy that failed its last try is kept (fileCopyJobOptions) and reported here once, in the
+   * upload log and the process's error log, with what is needed to find and retry it. Tries that Bull will retry are
+   * not reported. The old notification jobs still draining on this queue are not copies. Never throws.
+   */
+  @OnQueueFailed()
+  onFailed(job: Job, error: Error): void {
+    try {
+      if (!job || job.name === 'document-notification' || !isFinalAttempt(job)) return;
+      const { cPath, nBundledetailid, nUPid } = job.data ?? {};
+      const words = `STORAGE-COPY-FAILED: document ${nBundledetailid ?? '?'}, file ${cPath ?? '?'}, upload ${nUPid ?? '?'}, `
+        + `after ${job.attemptsMade} tries: ${error?.message ?? error}. `
+        + `The copy job is kept (job ${job.id}) so it can be retried.`;
+      console.error(words);
+      this.logService?.error(words, 'upload/storage-copy');
+    } catch {
+      // reporting must never break the queue
+    }
+  }
+
   @Process({ name: 'document-notification', concurrency: 2 })
   async handleDocumentNotification(job: Job) {
     await runDocumentNotification(this.fileService, job.data);

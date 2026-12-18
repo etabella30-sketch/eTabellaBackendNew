@@ -22,6 +22,7 @@ import { Optional } from '@nestjs/common';
 import { UploadRunsService } from '../services/upload-runs/upload-runs.service';
 import { track } from '../services/upload-runs/upload-runs';
 import { UploadRecordsService } from '../services/upload-records/upload-records.service';
+import { fileCopyJobOptions } from '../services/filecopy/file-copy-job';
 
 @Processor('file-merge')
 export class MergeProcessor {
@@ -318,7 +319,7 @@ export class MergeProcessor {
             ? { ocr: uploadOcrJob({ nCaseid, nBundledetailid: res.nBundledetailid, nMasterid: job.data.nMasterid, identifier: job.data.identifier, nUDid, nUPid, cOcrquality: job.data.cOcrquality }) }
             : {};
           const stored = storedBeforeSwitch ? { stored: true } : {};
-          await this.fileCopyQueue.add({ cPath: dirFile, converttype: job.data.converttype, nBundledetailid: res.nBundledetailid ,nUPid, ...ocr, ...stored }, { removeOnComplete: true, removeOnFail: true, timeout: 1000 * 60 * 60 * 1, attempts: 3, backoff: 1000 * 60 * 5 }); //
+          await this.fileCopyQueue.add({ cPath: dirFile, converttype: job.data.converttype, nBundledetailid: res.nBundledetailid ,nUPid, ...ocr, ...stored }, fileCopyJobOptions()); // BT-4: kept when it fails for good //
           await this.snapQueue.add({ cPath: dirFile, nCaseid: nCaseid, nBundledetailid: res.nBundledetailid }, { removeOnComplete: true, removeOnFail: true, timeout: 1000 * 60 * 60 * 1, attempts: 3, backoff: 1000 * 60 * 5 }); //
         }
         // if (job.data.bIsconvert && job.data.converttype != 'N') {

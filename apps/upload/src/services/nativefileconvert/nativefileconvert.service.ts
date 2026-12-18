@@ -11,6 +11,7 @@ import { FileValidateResponse } from '../../interfaces/chunk.interface';
 import { UtilityService } from '../utility/utility.service';
 import { Queue } from 'bull';
 import { InjectQueue } from '@nestjs/bull';
+import { fileCopyJobOptions } from '../filecopy/file-copy-job';
 
 @Injectable()
 export class NativefileconvertService {
@@ -107,7 +108,7 @@ export class NativefileconvertService {
 
             let res = await this.db.executeRef('upload_update_convertinfo', fileInfo);
             if (res.success) {
-                await this.fileCopyQueue.add({ cPath: output,nBundledetailid }, { removeOnComplete: true, removeOnFail: true, timeout: 1000 * 60 * 60 * 1, attempts: 3, backoff: 1000 * 60 * 5 });
+                await this.fileCopyQueue.add({ cPath: output,nBundledetailid }, fileCopyJobOptions()); // BT-4: kept when it fails for good
                 this.utility.emit({ event: 'CONVERTING-PROCESS', data: { nBundledetailid: data.nBundledetailid, nMasterid: data.nMasterid, cStatus: 'S', cPath: output, cFilename: filename, cFiletype: 'PDF', cPage: `1-${verificationResult.totalpages}` } });
             } else {
 
