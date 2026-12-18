@@ -28,7 +28,7 @@ export class MovetoS3Service {
     }
 
 
-    async MovingToS3(jobDetail: jobDetail, converttype: string, item: any, Fpath, nativePath?: string, isNewFile?: boolean, checkpoint?: () => Promise<void>): Promise<any> {
+    async MovingToS3(jobDetail: jobDetail, converttype: string, item: any, Fpath, nativePath?: string, isNewFile?: boolean, checkpoint?: (item?: any) => Promise<void>): Promise<any> {
         // filecopy-process
         converttype = converttype == 'N' ? null : converttype;
 
@@ -61,7 +61,8 @@ export class MovetoS3Service {
 
 
             // Save the resolved converted resource before storage so a Bull retry reuses its ID.
-            if (checkpoint) await checkpoint();
+            // BT-2: this entry only (the ZIP unpack saves it beside the job, not the whole list).
+            if (checkpoint) await checkpoint(item);
             const copied = await this.fileService.copyFile(item.cSavepath, converttype, nativePath, item.nNewBundledetailid ?? item.nBundledetailid, null, null, null, jobDetail.nUPid);
             if (copied !== true) throw new Error('File storage copy failed');
 

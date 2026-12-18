@@ -99,8 +99,10 @@ export class UpdatefileinfoService {
         if (!resources.success) throw new Error('ZIP resource identity is unavailable');
         if (!resources.data?.length) return false; // The first transaction rolled back; no resource was committed.
         if (resources.data.length !== entries.length) throw new Error('ZIP resource checkpoint is incomplete');
+        // BT-2 (2026-12-18): a lookup table; Array.find per entry was ~1.25 billion comparisons at 50,000 entries.
+        const rowById = new Map<string, any>(resources.data.map((resource: any) => [resource.nBundledetailid, resource]));
         for (const entry of entries) {
-            const row = resources.data.find(resource => resource.nBundledetailid === entry.nBundledetailid);
+            const row = rowById.get(entry.nBundledetailid);
             const nativePath = entry._zipExtractionPath || entry.cSavepath;
             const pdfPath = nativePath?.replace(/\.[^/.]+$/, '.pdf');
             if (!row || row.nCreateId !== detail.nUserid || row.nCaseid !== detail.nCaseid

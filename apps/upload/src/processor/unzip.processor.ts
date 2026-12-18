@@ -18,6 +18,7 @@ import { unpackCancelledStop } from '../services/upload-records/zip-records';
 import { ocrQuality } from '../services/ocr/ocr-quality';
 import { zipDuplicates } from '../services/zip/zip-duplicates';
 import { UNZIP_QUEUE, UNZIP_STALL_WORDS, isStallLimit } from '../services/zip/unzip-queue';
+import { clearEntryProgress, entryProgressStore, overlayEntryProgress, saveEntryProgress } from '../services/zip/zip-entry-checkpoint';
 
 
 @Processor(UNZIP_QUEUE)
@@ -104,6 +105,8 @@ export class UnzipProcessor implements OnApplicationShutdown {
     jobDetail.cOcrquality = ocrQuality(job.data.cOcrquality);
     // ZIP duplicates (2026-12-17): the upload's answer for files of an existing name ('keep' unless 'skip').
     jobDetail.cDuplicates = zipDuplicates(job.data.cDuplicates);
+    // BT-2: per-entry progress beside the job (null for a job without a queue client: the whole list is saved).
+    const entryStore = entryProgressStore(job);
     try {
       // Upload records on: a ZIP whose unpacking was cancelled (Cancel remaining upload) does not start.
       if (this.records?.enabled && await zipService.zipRecords(jobDetail).isCancelled()) throw unpackCancelledStop();
@@ -179,8 +182,16 @@ export class UnzipProcessor implements OnApplicationShutdown {
       let responce: any[];
       // Entry workers run concurrently; serialize immutable Redis snapshots so an older
       // checkpoint cannot overwrite a later resource ID or completed-entry state.
+      // BT-2 (2026-12-18): a step of one entry (checkpoint(item)) saves only that entry, beside the job
+      // (zip-entry-checkpoint.ts); the whole list is written when the documents are created or resumed.
       let checkpointTail: Promise<void> = Promise.resolve();
-      const checkpoint = (): Promise<void> => {
+      const checkpoint = (item?: any): Promise<void> => {
+        if (item && entryStore) {
+          return saveEntryProgress(entryStore, item).then(saved => saved ? undefined : wholeList());
+        }
+        return wholeList();
+      };
+      const wholeList = (): Promise<void> => {
         const snapshot = JSON.parse(JSON.stringify({
           ...job.data, zipExtraction: { nJobid, items: responce },
         }));
@@ -188,12 +199,17 @@ export class UnzipProcessor implements OnApplicationShutdown {
         checkpointTail = update.catch(() => undefined);
         return update;
       };
-      if (savedExtraction?.nJobid === nJobid && Array.isArray(savedExtraction.items)
-          && await this.fileInfo.validateZipExtraction(jobDetail, savedExtraction.items)) {
-        responce = savedExtraction.items;
+      let savedItems = Array.isArray(savedExtraction?.items) ? savedExtraction.items : null;
+      // A retry: each entry's newer progress, saved beside the job, replaces the job's whole-list copy.
+      if (savedItems && savedExtraction.nJobid === nJobid && entryStore) savedItems = await overlayEntryProgress(entryStore, savedItems);
+      if (savedExtraction?.nJobid === nJobid && savedItems
+          && await this.fileInfo.validateZipExtraction(jobDetail, savedItems)) {
+        responce = savedItems;
         for (const item of responce) item._zipExtractionPath ||= item.cSavepath;
         await checkpoint();
       } else {
+        // A new unpack starts with no per-entry progress from an earlier try.
+        await clearEntryProgress(entryStore);
         // A failed first checkpoint rolls back the document creation. A snapshot written
         // immediately before a process stop is accepted only if its resources committed.
         responce = await this.fileInfo.saveBundleWithCheckpoint(jobDetail, zipService.result, async rows => {
@@ -251,6 +267,7 @@ export class UnzipProcessor implements OnApplicationShutdown {
 
 
       zipService.sendReport(jobDetail, true);
+      await clearEntryProgress(entryStore);
       this.utility.emit({ event: 'ZIP-COMPLETE', data: { identifier: jobDetail.identifier, nJobid, nMasterid: jobDetail.nUserid } });
       track(() => this.runs?.zipFinished(nUPid, identifier, true, undefined,
         { total: zipService.totalTasks, done: zipService.totalTasks, failed: 0 }));
@@ -276,6 +293,7 @@ export class UnzipProcessor implements OnApplicationShutdown {
       if (isZipStopped(error)) {
         // Over a limit: final, so not handed back to Bull for another try.
         const stoppedWith = await this.stopUnpacking(zipService, jobDetail, nJobid, error);
+        await clearEntryProgress(entryStore); // final: no retry will read it
         // Admin > Processes: the stop is final, so the batch's run hears it now with the same words as the page.
         track(() => this.runs?.zipFinished(nUPid, identifier, false, stoppedWith, lastCounts));
         return;
