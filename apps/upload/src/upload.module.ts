@@ -61,6 +61,8 @@ import { QueueManageService } from './services/queue-manage/queue-manage.service
 import { chunkDestination, chunkFilename } from './utility/upload-paths';
 import { UploadCallerMiddleware } from './auth/upload-caller.middleware';
 import { UploadCleanerService } from './services/upload-cleaner/upload-cleaner.service';
+import { UploadCleanerDryRunService } from './services/upload-cleaner/upload-cleaner.dry-run.service';
+import { UploadCleanerController } from './controllers/upload-cleaner/upload-cleaner.controller';
 import { UploadRecordsService } from './services/upload-records/upload-records.service';
 import { UploadCancelService } from './services/upload-records/upload-cancel.service';
 import { UploadRecordsWiring } from './services/upload-records/upload-records.wiring';
@@ -71,7 +73,9 @@ import { UploadLoadFileService } from './services/upload-records/upload-load-fil
 /** Every HTTP controller of the upload app; all of them sit behind JwtMiddleware (configure()). */
 const UPLOAD_CONTROLLERS = [UploadController, ChunkManagementController, RealtimeUploadController, ExportsController, FileconvertController, OcrController, ProfileController, HelpcenterController,
   // Upload records 2026-12-17 and its load file: 404 while UPLOAD_RECORDS_ENABLED is off.
-  UploadRecordsController, UploadLoadFileController];
+  UploadRecordsController, UploadLoadFileController,
+  // D2 dry run (2026-12-18): the cleaner's latest dry-run report, super admins only.
+  UploadCleanerController];
 
 @Module({
   imports: [
@@ -286,8 +290,9 @@ const UPLOAD_CONTROLLERS = [UploadController, ChunkManagementController, Realtim
     ConvertProcessor, NativefileconvertService, OcrProcessor, OcrService, OcrHandoffService, ConvertService, SnapProcessor,
     SnapService, SequenceMergeProcessor, FileMergeProcessor, MovetoS3Service, ConvertEmailProcessor, EmailService, ProfileService,
     FileVersionService, deleteFilesProcessor, HelpcenterService, QueueManageService,
-    // D2 / G9: removes expired parts of unfinished uploads; off unless UPLOAD_CLEANER_ENABLED=true.
-    UploadCleanerService, UploadRunsService,
+    // D2 / G9: removes expired parts of unfinished uploads only with UPLOAD_CLEANER_MODE=on and UPLOAD_CLEANER_ENABLED=true;
+    // with UPLOAD_CLEANER_MODE=dry-run it only reports, every hour, what it would remove (read-only). Off by default.
+    UploadCleanerService, UploadCleanerDryRunService, UploadRunsService,
     // Upload records 2026-12-17 (audit, stored files, cancel / expire, load file); off unless UPLOAD_RECORDS_ENABLED=true.
     UploadRecordsService, UploadCancelService, UploadLoadFileService, UploadRecordsWiring,
 
