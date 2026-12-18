@@ -31,6 +31,7 @@ import { ExportExcelProcessor } from './processor/export-excel.processor';
 import { filecopyService } from './services/filecopy/filecopy.service';
 import { FileCopyProcessor } from './processor/copy-file.processor';
 import { DocumentNotificationProcessor } from './processor/document-notification.processor';
+import { UNZIP_QUEUE_OPTIONS } from './services/zip/unzip-queue';
 import { DOCUMENT_NOTIFICATION_QUEUE_OPTIONS } from './services/filecopy/document-notification.queue';
 import { LogService } from '@app/global/utility/log/log.service';
 import { ConvertProcessor } from './processor/convert.processor';
@@ -161,17 +162,8 @@ const UPLOAD_CONTROLLERS = [UploadController, ChunkManagementController, Realtim
         },
       }
     ),
-    BullModule.registerQueue({
-      name: 'unzip-process',
-      defaultJobOptions: {
-        removeOnComplete: true,
-        removeOnFail: true,
-      },
-      limiter: {
-        max: 1000, // Maximum number of jobs to keep in Redis
-        duration: 60000, // Time window in milliseconds (e.g., 1 minute)
-      },
-    }),
+    // BT-1 (2026-12-18): survives restarts while unpacking; settings in services/zip/unzip-queue.ts.
+    BullModule.registerQueue(UNZIP_QUEUE_OPTIONS),
     BullModule.registerQueue({
       name: 'export-excel',
       defaultJobOptions: {
