@@ -4,6 +4,7 @@ import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { ChunkStatus, ChunkStatusReq, MergeChunksReq, UploadJob, UploadResponce, uploadStatusSet } from '../../interfaces/chunk.interface';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { AuthCaller, UploadCaller } from '../../auth/upload-access';
+import { chunkPartMulterLimits } from '../../utility/upload-size-limits';
 
 
 @ApiBearerAuth('JWT')
@@ -29,7 +30,8 @@ export class ChunkManagementController {
     }
 
     @Post('upload-chunk')
-    @UseInterceptors(FileInterceptor('file'))
+    // BT-6: multer stops a part over the part limit while it arrives (this route only; the storage stays the module's).
+    @UseInterceptors(FileInterceptor('file', { limits: chunkPartMulterLimits() }))
     async uploadChunk(@UploadedFile() file: Express.Multer.File, @Body() body: any, @AuthCaller() caller: UploadCaller): Promise<UploadResponce> {
         return await this.chunkService.saveChunk(file, body, caller);
     }

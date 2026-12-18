@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, InternalServerErrorException, OnModuleInit, Optional, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, HttpException, Inject, Injectable, InternalServerErrorException, OnModuleInit, Optional, PayloadTooLargeException, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
 import { UploadService } from '../../upload.service';
 import { ChunkStatus, MergeChunksReq, UploadJob, UploadResponce, uploadStatusSet } from '../../interfaces/chunk.interface';
 import { RedisDbService } from '@app/global/db/redis-db/redis-db.service';
@@ -26,6 +26,7 @@ import { DOCS_SERVICE_KEYS, assertCaseKeys, isReplaceTarget } from '@app/global/
 import { UploadRunsService } from '../upload-runs/upload-runs.service';
 import { track } from '../upload-runs/upload-runs';
 import { UploadRecordsService } from '../upload-records/upload-records.service';
+import { DiskSpaceGuard, UploadSizeLimits, readUploadSizeLimits, sizeWords, statfsFreeBytes } from '../../utility/upload-size-limits';
 
 /**
  * Who opened an upload with /status, and the document path it merges into: Redis
@@ -40,6 +41,11 @@ export const UPLOAD_COMPLETE_PREFIX = 'upload-complete/';
 const UPLOAD_COMPLETE_TTL = 24 * 3600;
 interface UploadOwner { u: string; c: string; p: string; }
 
+/** BT-6: a number the caller sent (a size or a count); absent or not a number is left to the existing checks. */
+function isAnnounced(value: unknown): boolean {
+    return value !== undefined && value !== null && String(value).trim() !== '' && Number.isFinite(Number(value));
+}
+
 @Injectable()
 export class ChunksUploadService {
     // Keyed by the client's identifier: no prototype, so '__proto__' or 'constructor' is a plain key
@@ -50,6 +56,11 @@ export class ChunksUploadService {
     private chunkSet: Record<string, any> = Object.create(null);
     private groupSize = 10
     private readonly tempUploadPath = this.upld.tempChunkPath;
+    // BT-6: the server's own size limits (settings UPLOAD_MAX_FILE_BYTES, UPLOAD_MAX_PART_BYTES, UPLOAD_MAX_PARTS,
+    // UPLOAD_MIN_FREE_BYTES; read once) and the free-space check every part and join makes.
+    private uploadSizeLimits?: UploadSizeLimits;
+    diskSpace = new DiskSpaceGuard(statfsFreeBytes, Date.now, 5_000,
+        error => this.logService?.error(`disk space could not be read: ${(error as any)?.message ?? error}`, 'upload/disk-space'));
     constructor(private readonly upld: UploadService, private readonly redisDbService: RedisDbService,
         private readonly logService: LogService,
         @InjectQueue('file-merge') private fileMergeQueue: Queue,
@@ -135,6 +146,11 @@ export class ChunksUploadService {
         await assertUploadWithinLimit(this.gate, this.db, caller?.userId, { nCaseid });
         // UL then UM (blocked only when denied and switched on), before the owner claim, the folder and any chunk state.
         await assertUploadAllowed(dbModulePermissionReader(this.db), caller.userId, nCaseid);
+        // BT-6: an upload of more parts than the size limit allows is not opened.
+        if (/^\d+$/.test(String(cTotal ?? '').trim()) && Number(cTotal) > this.sizeLimits.maxParts) {
+            this.logService.info(`status refused: ${cTotal} parts, the limit is ${this.sizeLimits.maxParts}`, `upload/${nUPid}/${identifier}`);
+            throw new PayloadTooLargeException(sizeWords.parts(this.sizeLimits));
+        }
         if (recordFile) await this.refuseEnded(recordFile);
         await this.claimUpload(caller, identifier, nCaseid, cPath);
         if (recordFile) {
@@ -218,6 +234,15 @@ export class ChunksUploadService {
             // The file must be this part, still arriving, in this upload's own folder.
             if (arrivingPartNumber(body.identifier, file.path) !== chunkNumber) {
                 throw new BadRequestException('Invalid upload chunk');
+            }
+            // BT-6: a part beyond the size limit's parts, a part larger than the part limit, or any part while the disk is
+            // short of the space it must keep free is refused, and the arriving copy removed (below).
+            const limits = this.sizeLimits;
+            if (chunkNumber >= limits.maxParts) throw new PayloadTooLargeException(sizeWords.parts(limits));
+            if (typeof file.size === 'number' && file.size > limits.maxPartBytes) throw new PayloadTooLargeException(sizeWords.part(limits));
+            if (!(await this.diskSpace.hasRoom(this.diskSpaceDir(), limits.minFreeBytes))) {
+                this.logService.info(`chunk ${chunkNumber} refused: the disk is short of space`, `upload/${body.nUPid}/${body.identifier}`);
+                throw new HttpException(sizeWords.disk, 507);
             }
             const checksum: string | undefined = body.checksum;
             if (checksum !== undefined) {
@@ -356,6 +381,15 @@ export class ChunksUploadService {
         const fileId = body.identifier;
         // Upload records on: a file cancelled or expired (Cancel remaining upload, the cleaner) is not assembled.
         if (this.records?.enabled) await this.refuseEnded(body.nUDid);
+        // BT-6: a file announced over the size limit, or of more parts than it allows, is not assembled (nothing claimed).
+        const limits = this.sizeLimits;
+        if (isAnnounced(body.totalChunks) && Number(body.totalChunks) > limits.maxParts) {
+            throw new PayloadTooLargeException(sizeWords.parts(limits));
+        }
+        if (isAnnounced(body.filesize) && Number(body.filesize) > limits.maxFileBytes) {
+            this.logService.info(`complete-upload refused: ${body.filesize} bytes, the limit is ${limits.maxFileBytes}`, `upload/${body.nUPid}/${body.identifier}`);
+            throw new PayloadTooLargeException(sizeWords.file(limits));
+        }
 
         // Upload redesign Phase 1, P0-F2: an upload is completed once. A repeat (a lost answer retried, a second tab) or
         // two at the same moment queue nothing more and do not count the file again in its batch.
@@ -388,6 +422,18 @@ export class ChunksUploadService {
             this.logService.info(`complete-upload refused: ${check.message} ${JSON.stringify(check.missing)}`, `upload/${body.nUPid}/${fileId}`);
             await this.releaseCompletion(claimKey);
             throw new ConflictException({ statusCode: 409, error: 'Conflict', message: check.message, missing: check.missing });
+        }
+        // BT-6: the parts held, whatever was announced, must be within the limit, and the disk must have room for the joined
+        // copy on top of the space it keeps free. Otherwise nothing is queued and the claim is released.
+        if (check.bytes > limits.maxFileBytes) {
+            this.logService.info(`complete-upload refused: the parts hold ${check.bytes} bytes, the limit is ${limits.maxFileBytes}`, `upload/${body.nUPid}/${fileId}`);
+            await this.releaseCompletion(claimKey);
+            throw new PayloadTooLargeException(sizeWords.file(limits));
+        }
+        if (!(await this.diskSpace.hasRoom(this.diskSpaceDir(), limits.minFreeBytes, check.bytes))) {
+            this.logService.info(`complete-upload refused: no room to join ${check.bytes} bytes`, `upload/${body.nUPid}/${fileId}`);
+            await this.releaseCompletion(claimKey);
+            throw new HttpException(sizeWords.disk, 507);
         }
 
         try {
@@ -461,6 +507,16 @@ export class ChunksUploadService {
     }
 
     /** Frees an upload's completion claim so complete-upload can start it again (it expires after a day anyway). */
+    /** BT-6: the size limits, read from the settings once. */
+    private get sizeLimits(): UploadSizeLimits {
+        return this.uploadSizeLimits ??= readUploadSizeLimits(key => this.config.get(key));
+    }
+
+    /** BT-6: a folder on the disk that holds the parts and the joined files. */
+    private diskSpaceDir(): string {
+        return resolve(this.config.get('ASSETS') ?? '.');
+    }
+
     private async releaseCompletion(claimKey: string): Promise<void> {
         try {
             await this.redisDbService.deleteValue(claimKey);
