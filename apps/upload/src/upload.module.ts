@@ -30,6 +30,8 @@ import { ExportsService } from './services/exports/exports.service';
 import { ExportExcelProcessor } from './processor/export-excel.processor';
 import { filecopyService } from './services/filecopy/filecopy.service';
 import { FileCopyProcessor } from './processor/copy-file.processor';
+import { DocumentNotificationProcessor } from './processor/document-notification.processor';
+import { DOCUMENT_NOTIFICATION_QUEUE_OPTIONS } from './services/filecopy/document-notification.queue';
 import { LogService } from '@app/global/utility/log/log.service';
 import { ConvertProcessor } from './processor/convert.processor';
 import { FileconvertController } from './controllers/fileconvert/fileconvert.controller';
@@ -185,6 +187,8 @@ const UPLOAD_CONTROLLERS = [UploadController, ChunkManagementController, Realtim
         duration: 60000, // Time window in milliseconds (e.g., 1 minute)
       },
     }),
+    // D4 (owner 2026-12-18): "File uploaded" notifications, apart from the file copies (document-notification.queue.ts).
+    BullModule.registerQueue(DOCUMENT_NOTIFICATION_QUEUE_OPTIONS),
     BullModule.registerQueue({
       name: 'convert',
       defaultJobOptions: {
@@ -278,7 +282,7 @@ const UPLOAD_CONTROLLERS = [UploadController, ChunkManagementController, Realtim
   controllers: UPLOAD_CONTROLLERS,
   providers: [UploadService, DbService, QueryBuilderService, ConfigService, RedisDbService,
     ChunksUploadService, UtilityService, MergeProcessor, UnzipProcessor, JwtStrategy, VerifypdfService, UpdatefileinfoService, FilesystemService, ExportsService, ExportExcelProcessor,
-    FileCopyProcessor, filecopyService, LogService,
+    FileCopyProcessor, DocumentNotificationProcessor, filecopyService, LogService,
     ConvertProcessor, NativefileconvertService, OcrProcessor, OcrService, OcrHandoffService, ConvertService, SnapProcessor,
     SnapService, SequenceMergeProcessor, FileMergeProcessor, MovetoS3Service, ConvertEmailProcessor, EmailService, ProfileService,
     FileVersionService, deleteFilesProcessor, HelpcenterService, QueueManageService,

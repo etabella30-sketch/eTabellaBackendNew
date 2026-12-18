@@ -20,6 +20,7 @@ import { createHash } from 'crypto';
 import { InjectQueue } from '@nestjs/bull';
 import { Queue } from 'bull';
 import { isUploadDocPath } from '../../utility/upload-paths';
+import { DOCUMENT_NOTIFICATION_JOB, DOCUMENT_NOTIFICATION_JOB_OPTIONS, DOCUMENT_NOTIFICATION_QUEUE } from './document-notification.queue';
 // import { Queue } from 'bull';
 // import { InjectQueue } from '@nestjs/bull';
 const execPromise = promisify(exec);
@@ -49,7 +50,7 @@ export class filecopyService {
     constructor(private upload: UploadService, private config: ConfigService, private readonly logService: LogService, private db: DbService, private fileVersion: FileVersionService,
         private queueManage: QueueManageService,
         private readonly utility: UtilityService,
-        @Optional() @InjectQueue('filecopy-process') private readonly notificationQueue?: Queue
+        @Optional() @InjectQueue(DOCUMENT_NOTIFICATION_QUEUE) private readonly notificationQueue?: Queue
         // , @InjectQueue('elastic-index-process') private elasticFileExtraction: Queue
     ) {
     }
@@ -183,11 +184,10 @@ export class filecopyService {
     private async queueDocumentUploaded(documentId: string | undefined, uploadId: string | undefined, path: string): Promise<void> {
         if (!notificationUuid(documentId)) return;
         if (!this.notificationQueue) return this.publishDocumentUploaded(documentId, uploadId, path);
-        // Persist notification work before source cleanup, with independent retries on the existing durable queue.
+        // Persist notification work before source cleanup, on its own durable queue (D4): its retries never take the
+        // file-copy queue's slots. One job per document, upload and stored path (jobId dedupe).
         const jobId = `document-notification-${createHash('sha256').update(JSON.stringify([documentId, uploadId ?? null, path])).digest('hex')}`;
-        await this.notificationQueue.add('document-notification', { documentId, uploadId, path }, {
-            jobId, attempts: 8, backoff: { type: 'exponential', delay: 2000 }, removeOnComplete: true, removeOnFail: false,
-        });
+        await this.notificationQueue.add(DOCUMENT_NOTIFICATION_JOB, { documentId, uploadId, path }, { jobId, ...DOCUMENT_NOTIFICATION_JOB_OPTIONS });
     }
 
     async publishDocumentUploaded(documentId: string | undefined, uploadId: string | undefined, path: string): Promise<void> {

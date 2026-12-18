@@ -2,6 +2,7 @@ import { Processor, Process, InjectQueue } from '@nestjs/bull';
 import { Job, Queue } from 'bull';
 import { filecopyService } from '../services/filecopy/filecopy.service';
 import { OCR_HANDOFF_OPTIONS, UploadOcrJob } from '../services/ocr/ocr-handoff';
+import { runDocumentNotification } from '../services/filecopy/document-notification.queue';
 
 
 @Processor('filecopy-process')
@@ -31,10 +32,17 @@ export class FileCopyProcessor {
     if (ocr) await this.fileocrQueue.add(ocr, OCR_HANDOFF_OPTIONS);
   }
 
+  /**
+   * Drain only (D4, 2026-12-18). New notifications go to their own queue ('document-notification',
+   * DocumentNotificationProcessor). This runs the 'document-notification' jobs that were already waiting, delayed for a
+   * retry or active on 'filecopy-process' when this release was deployed, with the same code, so none is lost.
+   * Remove it in a later release, once no server's filecopy-process holds such a job (wait, delayed, active, paused);
+   * then give handleCopyFile concurrency 4, because Bull adds up the concurrency of a queue's handlers and this one's
+   * 2 slots also run copies today. Its job name stays the literal old name on purpose.
+   */
   @Process({ name: 'document-notification', concurrency: 2 })
   async handleDocumentNotification(job: Job) {
-    const { documentId, uploadId, path } = job.data;
-    await this.fileService.publishDocumentUploaded(documentId, uploadId, path);
+    await runDocumentNotification(this.fileService, job.data);
   }
 
 
