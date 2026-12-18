@@ -4,7 +4,7 @@ import { Job, Queue } from 'bull';
 import { filecopyService } from '../services/filecopy/filecopy.service';
 import { OCR_HANDOFF_OPTIONS, UploadOcrJob } from '../services/ocr/ocr-handoff';
 import { runDocumentNotification } from '../services/filecopy/document-notification.queue';
-import { FILE_COPY_KEEP_FAILED_DAYS, isFinalAttempt } from '../services/filecopy/file-copy-job';
+import { isFinalAttempt } from '../services/filecopy/file-copy-job';
 import { LogService } from '@app/global/utility/log/log.service';
 
 
@@ -56,7 +56,7 @@ export class FileCopyProcessor {
       const { cPath, nBundledetailid, nUPid } = job.data ?? {};
       const words = `STORAGE-COPY-FAILED: document ${nBundledetailid ?? '?'}, file ${cPath ?? '?'}, upload ${nUPid ?? '?'}, `
         + `after ${job.attemptsMade} tries: ${error?.message ?? error}. `
-        + `The copy job is kept for ${FILE_COPY_KEEP_FAILED_DAYS} days (job ${job.id}) so it can be retried.`;
+        + `The copy job is kept (job ${job.id}) so it can be retried.`;
       console.error(words);
       this.logService?.error(words, 'upload/storage-copy');
     } catch {
