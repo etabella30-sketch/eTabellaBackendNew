@@ -702,6 +702,7 @@
     "GET /fileconvert/get-file-url": "resolved",
     "GET /realtime-upload/status": "resolved",
     "GET /upload/cleaner/report": "none",
+    "GET /upload/load-file/results": "uncovered",
     "GET /upload/status": "resolved",
     "POST /exports/upload-report": "resolved",
     "POST /fileconvert/convertfile": "resolved",
@@ -714,7 +715,9 @@
     "POST /profile/upload-image": "none",
     "POST /realtime-upload/complete-upload": "resolved",
     "POST /realtime-upload/upload-chunk": "uncovered",
+    "POST /upload/cancel-remaining": "uncovered",
     "POST /upload/complete-upload": "resolved",
+    "POST /upload/load-file": "uncovered",
     "POST /upload/set-upload-status": "resolved",
     "POST /upload/upload-chunk": "uncovered",
     "POST /upload/upload-job": "resolved"
