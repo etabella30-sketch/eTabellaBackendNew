@@ -79,6 +79,8 @@ const LIMIT_HELPERS = [
  */
 const CHUNKS_SERVICE = 'apps/upload/src/services/chunks-upload/chunks-upload.service.ts';
 const LOAD_FILE_ORIGINAL_SERVICE = 'apps/upload/src/services/upload-records/upload-load-file-original.service.ts';
+const UPLOAD_CANCEL_SERVICE = 'apps/upload/src/services/upload-records/upload-cancel.service.ts';
+const UPLOAD_LOAD_FILE_SERVICE = 'apps/upload/src/services/upload-records/upload-load-file.service.ts';
 const CASEACTIVITY_SERVICE = 'apps/coreapi/src/services/caseactivity/caseactivity.service.ts';
 const DRAFT_RECOVERY_SERVICE = 'apps/coreapi/src/services/draft-recovery/draft-recovery.service.ts';
 const COREAPI_FACT_SERVICE = 'apps/coreapi/src/services/fact/fact.service.ts';
@@ -152,6 +154,11 @@ const EXPLICIT_CHECKS: Record<string, Record<string, [string, string, ...string[
     'POST /upload/load-file-original': [LOAD_FILE_ORIGINAL_SERVICE, 'assertUploadWithinLimit(this.gate'],
     'GET /upload/load-file-original/list': [LOAD_FILE_ORIGINAL_SERVICE, 'assertUploadWithinLimit(this.gate'],
     'GET /upload/load-file-original/download': [LOAD_FILE_ORIGINAL_SERVICE, 'assertUploadWithinLimit(this.gate'],
+    // 2026-12-17 routes (classified 'uncovered' on 12-18 until checked): each service runs assertUploadCaseAccess and
+    // assertUploadWithinLimit before any read or write; the case id is in a body / query the interceptor does not read.
+    'POST /upload/cancel-remaining': [UPLOAD_CANCEL_SERVICE, 'assertUploadWithinLimit(this.gate'],
+    'POST /upload/load-file': [UPLOAD_LOAD_FILE_SERVICE, 'assertUploadWithinLimit(this.gate'],
+    'GET /upload/load-file/results': [UPLOAD_LOAD_FILE_SERVICE, 'assertUploadWithinLimit(this.gate'],
   },
   // The interceptor cannot read this route's case (it is inside cPath, a file path): downloadFile works it out and
   // runs the helper itself.
