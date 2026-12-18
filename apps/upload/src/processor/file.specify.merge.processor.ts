@@ -16,6 +16,8 @@ import { Optional } from '@nestjs/common';
 import { UploadRunsService } from '../services/upload-runs/upload-runs.service';
 import { track } from '../services/upload-runs/upload-runs';
 import { UploadRecordsService } from '../services/upload-records/upload-records.service';
+import { isStallLimit } from '../services/zip/unzip-queue';
+import { JOIN_GIVE_UP_WORDS, JOIN_STALL_WORDS } from './join-queue';
 
 @Processor('file-specific-merge')
 export class FileMergeProcessor {
@@ -162,7 +164,8 @@ export class FileMergeProcessor {
 
   /**
    * BT-7: a join job Bull gives up on (it throws nothing itself: only a job cut off by restarts too often ends here)
-   * removes its temporary file. Never throws.
+   * removes its temporary file. Join given up (2026-12-18): it also tells the page (MERGING-FAILED: the row is marked
+   * failed instead of staying "Assembling") and Admin > Processes why. Never throws.
    */
   @OnQueueFailed()
   async onJoinFailed(job: Job, error: Error): Promise<void> {
@@ -173,6 +176,13 @@ export class FileMergeProcessor {
       const removed = temp ? await removeIfPresent(temp) : false;
       this.logService.error(`Join job ${job?.id ?? '?'} given up: ${error?.message ?? error}`
         + (removed ? `; removed its temporary file ${basename(temp)}` : ''), `upload/${nUPid ?? '?'}/${fileId ?? '?'}`);
+    } catch { /* never throws */ }
+    try {
+      const { fileId, nUPid, nMasterid } = job?.data ?? {};
+      if (!fileId) return;
+      // the handler catches its own errors and says so itself; a job that fails here was not reported yet
+      track(() => this.runs?.fileFailed(nUPid, fileId, isStallLimit(error) ? JOIN_STALL_WORDS : JOIN_GIVE_UP_WORDS, {}));
+      this.utility.emit({ event: 'MERGING-FAILED', data: { identifier: fileId, nMasterid } });
     } catch { /* never throws */ }
   }
 
