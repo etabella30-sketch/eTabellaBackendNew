@@ -30,6 +30,7 @@ import { ExportsService } from './services/exports/exports.service';
 import { ExportExcelProcessor } from './processor/export-excel.processor';
 import { filecopyService } from './services/filecopy/filecopy.service';
 import { FileCopyProcessor } from './processor/copy-file.processor';
+import { JOIN_QUEUE_OPTIONS } from './processor/join-queue';
 import { DocumentNotificationProcessor } from './processor/document-notification.processor';
 import { UNZIP_QUEUE_OPTIONS } from './services/zip/unzip-queue';
 import { DOCUMENT_NOTIFICATION_QUEUE_OPTIONS } from './services/filecopy/document-notification.queue';
@@ -150,17 +151,8 @@ const UPLOAD_CONTROLLERS = [UploadController, ChunkManagementController, Realtim
           duration: 60000,
         },
       },
-      {
-        name: 'file-specific-merge',
-        defaultJobOptions: {
-          removeOnComplete: true,
-          removeOnFail: true,
-        },
-        limiter: {
-          max: 1000,
-          duration: 60000,
-        },
-      }
+      // Join given up (2026-12-18): a join survives restarts; settings in processor/join-queue.ts.
+      JOIN_QUEUE_OPTIONS,
     ),
     // BT-1 (2026-12-18): survives restarts while unpacking; settings in services/zip/unzip-queue.ts.
     BullModule.registerQueue(UNZIP_QUEUE_OPTIONS),
